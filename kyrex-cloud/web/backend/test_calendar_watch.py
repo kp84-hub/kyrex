@@ -5,7 +5,9 @@ from datetime import datetime, timedelta, timezone
 import json
 import threading
 import time
+from urllib.parse import quote
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
@@ -52,6 +54,25 @@ def f(tmp_path, monkeypatch):
         preferred_calendar=lambda owner: account['calendar'], account_view=lambda owner: {'email':account['email']},
         calendar=lambda owner: SimpleNamespace(events=lambda **kwargs:list(existing)),
         calendar_writer=lambda owner: SimpleNamespace(create_event=create))
+    readbacks, provider_events = [], {}
+    def route(owner, capability, provider):
+        assert (owner, capability, provider) == ('alice', 'calendar.read', 'google')
+    def transport(method, url, token, params):
+        assert method == 'GET' and token == 'fixture'
+        assert url.rsplit('/', 1)[0].endswith('/calendars/' + quote(account['calendar'], safe='') + '/events')
+        assert set(params) == {'fields'} and 'htmlLink' not in params['fields']
+        event_id = url.rsplit('/', 1)[1]
+        readbacks.append(event_id)
+        if event_id not in provider_events:
+            raise connectors.ConnectorUnavailable('fixture: event not visible')
+        return provider_events[event_id]
+    calendar = connectors.CalendarRead(SimpleNamespace(route_capability=route,
+        scope_granted=lambda owner, scope, provider: conn.scope_granted(owner, scope),
+        access_token=lambda owner, provider: 'fixture',
+        status=lambda owner, provider: conn.status(owner),
+        preferred_calendar=lambda owner, provider: conn.preferred_calendar(owner)), 'alice', transport=transport)
+    conn.calendar = lambda owner: SimpleNamespace(events=lambda **kwargs:list(existing),
+        confirm_created_event=calendar.confirm_created_event)
     monkeypatch.setattr(connectors, 'default_store', lambda:conn)
     store = watch.WatchStore(tasks)
     cfg = store.configure('alice', enabled=True, emails=True, messages=True, bot_id='assistant', interval_seconds=3600)
@@ -313,7 +334,7 @@ def test_concurrent_review_clicks_create_one_task(f, monkeypatch):
     assert not f.writes
 
 
-@pytest.mark.parametrize('change', ['approve','deny','calendar','source','cancel','unknown','duplicate'])
+@pytest.mark.parametrize('change', ['approve','deny','calendar','source','cancel','unknown','recovered','duplicate'])
 def test_worker_review_exact_gate_revalidation_and_unknown_nonreplay(f, monkeypatch, change):
     identity = f.seed(); row = f.store.get('alice',identity)
     view = f.store.review('alice',identity,row['revision'])
@@ -322,9 +343,18 @@ def test_worker_review_exact_gate_revalidation_and_unknown_nonreplay(f, monkeypa
     # context resolution replaced. No external provider is contacted.
     monkeypatch.setattr(serve, 'build_context', lambda *a, **k: SimpleNamespace(
         bot_owner='alice',bot_id='assistant',session_id='assistant',policy={}))
-    if change == 'unknown':
-        def unknown(*args,**kwargs): f.writes.append(args[0]); raise TimeoutError('fixture')
-        f.conn.calendar_writer = lambda owner:SimpleNamespace(create_event=unknown)
+    if change in {'unknown', 'recovered'}:
+        def lose_response(event, expected_binding=None):
+            assert expected_binding == f.account
+            f.writes.append(event)
+            if change == 'recovered':
+                f.provider_events[event['id']] = {**event, 'status':'confirmed'}
+                # Google may represent a reviewed wall time with a UTC offset.
+                for key in ('start', 'end'):
+                    local = datetime.fromisoformat(event[key]['dateTime']).replace(tzinfo=ZoneInfo(event[key]['timeZone']))
+                    f.provider_events[event['id']][key] = {'dateTime': local.astimezone(timezone.utc).isoformat()}
+            raise TimeoutError('fixture: response lost after submission')
+        f.conn.calendar_writer = lambda owner:SimpleNamespace(create_event=lose_response)
     if change == 'duplicate':
         event, _ = watch.pending_event('alice', f.store.get('alice',identity))
         f.existing.append(event)
@@ -352,11 +382,13 @@ def test_worker_review_exact_gate_revalidation_and_unknown_nonreplay(f, monkeypa
         f.tasks.deliver_operator_replies()
     thread.join(timeout=6)
     assert not thread.is_alive()
-    assert len(f.writes) == (1 if change in {'approve','unknown'} else 0)
+    assert len(f.writes) == (1 if change in {'approve','unknown','recovered'} else 0)
     saved = f.store.view('alice',identity)
     result = f.tasks.get(task['task_id'])['result']
-    if change == 'approve':
+    if change in {'approve', 'recovered'}:
         assert saved['state'] == 'added'
+        assert saved['recovered'] is (change == 'recovered')
+        assert not saved['can_check']
         assert result['event_id'] == f.writes[0]['id']
     else:
         assert not (result or {}).get('event_id')
@@ -364,11 +396,69 @@ def test_worker_review_exact_gate_revalidation_and_unknown_nonreplay(f, monkeypa
         assert saved['state'] == 'dismissed'
         assert f.store.rows('alice', active_only=True) == []
     if change == 'unknown':
-        assert saved['state'] == 'unknown' and not saved['can_edit']
+        assert saved['state'] == 'unknown' and saved['can_check'] and not saved['can_edit']
         with pytest.raises(ValueError): f.store.edit('alice',identity,row['revision'],saved['fields'])
         f.store.review('alice',identity,row['revision'])
         assert len(f.tasks.list_tasks()) == 1 and len(f.writes) == 1
     if change == 'duplicate': assert saved['state'] == 'duplicate'
+    assert f.readbacks == ([f.writes[0]['id']] if change in {'recovered','unknown'} else [])
+
+
+@pytest.mark.parametrize('variant', ['match','all_day','missing','id','summary','location','start','end','cancelled','recurring'])
+def test_check_calendar_reads_only_the_exact_approved_event(f, variant):
+    identity = f.seed()
+    if variant == 'all_day':
+        draft = f.store.get('alice', identity)
+        fields = {**draft['fields'], 'all_day':True, 'start':'', 'end':''}
+        f.store.edit('alice', identity, draft['revision'], fields)
+    row = f.store.get('alice', identity)
+    event = watch.suggestion_event('alice', row)
+    task_id = f.store.review('alice', identity, row['revision'])['task']['task_id']
+    f.store.outcome('alice', identity, row['revision'], 'unknown', 'fixture', attempt=True)
+    path = f'/api/automations/calendar-events/suggestions/{identity}/check-calendar'
+    payload = {'revision':row['revision']}
+    assert f.client.post(path, json=payload).status_code == 409
+    f.tasks.set_status(task_id, 'done')
+    assert f.client.post(path, json=payload, headers={'x-user':'bob'}).status_code == 404
+    assert f.client.post(path, json={'revision':'0' * 32}).status_code == 409
+    assert not f.readbacks
+
+    current = {**event, 'status':'confirmed'}
+    changes = {
+        'id': {'id':'anotherid'}, 'summary': {'summary':'Edited title'},
+        'location': {'location':'Edited location'}, 'start': {'start':{'dateTime':'2020-01-01T12:00:00Z'}},
+        'end': {'end':{'dateTime':event['end'].get('dateTime', '')}},
+        'cancelled': {'status':'cancelled'}, 'recurring': {'recurrence':['RRULE:FREQ=DAILY']},
+    }
+    current.update(changes.get(variant, {}))
+    if variant != 'missing':
+        f.provider_events[event['id']] = current
+
+    # A changed calendar/account binding prevents even the read. Restoring
+    # the originally bound fixture lets us exercise the provider response.
+    f.account['connected_at'] += 1
+    assert f.client.post(path, json=payload).json()['state'] == 'unknown'
+    assert not f.readbacks
+    f.account['connected_at'] -= 1
+    has_scope = f.conn.scope_granted
+    f.conn.scope_granted = lambda owner, scope: False
+    assert f.client.post(path, json=payload).json()['state'] == 'unknown'
+    assert not f.readbacks
+    f.conn.scope_granted = has_scope
+    f.conn.calendar_write_available = lambda owner: False
+    checked = f.client.post(path, json=payload)
+    assert checked.status_code == 200
+    saved = checked.json()
+    assert saved['task']['task_id'] == task_id and not saved['can_edit']
+    found = variant in {'match','all_day'}
+    assert saved['state'] == ('added' if found else 'unknown')
+    assert saved['recovered'] is found and saved['can_check'] is not found
+    assert f.readbacks == [event['id']]
+    if found:
+        assert f.client.post(path, json=payload).json()['recovered']
+        assert f.readbacks == [event['id']]
+        assert watch.WatchStore(f.tasks).view('alice', identity)['recovered']
+    assert not f.writes and len(f.tasks.list_tasks()) == 1
 
 
 def test_cancellation_blocks_previous_pending_create_and_never_creates_replacement(f):

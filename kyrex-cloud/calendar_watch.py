@@ -66,10 +66,12 @@ def context_bot(owner, bot_id, cfg=None, write=False, scan_only=False):
     return bot
 
 
-def destination(owner):
+def destination(owner, *, write=True):
     conn = connectors.default_store()
     if (not conn.scope_granted(owner, connectors.GOOGLE_CALENDAR_READ_SCOPE)
-            or not conn.calendar_write_available(owner)):
+            or (write and not conn.calendar_write_available(owner))):
+        if not write:
+            raise ValueError('Connect Google Calendar read access to check the result.')
         raise ValueError('Connect Google Calendar with read and write access before adding suggestions.')
     status = conn.status(owner)
     if not status.get('connected_at'):
@@ -262,7 +264,9 @@ class WatchStore:
                 'timezone': cal_writer.TIMEZONE, 'detail': detail,
                 'task': {'task_id': task['task_id'], 'status': task['status']} if task else None,
                 'approval': {k: approval[k] for k in ('approval_id','summary','detail')} if approval else None,
-                'can_edit': not row['attempted'] and state in {'pending','ended'}}
+                'can_edit': not row['attempted'] and state in {'pending','ended'},
+                'can_check': bool(row['attempted'] and state == 'unknown' and task and task['status'] not in ACTIVE),
+                'recovered': bool(row.get('verified_event_id'))}
 
     def edit(self, owner, identity, revision, fields):
         intent = events.intent_from_fields(fields)
@@ -323,14 +327,56 @@ class WatchStore:
                 raise ValueError('The review could not be queued. Reload its status.') from None
         return self.view(owner, identity)
 
-    def outcome(self, owner, identity, revision, state, detail, *, attempt=False):
+    def check_calendar(self, owner, identity, revision):
+        row = self.get(owner, identity)
+        if row['revision'] != revision:
+            raise ValueError('The suggestion changed. Reload it before checking Calendar.')
+        if row['state'] == 'added':
+            return self.view(owner, identity)
+        task = self.tasks.get(row['task_id']) if row['task_id'] else None
+        if (row['state'] != 'unknown' or not row['attempted'] or not task or task['status'] in ACTIVE
+                or task['chat_id'] != owner or task['executor_prefix'] != 'event_calendar'
+                or task['conversation_id'] != conversation_id(owner)
+                or json.loads(task['task_text']) != {'suggestion': identity, 'revision': revision}):
+            raise ValueError('There is no completed Calendar attempt to check yet. Reload its status.')
+        self._recover_event(owner, row, task['bot_id'])
+        view = self.view(owner, identity)
+        if view['state'] == 'unknown':
+            view['detail'] = 'Kyrex could not verify this event in the original calendar. The result is still unknown.'
+        return view
+
+    def _recover_event(self, owner, row, bot_id):
+        """Verify the consumed attempt without calling the writer or making a new task."""
+        binding = row['destination']
+        if row['state'] != 'unknown' or not row['attempted'] or not binding:
+            return None
+        try:
+            context_bot(owner, bot_id)
+            if destination(owner, write=False) != binding:
+                return None
+            expected = suggestion_event(owner, row)
+            receipt = connectors.default_store().calendar(owner).confirm_created_event(expected, binding=binding)
+            if not receipt or receipt.get('id') != expected['id'] or destination(owner, write=False) != binding:
+                return None
+        except Exception:
+            # Failed reads, including revoked or unavailable connections, leave the attempt unknown.
+            return None
+        self.outcome(owner, row['id'], row['revision'], 'added', 'Verified the approved event in your calendar.',
+            verified_event_id=receipt['id'])
+        return receipt
+
+    def outcome(self, owner, identity, revision, state, detail, *, attempt=False, verified_event_id=None):
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE')
             row = self.get(owner, identity)
             if row['revision'] != revision: raise ValueError('Event review changed.')
             if attempt and (row['attempted'] or row['state'] != 'reviewing'):
                 raise ValueError('This calendar attempt was already claimed.')
+            if verified_event_id and (row['state'] != 'unknown' or not row['attempted']):
+                return  # A concurrent read already resolved this attempt.
             data = connectors.unseal_tokens(row['data']); data['detail'] = detail
+            if verified_event_id:
+                data['verified_event_id'] = verified_event_id
             changed = db.execute('UPDATE calendar_suggestions SET state=?,data=?,attempted=max(attempted,?) WHERE owner=? AND id=? AND revision=?',
                 (state, connectors.seal_tokens(data), int(attempt), owner, identity, revision)).rowcount
             if not changed: raise ValueError('Event review changed.')
@@ -368,6 +414,12 @@ def submit_due(tasks, now=None):
                 (now + cfg['interval_seconds'], LEGACY_SCAN_FAILURE, cfg['owner'], cfg['revision'], cfg['next_scan']))
 
 
+def suggestion_event(owner, row):
+    event = cal_writer.to_google_event(row['intent'])
+    event['id'] = sources.digest([owner, row['destination'], row['fingerprint']])
+    return event
+
+
 def pending_event(owner, row):
     """Complete lookup in the exact selected calendar; errors block creation."""
     intent = cal_writer.load_intent(row['intent'])
@@ -378,8 +430,7 @@ def pending_event(owner, row):
     high = max(end, low + timedelta(days=1))
     existing = connectors.default_store().calendar(owner).events(time_min=low.isoformat(),
         time_max=high.isoformat(), max_results=100, calendar_id=row['destination']['calendar'], require_complete=True)
-    event = cal_writer.to_google_event(intent)
-    event['id'] = sources.digest([owner, row['destination'], row['fingerprint']])
+    event = suggestion_event(owner, row)
     def when(value):
         if not isinstance(value, dict): return None
         if value.get('date'): return ('date', value['date'])
@@ -564,10 +615,17 @@ def run_review(ctx, owner, text, task_id, cid, send, *, on_result=None,
         # Persist uncertain BEFORE the provider request. A lost response or a
         # process restart can never re-enable this card's write attempt.
         store.outcome(owner, identity, revision, 'unknown',
-            'Calendar creation is in progress or its result is unknown. Check Calendar before trying another event.', attempt=True)
-        receipt = connectors.default_store().calendar_writer(owner).create_event(event, expected_binding=row['destination'])
-        if receipt.get('id') != event['id']: raise ValueError('Calendar returned an unexpected event reference.')
-        store.outcome(owner, identity, revision, 'added', 'Added to your calendar after your approval.')
+            'Calendar has not confirmed this event. Check Calendar from this review before trying again.', attempt=True)
+        try:
+            receipt = connectors.default_store().calendar_writer(owner).create_event(event, expected_binding=row['destination'])
+            if receipt.get('id') != event['id']:
+                raise ValueError('Calendar returned an unexpected event reference.')
+        except Exception:
+            receipt = store._recover_event(owner, store.get(owner, identity), ctx.bot_id)
+            if receipt is None:
+                raise
+        else:
+            store.outcome(owner, identity, revision, 'added', 'Added to your calendar after your approval.')
         reply(cal_writer.format_receipt(row['intent'], receipt), event_id=receipt['id'])
     except Exception as exc:
         # Never disclose provider response text, source bodies or credentials.

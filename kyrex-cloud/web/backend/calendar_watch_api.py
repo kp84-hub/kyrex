@@ -116,6 +116,12 @@ async def review(request: Request, identity: str, body: Revision):
         owner(request, True), identity, body.revision))
 
 
+@router.post('/suggestions/{identity}/check-calendar')
+async def check_calendar(request: Request, identity: str, body: Revision):
+    return response(await run_in_threadpool(call, watch.WatchStore(chat_service._task_store()).check_calendar,
+        owner(request, True), identity, body.revision))
+
+
 class Decision(Revision):
     approval_id: str = Field(min_length=1, max_length=128)
     decision: str = Field(pattern=r'^(approve|deny)$')

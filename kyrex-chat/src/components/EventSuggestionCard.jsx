@@ -21,7 +21,7 @@ export default function EventSuggestionCard({ id, onResolved }) {
   useEffect(() => {
     if (!['added', 'dismissed', 'duplicate'].includes(job?.state)) return;
     clearReviewedNotifications(job.notification_ids);
-    onResolved?.(id);
+    if (!job.recovered) onResolved?.(id);
   }, [job, id, onResolved]);
   const action = async (name, payload = {}) => {
     if (busy || !job) return;
@@ -33,7 +33,7 @@ export default function EventSuggestionCard({ id, onResolved }) {
     finally { setBusy(false); }
   };
   const change = (key, value) => setFields(f => ({ ...f, [key]: value }));
-  if (['added', 'dismissed', 'duplicate'].includes(job?.state)) return null;
+  if (['added', 'dismissed', 'duplicate'].includes(job?.state) && !job.recovered) return null;
   return <article className="approval-card event-suggestion-card" aria-label="Calendar suggestion">
     {!job && !error && <p role="status">Loading calendar suggestion…</p>}
     {job && <>
@@ -67,14 +67,15 @@ export default function EventSuggestionCard({ id, onResolved }) {
       </div>}
       {job.state === 'ended' && job.can_edit && !editing && <button type="button" disabled={busy} onClick={() => setEditing(true)}>Edit for a new review</button>}
       {job.state === 'blocked' && <button type="button" disabled={busy} onClick={() => action('dismiss')}>Dismiss</button>}
+      {job.can_check && <button type="button" disabled={busy} onClick={() => action('check-calendar')}>Check Calendar</button>}
       {job.state === 'reviewing' && <p role="status">{job.task?.status === 'awaiting_approval' ? 'Review the exact calendar payload below, then approve or deny.' : 'Preparing the calendar review…'}</p>}
       {job.approval && <div className="event-exact-review"><pre>{job.approval.detail}</pre><div className="approval-actions">
         <button type="button" className="approval-btn approve" disabled={busy} onClick={() => action('decision', { approval_id: job.approval.approval_id, decision: 'approve' })}>Approve</button>
         <button type="button" className="approval-btn deny" disabled={busy} onClick={() => action('decision', { approval_id: job.approval.approval_id, decision: 'deny' })}>Deny</button>
       </div></div>}
-      {['added','dismissed','duplicate'].includes(job.state) && <p role="status">{job.state === 'added' ? 'Added to Calendar' : job.state === 'dismissed' ? 'Dismissed' : 'Already on Calendar'}</p>}
+      {job.recovered && <p role="status">Added to Calendar</p>}
     </>}
     {error && <p role="alert" className="message-error">{error}</p>}
-    <button type="button" disabled={busy} onClick={() => setTick(t => t + 1)}>Refresh status</button>
+    {!job?.recovered && <button type="button" disabled={busy} onClick={() => setTick(t => t + 1)}>Refresh status</button>}
   </article>;
 }
