@@ -151,11 +151,16 @@ _LABELED_ROW_RE = re.compile(
     rf"^\s*(?P<weekday>{_WEEKDAY_LABEL})\.?\s+"
     r"[>»:\-–—|]*\s*(?P<workout>[A-Za-z].*)$", re.IGNORECASE,
 )
-_RECOVERY_ROW_RE = re.compile(
+_RECOVERY_LABEL_PATTERN = (
     r"^\s*(?:(?:(?P<leading_month>\d{1,2})[.\-/])?(?P<leading_day>\d{1,2})\s+)?"
     rf"(?P<weekday>{_WEEKDAY_LABEL})\.?\s+"
     r"(?:(?P<month>\d{1,2})[.\-/](?P<day>\d{1,2})\s+)?"
-    r"[>»:\-–—|]*\s*(?P<workout>[A-Za-z].*)$", re.IGNORECASE,
+)
+_RECOVERY_ROW_RE = re.compile(
+    _RECOVERY_LABEL_PATTERN + r"[>»:\-–—|]*\s*(?P<workout>[A-Za-z].*)$", re.IGNORECASE,
+)
+_SPLIT_RECOVERY_ROW_RE = re.compile(
+    _RECOVERY_LABEL_PATTERN + r"[>»]+\s*$", re.IGNORECASE,
 )
 _RECOVERY_ARROW_RE = re.compile(
     rf"^(?P<noise>[^>»]{{0,16}}\s)(?P<weekday>{_WEEKDAY_LABEL})\.?\s*[>»]+\s*"
@@ -533,6 +538,16 @@ def _recover_labeled_workouts(monday: date, layouts: tuple[str, ...]) -> list[st
         lines = layout.splitlines()
         for index, line in enumerate(lines):
             match = _RECOVERY_ROW_RE.fullmatch(line) or _RECOVERY_ARROW_RE.fullmatch(line)
+            split_title = ""
+            if not match:
+                match = _SPLIT_RECOVERY_ROW_RE.fullmatch(line)
+                if match:
+                    following = next((item.strip() for item in lines[index + 1:] if item.strip()), "")
+                    split_title = following.rstrip(_WORKOUT_TRAILING_NOISE)
+                    if (not _WRAPPED_TITLE_RE.fullmatch(split_title)
+                            or _WEEKDAY_ONLY_RE.fullmatch(split_title)
+                            or split_title.startswith(("THE WEEKLY", "WEEK OF"))):
+                        continue
             if not match:
                 continue
             label = match['weekday'].lower()
@@ -549,10 +564,12 @@ def _recover_labeled_workouts(monday: date, layouts: tuple[str, ...]) -> list[st
                 # cannot help fill any gap by position or via a duplicate label.
                 rows = {}
                 break
-            raw = match['workout']
+            raw = split_title or match['workout']
             if _has_clipped_timed_title(raw):
                 continue
-            title = _title_with_continuation(_workout_title(raw), lines, index)
+            title = _workout_title(raw)
+            if not split_title:
+                title = _title_with_continuation(title, lines, index)
             if title:
                 rows[day] = title
         tables.append(rows)

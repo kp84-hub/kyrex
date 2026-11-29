@@ -663,6 +663,7 @@ def _week_0830_classes_for_dates(
     allow_unverified_trainers: bool = False,
     report_title_conflicts: bool = False,
     closed_dates: tuple[str, ...] = (),
+    schedule_only: bool = False,
     _guest_login=None,
 ) -> list[dict]:
     """Read the validated 8:30 classes for EXACTLY the trusted week's dates.
@@ -681,6 +682,8 @@ def _week_0830_classes_for_dates(
     class. Missing or duplicate classes on open days fail the request. The preview can
     opt in to receiving null trainer fields when a trainer cannot be resolved
     and a title_conflict marker when the two sources disagree.
+    A schedule-only preview reports Glofox's own slots and class names, using
+    neither workout titles nor closure claims from the Facebook post.
 
     The standalone ``glofox: schedule`` command never calls this: it keeps
     :func:`week_0830_classes` and its future-facing window unchanged.
@@ -700,6 +703,7 @@ def _week_0830_classes_for_dates(
         allow_unverified_trainers=allow_unverified_trainers,
         report_title_conflicts=report_title_conflicts,
         closed_dates=closed_dates,
+        schedule_only=schedule_only,
     )
 
 
@@ -712,6 +716,7 @@ def _resolve_0830_rows(
     allow_unverified_trainers: bool = False,
     report_title_conflicts: bool = False,
     closed_dates: tuple[str, ...] = (),
+    schedule_only: bool = False,
 ) -> list[dict]:
     """Filter to the exact 8:30 slot and join trainers for ONE week.
 
@@ -740,7 +745,7 @@ def _resolve_0830_rows(
             raise GlofoxDataError(f"Glofox lists an 8:30 class on the published closure date {day}")
         name = event["name"]
         published_name = published_names.get(day)
-        if (name != SCHEDULED_CLASS_NAME
+        if (not schedule_only and name != SCHEDULED_CLASS_NAME
                 and not (published_name and _workout_title_key(name) == published_name)):
             if not report_title_conflicts or not published_name:
                 raise GlofoxDataError(
@@ -809,7 +814,7 @@ def _resolve_0830_rows(
         # active/inactive authority.
         resolved[event["_id"]] = (trainer_id, staff_name)
 
-    if missing or duplicates or (trainer_problems and not allow_unverified_trainers):
+    if (missing and not schedule_only) or duplicates or (trainer_problems and not allow_unverified_trainers):
         affected = sorted(
             [d for d in missing]
             + [d for d in duplicates if d in (window_days or [])]

@@ -283,6 +283,9 @@ def validate_result(contract, result):
                 # Older executors identified a preview by its heading.
                 if not result["final_response"].startswith("Preview only — nothing sent."):
                     raise JobContractError("The workout job did not return a preview response.")
+            elif result["preview_state"] == "source_incomplete":
+                if result.get("message_text") != "":
+                    raise JobContractError("An incomplete workout preview cannot contain a message draft.")
             elif result["preview_state"] in ("ready", "title_conflict"):
                 text = result.get("message_text")
                 if result["preview_state"] == "title_conflict" and text == "":
