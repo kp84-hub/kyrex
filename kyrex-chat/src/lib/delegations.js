@@ -46,6 +46,7 @@ export function delegationApprovalOf(row) {
   if (tier !== 1 && tier !== 2) return null;
   return {
     task_id: String(approval.task_id),
+    ...(approval.approval_id ? { approval_id: String(approval.approval_id) } : {}),
     tier,
     summary: String(approval.summary || ''),
     detail: String(approval.detail || ''),

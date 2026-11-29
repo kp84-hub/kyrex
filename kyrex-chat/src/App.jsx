@@ -148,8 +148,8 @@ export default function App() {
     };
   }, [activeId, isGenerating, refreshMessages, refreshList]);
 
-  const respondDelegatedApproval = async (taskId, text) => {
-    await respondTask(taskId, text);
+  const respondDelegatedApproval = async (taskId, text, approvalId) => {
+    await respondTask(taskId, text, approvalId);
     // Remove stale controls immediately; bounded polling supplies the next
     // durable state without fabricating success.
     setDelegations((rows) => rows.map((row) =>
@@ -159,8 +159,8 @@ export default function App() {
 
   // Delegated T2 Approve: the backend resolves THIS task's stored approval
   // token host-side, so no token is ever sent from (or returned to) the client.
-  const approveDelegated = async (taskId) => {
-    await approveDelegatedTask(taskId);
+  const approveDelegated = async (taskId, approvalId) => {
+    await approveDelegatedTask(taskId, approvalId);
     setDelegations((rows) => rows.map((row) =>
       row && row.task_id === taskId ? { ...row, approval: null } : row
     ));
@@ -449,6 +449,9 @@ export default function App() {
             onRespondApproval={respondDelegatedApproval}
             onApproveDelegated={approveDelegated}
             onCancelTask={cancelDelegatedTask}
+            onTakeOver={!isGenerating && bots.some(bot => bot.id === activeBotId
+              && bot.coordinator && bot.manageable)
+              ? (taskId) => send(`Take over task ${taskId}`, [], [], null, activeId) : undefined}
             onOpenConversation={selectConversation}
           />
           {worksheetOpen ? <BudgetWorksheet key={activeId} refreshing={isGenerating} /> : <MessageList compact={kbotMode}

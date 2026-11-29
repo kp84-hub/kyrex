@@ -16,6 +16,7 @@ PROMPT = (
 @pytest.mark.parametrize("prompt", [
     PROMPT,
     "#L6Workout preview",
+    "#L6 Workout preview",
     "#L6Workout preview please",
     "Can you preview this week's Level 6 workout message?",
     "Draft the Level 6 workout message for the group chat",
@@ -28,6 +29,7 @@ def test_preview_wording(prompt):
 
 @pytest.mark.parametrize("prompt", [
     "#L6Workout", "#L6Workout test", "#L6Workout calendar",
+    "#L6 Workout", "#L6 Workout test", "#L6 Workout calendar",
     "Show my Level 6 workout schedule", "Preview an email from Kelly",
     "Read my email about #L6Workout preview",
     "Why did the #L6Workout preview return an email?",
