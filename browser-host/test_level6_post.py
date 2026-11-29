@@ -406,11 +406,17 @@ recovery_rows = "FRIDAY 09.18 LOWER BODY TRIPLESETS\n19 SAT CARDIO MAYHEM"
 check("complementary reads recover the sixth row by its printed weekday",
       l6.canonicalize_weekly_ocr(five_rows, OBSERVED_SPARSE_OCR, recovery_rows)
       == EXPECTED_CANONICAL)
+split_recovery = "FRIDAY 09.18 LOWER BODY TRIPLESETS\n19 SAT >>\n\nCARDIO MAYHEM ©"
+check("a weekday chevron anchors the split title from the same capture",
+      l6.canonicalize_weekly_ocr(five_rows, OBSERVED_SPARSE_OCR, split_recovery)
+      == EXPECTED_CANONICAL)
 for label, unsafe in (
         ("conflicting title", recovery_rows.replace("LOWER BODY", "UPPER BODY")),
         ("mismatched date", recovery_rows.replace("19 SAT", "20 SAT")),
         ("duplicate weekday", recovery_rows + "\nSAT CARDIO MAYHEM"),
         ("unlabeled title", "FRIDAY 09.18 LOWER BODY TRIPLESETS\nCARDIO MAYHEM"),
+        ("wrong split-row date", split_recovery.replace("19 SAT", "20 SAT")),
+        ("weekday header with no title", split_recovery.replace("CARDIO MAYHEM ©", "THE WEEKLY SIX")),
         ("missing overlap", "19 SAT CARDIO MAYHEM")):
     expect_code(f"a {label} is insufficient to recover the sixth row",
                 l6.canonicalize_weekly_ocr, "workout_rows_5",

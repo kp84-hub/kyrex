@@ -17,6 +17,7 @@ PROMPT = (
     PROMPT,
     "#L6Workout preview",
     "#L6 Workout preview",
+    "##L6Workout preview",
     "#L6Workout preview please",
     "Can you preview this week's Level 6 workout message?",
     "Draft the Level 6 workout message for the group chat",
@@ -30,6 +31,7 @@ def test_preview_wording(prompt):
 @pytest.mark.parametrize("prompt", [
     "#L6Workout", "#L6Workout test", "#L6Workout calendar",
     "#L6 Workout", "#L6 Workout test", "#L6 Workout calendar",
+    "##L6Workout", "##L6Workout test", "##L6Workout calendar",
     "Show my Level 6 workout schedule", "Preview an email from Kelly",
     "Read my email about #L6Workout preview",
     "Why did the #L6Workout preview return an email?",
@@ -119,6 +121,8 @@ def test_target_selection_rejects_foreign_stopped_missing_and_ambiguous(monkeypa
 
 @pytest.mark.parametrize("scenario", [
     "matched", "title_conflict", "duplicate", "strict_send", "holiday", "holiday_conflict",
+    "incomplete_ocr", "incomplete_ocr_strict_send", "other_ocr_error",
+    "incomplete_ocr_with_duplicate",
 ])
 def test_workout_preview_from_queue_to_chat(monkeypatch, tmp_path, scenario):
     import bots
@@ -149,10 +153,18 @@ def test_workout_preview_from_queue_to_chat(monkeypatch, tmp_path, scenario):
         "FRIDAY 11.20 Clean & Jerk",
         f"SATURDAY 11.21 {saturday}",
     ])
-    monkeypatch.setattr(serve, "_level6_browser_dispatch", lambda *a, **k: ({
+    host_result = {
         "status": "no_changes",
         "level6_weekly": {"ocr_text": ocr},
-    }, None))
+    }
+    if scenario.startswith("incomplete_ocr") or scenario == "other_ocr_error":
+        host_result = {"status": "error", "level6_weekly": {
+            "error_code": "ocr_timeout" if scenario == "other_ocr_error" else "workout_rows_5",
+            "marker": weekly.POST_MARKER,
+            "page_url": weekly.FACEBOOK_PAGE_URL,
+        }}
+    monkeypatch.setattr(serve, "_level6_browser_dispatch", lambda *a, **k: (host_result, None))
+    monkeypatch.setattr(weekly, "_reference_day", lambda now=None: date(2026, 11, 15))
     assert_week = weekly.assert_plausible_week
     monkeypatch.setattr(weekly, "assert_plausible_week",
                         lambda plan, today: assert_week(plan, today=date(2026, 11, 15)))
@@ -164,14 +176,18 @@ def test_workout_preview_from_queue_to_chat(monkeypatch, tmp_path, scenario):
         "trainers": ["coach"],
         "trainers_obj": [{"_id": "coach", "name": "Coach One"}],
     } for day in range(16, 22)]
-    if scenario == "holiday":
+    if scenario in ("holiday", "incomplete_ocr"):
         events = [event for event in events if event["_id"] != "event-19"]
     if scenario == "title_conflict":
         events[-1]["trainers"] = []
         events[-1]["trainers_obj"] = []
-    elif scenario == "duplicate":
+    elif scenario in ("duplicate", "incomplete_ocr_with_duplicate"):
         events.append(dict(events[-1], _id="duplicate", name=glofox_api.SCHEDULED_CLASS_NAME))
-    monkeypatch.setattr(glofox_api, "_post_guest_login", lambda: "test")
+    reads = []
+    def read_login():
+        reads.append("login")
+        return "test"
+    monkeypatch.setattr(glofox_api, "_post_guest_login", read_login)
     monkeypatch.setattr(glofox_api, "get_branch", lambda token: None)
     monkeypatch.setattr(glofox_api, "_query_week_events", lambda *a: events)
     monkeypatch.setattr(glofox_api, "get_trainers", lambda token: {"coach": "Coach One"})
@@ -182,7 +198,7 @@ def test_workout_preview_from_queue_to_chat(monkeypatch, tmp_path, scenario):
     monkeypatch.setattr(chat, "_chat_root", lambda: tmp_path)
     monkeypatch.setattr(chat, "resolve_bot_for_user", lambda owner, bot_id: registry[bot_id])
     cid = chat.create_conversation("alice", bot_id="calendar")["conversation_id"]
-    command = (serve.LEVEL6_MESSAGE_TASK_TEXT if scenario == "strict_send"
+    command = (serve.LEVEL6_MESSAGE_TASK_TEXT if scenario in ("strict_send", "incomplete_ocr_strict_send")
                else serve.LEVEL6_MESSAGE_PREVIEW_TASK_TEXT)
     task_id = chat.dev_bot.submit_level6_message_task("alice", calendar, command, store, cid)
     worker = TaskWorker(store, executor=serve.run_task)
@@ -192,6 +208,27 @@ def test_workout_preview_from_queue_to_chat(monkeypatch, tmp_path, scenario):
     message = chat.get_conversation("alice", cid)["messages"][-1]
     reply = message["content"]
     assert store.pending_approvals_for_task(task_id) == []
+    if scenario == "incomplete_ocr":
+        import workout_message_followup
+        assert reads == ["login"]
+        assert task["status"] == "done"
+        assert result["preview_state"] == "source_incomplete"
+        assert result["message_text"] == ""
+        assert "5 of 6 workout rows" in reply
+        assert "Monday 2026-11-16 — 8:30 AM · Workout name unavailable · Trainer Coach One" in reply
+        assert "Thursday 2026-11-19 — No 8:30 AM class listed in Glofox" in reply
+        assert "Saturday 2026-11-21 — 8:30 AM · Lung Cancer White Out Workout!" in reply
+        assert "message_draft" not in message
+        assert workout_message_followup.has_workout_context("Send it", [message])
+        assert workout_message_followup.latest_draft([message]) is None
+        return
+    if scenario in ("incomplete_ocr_strict_send", "other_ocr_error", "incomplete_ocr_with_duplicate"):
+        assert task["status"] == "failed"
+        assert reads == (["login"] if scenario == "incomplete_ocr_with_duplicate" else [])
+        assert "message_draft" not in message
+        if scenario == "incomplete_ocr_with_duplicate":
+            assert "Glofox schedule could not be verified" in reply
+        return
     if scenario == "strict_send":
         assert task["status"] == "failed"
         assert "unexpected 8:30 class name" in reply

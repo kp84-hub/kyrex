@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """level6_weekly.py — the Cloud half of the ``level6: weekly`` MVP command.
 
-This module never touches a browser, never reads page DOM text, and never
-invents a date. It does exactly three things:
+This module never touches a browser or reads page DOM text. The full-week
+workflow does three things:
 
 1. build the ONE fixed-purpose task spec for the Browser Host operation
    (``browser_operator.LEVEL6_WEEKLY_ACTION``) — a pinned page, no caller
@@ -17,6 +17,9 @@ invents a date. It does exactly three things:
    with strict exact-date equality. A newest post whose week has already begun
    still resolves; the six dates come ONLY from the validated post, never from
    user text, a URL, a command suffix, or any other caller input.
+
+A separate schedule-only preview can report Glofox slots for its requested
+week when a confirmed capture reports one unreadable row.
 
 What is deliberately NOT here
 -----------------------------
@@ -131,6 +134,10 @@ class Level6Error(Exception):
         if "Glofox" in message:
             return "The Glofox classes could not be validated for the workout dates."
         return "The workout post or its printed dates could not be validated."
+
+
+class IncompleteWeeklyPost(Level6Error):
+    """The pinned Browser Host read only five workout rows."""
 
 
 # ── Data model ─────────────────────────────────────────────────────────
@@ -598,6 +605,39 @@ def run_weekly_preview(*, dispatch, glofox_read, today=None) -> tuple[list[str],
     return lines, conflicts
 
 
+def preview_glofox_schedule(*, glofox_read, week=None, today=None) -> list[str]:
+    """An explicitly dated, Glofox-only read with no inferred workout names."""
+    from glofox_api import SCHEDULED_CLASS_NAME
+
+    reference = _reference_day(today)
+    current = reference - timedelta(days=reference.weekday())
+    upcoming = current + timedelta(days=7)
+    # Match the on-demand Sunday preview for the week starting tomorrow.
+    monday = date.fromisoformat(week) if week else (upcoming if reference.weekday() == 6 else current)
+    if monday not in (current, upcoming):
+        raise Level6Error("The requested Glofox preview week is outside the current schedule window.")
+    dates = [(monday + timedelta(days=i)).isoformat() for i in range(6)]
+    rows = glofox_read(dates, allow_unverified_trainers=True, schedule_only=True)
+    if not rows:
+        raise Level6Error("Glofox lists no 8:30 AM classes for the preview week.")
+    by_date = {row["date"]: row for row in rows}
+    if len(by_date) != len(rows) or not by_date.keys() <= set(dates):
+        raise Level6Error("Glofox returned ambiguous dates for the preview week.")
+    lines = []
+    for weekday, day in zip(WEEKDAYS, dates):
+        row = by_date.get(day)
+        if row is None:
+            detail = "No 8:30 AM class listed in Glofox"
+        else:
+            title = _preview_title(row["class_name"])
+            if not title or title.casefold() == SCHEDULED_CLASS_NAME.casefold():
+                title = "Workout name unavailable"
+            trainer = _preview_title(row.get("trainer_name") or "") or "Unverified in Glofox"
+            detail = f"8:30 AM · {title} · Trainer {trainer}"
+        lines.append(f"{weekday} {day} — {detail}")
+    return lines
+
+
 def _read_weekly_sources(*, dispatch, glofox_read, today, allow_unverified_trainers,
                          report_title_conflicts=False):
     result, error = dispatch(weekly_browser_task_spec())
@@ -626,7 +666,13 @@ def _read_weekly_sources(*, dispatch, glofox_read, today, allow_unverified_train
         # distinguishable message (no candidate vs OCR failure vs ambiguity vs
         # malformed-newest), so the surfaced error tells the reader WHICH
         # fail-closed condition was hit without exposing any host detail.
-        raise Level6Error(_host_failure_message(error_code, result.get("errors")))
+        message = _host_failure_message(error_code, result.get("errors"))
+        if (error_code == "workout_rows_5" and result.get("status") == "error"
+                and payload.get("marker") == POST_MARKER
+                and payload.get("page_url") == FACEBOOK_PAGE_URL):
+            _assert_host_contract(result, payload)
+            raise IncompleteWeeklyPost(message)
+        raise Level6Error(message)
 
     errors = result.get("errors")
     if str(result.get("status") or "").strip() == "error" or errors:
