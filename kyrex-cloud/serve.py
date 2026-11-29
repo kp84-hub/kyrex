@@ -4210,15 +4210,18 @@ def _run_level6_facebook_message_task(ctx, chat_id, task_text, send,
                 try:
                     lines, title_conflicts = weekly.run_weekly_preview(
                         dispatch=capture, glofox_read=glofox._week_0830_classes_for_dates)
-                except weekly.IncompleteWeeklyPost:
+                except weekly.IncompleteWeeklyPost as incomplete:
                     try:
-                        lines = weekly.preview_glofox_schedule(
-                            glofox_read=glofox._week_0830_classes_for_dates, week=scheduled_week)
+                        lines, readable_names = weekly.preview_glofox_schedule(
+                            glofox_read=glofox._week_0830_classes_for_dates, week=scheduled_week,
+                            incomplete_post=incomplete)
                     except (weekly.Level6Error, glofox.GlofoxError):
                         unavailable("OCR read 5 of 6 workout rows, and the Glofox schedule could not be verified.")
                         return
+                    sources = ("The schedule includes the readable Weekly Six titles and Glofox’s 8:30 AM classes."
+                               if readable_names else "Here’s the 8:30 AM schedule from Glofox.")
                     message = ("#L6Workout preview is incomplete. The Facebook image returned 5 of 6 workout rows. "
-                               "Here’s the 8:30 AM schedule from Glofox. "
+                               f"{sources} "
                                "A group message draft requires a complete workout preview.\n\n"
                                + "\n".join(f"- {line}" for line in lines))
                     if on_result is not None:

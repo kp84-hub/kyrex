@@ -182,6 +182,8 @@ class Level6OcrError(Exception):
     def __init__(self, code: str, message: str):
         super().__init__(message)
         self.code = str(code)
+        self.partial_week: str | None = None
+        self.partial_workouts: dict[str, str] = {}
 
 
 # ── Result shapes ──────────────────────────────────────────────────────
@@ -529,7 +531,7 @@ def _labeled_workouts(layout: str) -> list[str]:
     return [title for _, title in rows]
 
 
-def _recover_labeled_workouts(monday: date, layouts: tuple[str, ...]) -> list[str]:
+def _recover_labeled_workouts(monday: date, layouts: tuple[str, ...]) -> dict[str, str]:
     """Join same-image partial reads by explicit weekday and matching titles."""
     expected = {day: monday + timedelta(days=i) for i, day in enumerate(WEEKDAYS)}
     tables = []
@@ -575,18 +577,22 @@ def _recover_labeled_workouts(monday: date, layouts: tuple[str, ...]) -> list[st
         tables.append(rows)
 
     anchor = max(tables, key=len)
-    if len(anchor) < 4:
-        return []
     recovered = anchor.copy()
+    conflicts = set()
     for rows in tables:
         if not (anchor.keys() & rows.keys()):
             continue
-        if any(recovered[day].casefold() != rows[day].casefold()
-               for day in recovered.keys() & rows.keys()):
-            return []
-        for day, title in rows.items():
-            recovered.setdefault(day, title)
-    return [recovered[day] for day in WEEKDAYS] if recovered.keys() == expected.keys() else []
+        disagreements = {day for day in recovered.keys() & rows.keys()
+                         if recovered[day].casefold() != rows[day].casefold()}
+        if disagreements:
+            conflicts.update(disagreements)
+            continue
+        # Combining layouts needs a substantial anchor. A smaller anchor
+        # can still provide its own labeled rows to the incomplete preview.
+        if len(anchor) >= 4:
+            for day, title in rows.items():
+                recovered.setdefault(day, title)
+    return {day: title for day, title in recovered.items() if day not in conflicts}
 
 
 def canonicalize_weekly_ocr(block_text: str, sparse_text: str, alternate_text: str = "",
@@ -624,7 +630,17 @@ def canonicalize_weekly_ocr(block_text: str, sparse_text: str, alternate_text: s
                     else title for title in workouts
                 ]
         if not workouts:
-            workouts = _recover_labeled_workouts(monday, layouts)
+            labeled = _recover_labeled_workouts(monday, layouts)
+            if len(labeled) == len(WEEKDAYS):
+                workouts = [labeled[day] for day in WEEKDAYS]
+            elif exc.code == "workout_rows_5" and labeled:
+                # Share only rows whose weekday survived OCR. Five arrow
+                # positions cannot identify which weekday was omitted.
+                exc.partial_week = monday.isoformat()
+                exc.partial_workouts = {
+                    (monday + timedelta(days=i)).isoformat(): labeled[day][:180]
+                    for i, day in enumerate(WEEKDAYS) if day in labeled
+                }
         if not workouts:
             raise
     lines = ["THE WEEKLY SIX", f"WEEK OF {monday:%m.%d.%y}"]
@@ -984,7 +1000,11 @@ def run_level6_weekly(driver, proto, *, root, allowlist,
             if exc.code == "marker_absent":
                 # This recent post is not a Weekly Six; continue newest-first.
                 continue
-            return _result_error(exc.code, str(exc))
+            failure = _result_error(exc.code, str(exc))
+            if exc.code == "workout_rows_5" and exc.partial_workouts:
+                failure["level6_weekly"].update(
+                    partial_week=exc.partial_week, partial_workouts=exc.partial_workouts)
+            return failure
         except Exception as exc:  # noqa: BLE001 — fail closed
             return _result_error(
                 "ocr_failed", f"OCR failed ({type(exc).__name__})"
