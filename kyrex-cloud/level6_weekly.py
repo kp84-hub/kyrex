@@ -148,7 +148,7 @@ class IncompleteWeeklyPost(Level6Error):
         """Accept only bounded, explicitly dated evidence for this preview."""
         workouts = self.partial_workouts
         if (self.partial_week != monday.isoformat() or not isinstance(workouts, dict)
-                or not 1 <= len(workouts) < len(dates)
+                or not 1 <= len(workouts) <= len(dates)
                 or not workouts.keys() <= set(dates)
                 or any(not isinstance(title, str) or not title.strip()
                        or len(title) > 180 or not title.isprintable()

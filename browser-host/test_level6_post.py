@@ -421,6 +421,28 @@ for label, unsafe in (
     expect_code(f"a {label} is insufficient to recover the sixth row",
                 l6.canonicalize_weekly_ocr, "workout_rows_5",
                 five_rows, OBSERVED_SPARSE_OCR, unsafe)
+noisy_labeled_rows = """THE WEEKLY SIX
+WEEK OF 11.30.26
+30 MON>> FULL BODY S&C
+01 TUE >> ABS & GLUTES
+02 WED'>> ATHLETIC CONDITIONING
+03 TH >> UPPER BODY DROPSETS
+05 FRI >> LOWER BODY TRIPLESETS
+"""
+try:
+    l6.canonicalize_weekly_ocr(noisy_labeled_rows, "SAT CARDIO MAYHEM",
+                               "TUE >> PUSH/PULL")
+except l6.Level6OcrError as exc:
+    check("preview retains dated rows despite a bad date and a conflicting title",
+          exc.code == "workout_rows_5" and exc.partial_week == "2026-11-30"
+          and exc.partial_workouts == {
+              "2026-11-30": "FULL BODY S&C",
+              "2026-12-02": "ATHLETIC CONDITIONING",
+              "2026-12-03": "UPPER BODY DROPSETS",
+              "2026-12-05": "CARDIO MAYHEM",
+          }, repr(exc.partial_workouts))
+else:
+    check("completing a week still requires consistent row evidence", False)
 expect_code("two different printed weeks are ambiguous",
             l6.canonicalize_weekly_ocr, "week_label_ambiguous",
             OBSERVED_BLOCK_OCR + " WEEK OF 09.21.26",
@@ -1201,6 +1223,21 @@ check("photo viewer rejects a large unrelated cover image",
           _PhotoPage([unrelated_cover]),
           expected_key=bo._level6_photo_key(selected_grid_image),
           attempts=1) is None)
+media_path = "/v/t39.30808-6/"
+media_file = "12345_67890_55555_n.jpg"
+grid_rendition = _PhotoImg(
+    206, src="https://scontent-atl.fbcdn.net" + media_path + "p206x206/" + media_file)
+viewer_rendition = _PhotoImg(
+    900, src="https://scontent-nyc.fbcdn.net" + media_path + media_file + "?token=viewer")
+different_rendition = _PhotoImg(
+    950, src="https://scontent-nyc.fbcdn.net" + media_path + "12345_67890_99999_n.jpg")
+unrelated_domain = _PhotoImg(
+    960, src="https://other.example" + media_path + media_file)
+check("the viewer accepts a larger rendition of the same Facebook media file",
+      bo._find_level6_photo_viewer_image(
+          _PhotoPage([different_rendition, unrelated_domain, viewer_rendition]),
+          expected_key=bo._level6_photo_key(grid_rendition), attempts=1)
+      is viewer_rendition)
 
 linked = _PhotoImg(400, href=(
     "https://www.facebook.com/photo/?fbid=123456&set=a.1&token=secret"))

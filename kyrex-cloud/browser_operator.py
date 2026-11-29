@@ -749,13 +749,21 @@ def _list_level6_candidates(page, *, max_candidates: int = 6,
     return []
 
 
+_FACEBOOK_PHOTO_RENDITION = re.compile(
+    r"(?P<directory>/v/t[0-9.]+-[0-9]+/)"
+    r"(?:[sp][0-9]{2,5}x[0-9]{2,5}/)?"
+    r"(?P<filename>[0-9]+_[0-9]+_[0-9]+_[no]\.(?:jpg|png|webp))"
+)
+
+
 def _level6_photo_key(image) -> str:
     """Stable internal image fingerprint; the URL is never returned.
 
     Facebook rotates signed CDN query parameters while the Photos grid is
     live.  Those parameters are transport credentials, not image identity, so
-    fingerprint only the URL path for HTTP(S) images.  Non-HTTP values retain
-    their full value and remain confined to the Browser Host.
+    fingerprint the URL path for HTTP(S) images. For known Facebook photo
+    rendition paths, the size segment is also transport metadata. Retain
+    the exact media directory and filename as the photo identity.
     """
     try:
         src = str(image.get_attribute("src") or "")
@@ -763,6 +771,11 @@ def _level6_photo_key(image) -> str:
         src = ""
     parsed = urlsplit(src)
     identity = parsed.path if parsed.scheme in {"http", "https"} and parsed.path else src
+    hostname = parsed.hostname or ""
+    if parsed.scheme == "https" and (hostname == "fbcdn.net" or hostname.endswith(".fbcdn.net")):
+        rendition = _FACEBOOK_PHOTO_RENDITION.fullmatch(parsed.path)
+        if rendition:
+            identity = "fbcdn:" + rendition["directory"] + rendition["filename"]
     return hashlib.sha256(identity.encode("utf-8", "replace")).hexdigest()[:16]
 
 
