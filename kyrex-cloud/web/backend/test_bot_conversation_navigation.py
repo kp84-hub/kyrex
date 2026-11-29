@@ -1,5 +1,6 @@
 """Opening a Bot is navigation, with owner isolation and process-safe reuse."""
 import multiprocessing
+import sqlite3
 
 import pytest
 from fastapi.testclient import TestClient
@@ -130,4 +131,32 @@ def test_legacy_bot_threads_roll_into_timeline_with_original_action_bindings(set
     monkeypatch.setitem(main.sessions, 'timeline-session', 'alice')
     client = TestClient(main.app); client.cookies.set('session', 'timeline-session')
     assert client.get('/api/conversations/' + second['conversation_id']).json()['messages'] == messages
+    opened = client.post('/api/bots/dev/conversation', json={})
+    assert opened.status_code == 200
+    assert opened.json()['messages'] == client.get(
+        '/api/conversations/' + opened.json()['conversation_id']).json()['messages']
+    assert [message['content'] for message in opened.json()['messages']] == ['Earlier task', 'Later task']
     assert not store.list_tasks(), 'Reading a rolled-up chat must never execute work.'
+
+
+def test_task_controls_preserve_owner_on_upgraded_task_database(tmp_path, monkeypatch):
+    path = tmp_path / 'tasks.db'
+    CloudTaskStore(path).close()
+    with sqlite3.connect(path) as db:
+        db.execute('DROP INDEX IF EXISTS idx_tasks_conversation_owner')
+        db.execute('ALTER TABLE tasks DROP COLUMN claimed_at')
+        db.execute('ALTER TABLE tasks DROP COLUMN chat_id')
+    store = CloudTaskStore(path)
+    monkeypatch.setattr(main, 'store', store)
+    monkeypatch.setitem(main.sessions, 'legacy-owner', 'alice')
+    monkeypatch.setitem(main.sessions, 'other-owner', 'bob')
+    task_id = store.submit(session_key='calendar', bot_id='calendar', chat_id='alice',
+                           task_text='Archived task format', resolve_bot=False,
+                           conversation_id='calendar-thread')
+    assert store.tasks_for_conversation('calendar-thread', 'alice')[0]['status'] == 'queued'
+    cancelled = TestClient(main.app, cookies={'session': 'other-owner'}).post(f'/api/task/{task_id}/cancel')
+    assert cancelled.status_code == 404
+    owner = TestClient(main.app, cookies={'session': 'legacy-owner'})
+    assert owner.get(f'/api/task/{task_id}').json()['status'] == 'queued'
+    assert owner.post(f'/api/task/{task_id}/cancel').json() == {'requested': True, 'status': 'cancelled'}
+    store.close()

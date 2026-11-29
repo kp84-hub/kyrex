@@ -212,8 +212,8 @@ export default function App() {
   // Bot selection reopens its latest conversation; New Chat stays explicit.
   const openSelectedBot = async (botId) => {
     if (setupRequired) return;
-    await openBot(botId);
     setSidebarOpen(false);
+    await openBot(botId);
   };
 
   // ── Sidebar active-work line ───────────────────────────────────────────
