@@ -147,9 +147,12 @@ _FULL_PRINTED_DATE_RE = re.compile(
 _ARROW_ROW_RE = re.compile(r"[>»]+\s*(?P<workout>[^>»]+)$")
 _WEEKDAY_LABEL = (r"mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|"
                   r"th(?:u(?:rsday)?)?|fri(?:day)?|sat(?:urday)?")
+# Some published titles start with a rep count. Require a following word
+# so a stray date, time, or row icon cannot become a workout by itself.
+_WORKOUT_TITLE_START = r"(?:[0-9]+(?:,[0-9]{3})*\s+)?[A-Za-z]"
 _LABELED_ROW_RE = re.compile(
     rf"^\s*(?P<weekday>{_WEEKDAY_LABEL})\.?\s+"
-    r"[>»:\-–—|]*\s*(?P<workout>[A-Za-z].*)$", re.IGNORECASE,
+    rf"[>»:\-–—|]*\s*(?P<workout>{_WORKOUT_TITLE_START}.*)$", re.IGNORECASE,
 )
 _RECOVERY_LABEL_PATTERN = (
     r"^\s*(?:(?:(?P<leading_month>\d{1,2})[.\-/])?(?P<leading_day>\d{1,2})\s+)?"
@@ -157,14 +160,15 @@ _RECOVERY_LABEL_PATTERN = (
     r"(?:(?P<month>\d{1,2})[.\-/](?P<day>\d{1,2})\s+)?"
 )
 _RECOVERY_ROW_RE = re.compile(
-    _RECOVERY_LABEL_PATTERN + r"[>»:\-–—|]*\s*(?P<workout>[A-Za-z].*)$", re.IGNORECASE,
+    _RECOVERY_LABEL_PATTERN + rf"[>»:\-–—|]*\s*(?P<workout>{_WORKOUT_TITLE_START}.*)$",
+    re.IGNORECASE,
 )
 _SPLIT_RECOVERY_ROW_RE = re.compile(
     _RECOVERY_LABEL_PATTERN + r"[>»]+\s*$", re.IGNORECASE,
 )
 _RECOVERY_ARROW_RE = re.compile(
     rf"^(?P<noise>[^>»]{{0,16}}\s)(?P<weekday>{_WEEKDAY_LABEL})[.'’]?\s*[>»]+\s*"
-    r"(?P<workout>[A-Za-z][^>»]*)$", re.IGNORECASE,
+    rf"(?P<workout>{_WORKOUT_TITLE_START}[^>»]*)$", re.IGNORECASE,
 )
 _WRAPPED_TITLE_RE = re.compile(r"[A-Z]{3,}(?:[ &+'/-]+[A-Z]+)*")
 _WEEKDAY_ONLY_RE = re.compile(_WEEKDAY_LABEL, re.IGNORECASE)
@@ -427,7 +431,7 @@ def _workout_title(raw: str) -> str:
     clock = _WORKOUT_TIME_RE.match(workout)
     if clock:
         workout = workout[clock.end():]
-    if not workout or not workout[0].isalpha():
+    if not re.match(_WORKOUT_TITLE_START, workout):
         return ""
     # Tesseract can read the decorative row icon as an isolated trailing token.
     workout = re.sub(r"\s+(?:[\"“”']?\d{1,3}|&|[©®™]+)\s*$", "", workout)

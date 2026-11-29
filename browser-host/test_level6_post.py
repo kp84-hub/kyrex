@@ -317,6 +317,39 @@ check("the actual stylised-heading OCR normalizes to the strict contract",
 check("the canonical output passes the existing strict analyzer",
       l6.analyze_ocr_text(canonical) == ("valid", ""))
 
+# The Nov 30 graphic printed six titles, but its Tuesday title starts with
+# a rep count. Tesseract read it even when the outlined weekday was garbled.
+rep_count_block = """THE WEEKLY» fl 3€ 7
+30 MON >> ABS & GLUTES
+mW LUE >» 1000 REP CHALLENGE &
+> WED >> FULL BODY S&C **
+* THU » UPPER BODY DROPSETS
+“Fel >» TABATA TRAINING ©
+SAT >> ANYTHING BUT CARDIO WHITEBOARD
+"""
+rep_count_date = "WEEK OF\n11.30.26"
+rep_count_expected = "\n".join([
+    "THE WEEKLY SIX", "WEEK OF 11.30.26",
+    "Monday 11.30 ABS & GLUTES",
+    "Tuesday 12.01 1000 REP CHALLENGE",
+    "Wednesday 12.02 FULL BODY S&C",
+    "Thursday 12.03 UPPER BODY DROPSETS",
+    "Friday 12.04 TABATA TRAINING",
+    "Saturday 12.05 ANYTHING BUT CARDIO WHITEBOARD",
+])
+check("a published title starting with a rep count survives OCR",
+      l6.canonicalize_weekly_ocr(rep_count_block, rep_count_date)
+      == rep_count_expected)
+expect_code("a lone number is still insufficient to identify a workout",
+            l6.canonicalize_weekly_ocr, "workout_rows_5",
+            rep_count_block.replace("1000 REP CHALLENGE &", "1000"), rep_count_date)
+check("explicitly labeled OCR preserves a comma-formatted rep count",
+      l6.canonicalize_weekly_ocr(
+          "THE WEEKLY SIX\nMON ABS & GLUTES\nTUE 1,000 REP CHALLENGE\n"
+          "WED FULL BODY S&C\nTHU UPPER BODY DROPSETS\nFRI TABATA TRAINING\n"
+          "SAT ANYTHING BUT CARDIO WHITEBOARD", rep_count_date)
+      == rep_count_expected.replace("1000", "1,000"))
+
 holiday_block = """THE WEEKLY» f 3€ Pky
 ’ FULL BODY STRENGTH & ...
 23 MON >> CONDITIONING —
