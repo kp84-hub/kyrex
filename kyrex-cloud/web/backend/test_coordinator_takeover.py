@@ -80,23 +80,13 @@ def test_takeover_preserves_task_and_approval(setup, monkeypatch, delegated):
         TaskWorker(store, executor=execute).execute_task(claimed)
         assert store.status(task_id) == "done"
 
-    if not delegated:
-        original_stream = chat._stream_existing_bot_task
-
-        async def finish_then_watch(*args, **kwargs):
-            complete()
-            async for frame in original_stream(*args, **kwargs):
-                yield frame
-
-        monkeypatch.setattr(chat, "_stream_existing_bot_task", finish_then_watch)
-
     frames = run_command(cid)
+    assert "prioritized" in frames[-1]["content"]
+    response = chat.sync_delegated_work("alice", cid)
+    assert [(row["task_id"], row["taken_over"]) for row in response["delegations"]] == [(task_id, True)]
+    complete()
     if delegated:
-        assert frames[0]["delegation"]["task_id"] == task_id
-        complete()
         chat.sync_delegated_work("alice", cid)
-    else:
-        assert "Workout draft for this week" in frames[-1]["content"]
     assert store.status(blocker) == "awaiting_approval"
     assert store.get_pending_approval(blocker) == approval
     assert len(store.list_tasks()) == 2
@@ -109,16 +99,62 @@ def test_takeover_preserves_task_and_approval(setup, monkeypatch, delegated):
     assert sum("Workout draft for this week" in content for content in contents) == 1
 
 
-def test_no_takeover_for_writes_other_owners_or_other_chats(setup):
-    store, _, cid = setup
+def test_takeover_is_scoped_to_the_current_owner(setup):
+    store, registry, cid = setup
     send = submit(store, cid, text=serve.LEVEL6_MESSAGE_REQUEST)
-    other_chat = submit(store, "different")
     other_owner = submit(store, cid, owner="bob")
-    frames = run_command(cid)
-    assert "couldn't find" in frames[-1]["content"]
-    frames = run_command(cid, "Take over", "write")
-    assert "available for queued workout previews" in frames[-1]["content"]
-    assert all(not store.get(task_id)["takeover_by"] for task_id in (send, other_chat, other_owner))
+    assert "couldn't find" in run_command(cid, f"Take over task {other_owner}")[-1]["content"]
+    registry["calendar"]["owner"] = "bob"
+    assert "couldn't find" in run_command(cid, f"Take over task {send}", "changed")[-1]["content"]
+    assert all(not store.get(task_id)["takeover_by"] for task_id in (send, other_owner))
+
+
+def test_takeover_prioritizes_any_queued_task_without_overlapping_effects(setup):
+    store, _, cid = setup
+    other_chat = chat.create_conversation("alice", bot_id="calendar")["conversation_id"]
+    blocker = submit(store, other_chat, executor="cal_edit", text="first edit")
+    store.claim_next("worker-one")
+    ordinary = submit(store, other_chat, executor="cal_edit", text="second edit")
+    takeover = submit(store, other_chat, executor="cal_edit", text="third edit")
+
+    choice = run_command(cid, "Take over", "select")[-1]["content"]
+    assert all(task_id in choice for task_id in (blocker, ordinary, takeover))
+    assert not store.get(takeover)["takeover_by"]
+    assert "prioritized" in run_command(cid, f"Take over task {takeover}")[-1]["content"]
+    assert not store.claim_next("worker-two")
+    assert store.get(blocker)["claimed_by"] == "worker-one"
+    assert store.get(takeover)["conversation_id"] == other_chat
+    store.fail(blocker, "test finished")
+    assert store.claim_next("worker-two")["task_id"] == takeover
+    assert store.status(ordinary) == "queued"
+    row = chat.sync_delegated_work("alice", cid)["delegations"][0]
+    assert row["status"] == "running"
+    assert row["target_conversation_id"] == other_chat
+    assert not chat.sync_delegated_work("bob", cid)["delegations"]
+
+
+def test_takeover_follows_current_claim_pending_approval_and_terminal_receipt(setup):
+    store, _, cid = setup
+    task_id = submit(store, "original-thread", executor="cal_edit", text="delete event")
+    claim = store.claim_next("original-worker")
+    assert "running task" in run_command(cid, "Take over")[-1]["content"]
+    approval_id = store.persist_approval_request(
+        task_id, "calendar", "message", 2, "test-token", "Delete event", "Review exact event")
+    store.set_status(task_id, "awaiting_approval")
+
+    row = chat.sync_delegated_work("alice", cid)["delegations"][0]
+    assert row["approval"]["approval_id"] == approval_id
+    assert "test-token" not in str(row)
+    assert store.get(task_id)["run_id"] == claim["run_id"]
+    assert not chat.approve_delegated_task("alice", task_id, approval_id="stale")[0]
+    assert store.get_pending_approval(task_id)["operator_reply"] is None
+    assert chat.approve_delegated_task("alice", task_id, approval_id=approval_id)[0]
+    assert chat.sync_delegated_work("alice", cid)["delegations"][0]["approval"] is None
+    store.resolve_approval_request(task_id, "message", "approved")
+    store.complete(task_id, {"status": "done", "final_response": "Original receipt"})
+    rows = chat.sync_delegated_work("alice", cid)["delegations"]
+    assert [(row["task_id"], row["status"]) for row in rows] == [(task_id, "done")]
+    assert "Original receipt" in rows[0]["result_summary"]
 
 
 def test_takeover_respects_active_reads_and_rechecks_coordinator(setup):
@@ -127,9 +163,8 @@ def test_takeover_respects_active_reads_and_rechecks_coordinator(setup):
     store.claim_next("worker-one")
     waiting = submit(store, cid)
     task = store.get(waiting)
-    assert store.take_over_queued_read(task, "alice", "chief")
-    assert not store.take_over_queued_read(task, "alice", "chief")
-    assert not store.take_over_queued_read(store.get(original), "alice", "chief")
+    assert store.take_over_task(task, "alice", "chief", cid)
+    assert not store.take_over_task(task, "alice", "chief", cid)
     assert store.claim_next("worker-two") is None
     store.fail(original, "test")
     registry["chief"]["policy"] = {}

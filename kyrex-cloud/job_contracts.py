@@ -234,8 +234,8 @@ def validate_task_contract(task):
     return expected
 
 
-def supports_coordinator_takeover(contract):
-    """Only independent, fixed connector reads can leave the Bot's queue."""
+def can_run_in_parallel_on_takeover(contract):
+    """Only independent, fixed connector reads can bypass an occupied Bot."""
     return bool(contract and (
         contract["executor"] in {"calendar", "gmail"}
         or contract["mode"] == "level6_preview"

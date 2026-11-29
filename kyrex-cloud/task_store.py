@@ -47,7 +47,7 @@ from typing import Optional
 
 from paths import DATA_DIR
 from job_contracts import (
-    JobContractError, contract_for_task, supports_coordinator_takeover, validate_request_route,
+    JobContractError, can_run_in_parallel_on_takeover, contract_for_task, validate_request_route,
     validate_result, validate_task_contract,
 )
 
@@ -258,7 +258,9 @@ class CloudTaskStore:
                     conversation_id TEXT,
                     parent_delegation_id TEXT,
                     job_contract TEXT,
-                    takeover_by TEXT
+                    takeover_by TEXT,
+                    takeover_conversation_id TEXT,
+                    takeover_parallel INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
 
@@ -410,9 +412,14 @@ class CloudTaskStore:
                 self._conn.execute("ALTER TABLE tasks ADD COLUMN job_contract TEXT")
                 self._conn.commit()
 
-            if "takeover_by" not in existing_cols:
-                self._conn.execute("ALTER TABLE tasks ADD COLUMN takeover_by TEXT")
-                self._conn.commit()
+            for column, kind in (
+                ("takeover_by", "TEXT"),
+                ("takeover_conversation_id", "TEXT"),
+                ("takeover_parallel", "INTEGER NOT NULL DEFAULT 0"),
+            ):
+                if column not in existing_cols:
+                    self._conn.execute(f"ALTER TABLE tasks ADD COLUMN {column} {kind}")
+                    self._conn.commit()
 
             # Delegation rows predating the result-relay marker get the column
             # appended, keeping the positional SELECT * mapping in step. The
@@ -698,43 +705,61 @@ class CloudTaskStore:
             ).fetchall()
             return [self._row_to_task(r) for r in rows]
 
-    def coordinator_work(self, owner, conversation_id, coordinator_id):
-        """Work assigned to another Bot from this owner's coordinator chat."""
+    def active_bot_work(self, owner, coordinator_id):
+        """Nonterminal work assigned to this owner's other Bots."""
         with self._lock:
             rows = self._conn.execute(
                 """
-                SELECT t.* FROM tasks t
-                LEFT JOIN delegations d ON d.delegation_id = t.parent_delegation_id
-                WHERE t.chat_id = ? AND t.bot_id != ? AND t.session_key = t.bot_id
-                  AND (
-                      (t.parent_delegation_id IS NULL AND t.conversation_id = ?)
-                      OR (d.owner = t.chat_id AND d.coordinator_bot_id = ?
-                          AND d.parent_conversation_id = ? AND d.task_id = t.task_id
-                          AND d.target_bot_id = t.bot_id)
-                  )
-                ORDER BY t.created_at DESC, t.rowid DESC
+                SELECT * FROM tasks
+                WHERE chat_id = ? AND bot_id != ? AND session_key = bot_id
+                  AND status IN (?, ?, ?)
+                ORDER BY created_at DESC, rowid DESC
                 """,
-                (owner, coordinator_id, conversation_id, coordinator_id, conversation_id),
+                (owner, coordinator_id, *NONTERMINAL_STATUSES),
             ).fetchall()
         return [self._row_to_task(row) for row in rows]
 
-    def take_over_queued_read(self, task, owner, coordinator_id):
-        """Move a fixed read to the coordinator lane if it is still queued."""
-        if (task.get("chat_id") != owner or task.get("bot_id") == coordinator_id
-                or not supports_coordinator_takeover(validate_task_contract(task))):
-            return False
+    def taken_over_work(self, owner, conversation_id):
+        """Persisted views into original tasks, newest takeovers first."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM tasks WHERE chat_id = ? AND takeover_conversation_id = ?
+                ORDER BY status IN (?, ?, ?) DESC, updated_at DESC, rowid DESC
+                LIMIT 25
+                """,
+                (owner, conversation_id, *NONTERMINAL_STATUSES),
+            ).fetchall()
+        return [self._row_to_task(row) for row in rows]
+
+    def take_over_task(self, task, owner, coordinator_id, conversation_id):
+        """Attach coordinator oversight without changing a claim or approval."""
+        parallel = False
+        if task["status"] == STATUS_QUEUED:
+            try:
+                parallel = can_run_in_parallel_on_takeover(validate_task_contract(task))
+            except JobContractError:
+                # The worker still validates the original task at execution.
+                pass
+        now = _now_iso()
         with self._lock, self._conn:
             updated = self._conn.execute(
                 """
-                UPDATE tasks SET takeover_by = ?, updated_at = ?
-                WHERE task_id = ? AND chat_id = ? AND bot_id = ? AND status = ?
-                  AND cancel_requested = 0 AND takeover_by IS NULL
+                UPDATE tasks SET takeover_by = ?, takeover_conversation_id = ?,
+                    takeover_parallel = CASE WHEN status = ? THEN ? ELSE 0 END,
+                    updated_at = ?
+                WHERE task_id = ? AND chat_id = ? AND bot_id = ? AND bot_id != ?
+                  AND session_key = bot_id
+                  AND takeover_conversation_id IS NULL
                 """,
-                (coordinator_id, _now_iso(), task["task_id"], owner, task["bot_id"],
-                 STATUS_QUEUED),
+                (coordinator_id, conversation_id, STATUS_QUEUED, parallel, now,
+                 task["task_id"], owner, task["bot_id"], coordinator_id),
             ).rowcount
-        if updated:
-            self.add_event(task["task_id"], "coordinator_takeover", {"bot_id": coordinator_id})
+            if updated:
+                self._conn.execute(
+                    "INSERT INTO task_events (task_id, type, payload, created_at) VALUES (?, ?, ?, ?)",
+                    (task["task_id"], "coordinator_takeover", json.dumps({"bot_id": coordinator_id}), now),
+                )
         return bool(updated)
 
     def _row_to_task(self, row) -> dict:
@@ -745,6 +770,7 @@ class CloudTaskStore:
             "result", "error", "cancel_requested", "created_at",
             "started_at", "heartbeat_at", "finished_at", "updated_at",
             "conversation_id", "parent_delegation_id", "job_contract", "takeover_by",
+            "takeover_conversation_id", "takeover_parallel",
         ]
         task = {c: row[i] for i, c in enumerate(cols)}
         task["cancel_requested"] = bool(task["cancel_requested"])
@@ -771,8 +797,9 @@ class CloudTaskStore:
     # ── Atomic claiming ──────────────────────────────────────────────────
 
     def claim_next(self, worker_id: str) -> Optional[dict]:
-        """Atomically claim the oldest queued task and mark it running.
+        """Atomically claim the next eligible task and mark it running.
 
+        Takeovers get queue priority without changing their execution context.
         Ordinary tasks serialize by session. An owner-approved takeover of a
         fixed read can pass other executors in that session. It still waits
         for its own executor there and for any active takeover for the owner.
@@ -795,14 +822,15 @@ class CloudTaskStore:
                           SELECT 1 FROM tasks active WHERE active.status IN (?, ?)
                             AND (
                                 (active.session_key = next.session_key AND (
-                                    next.takeover_by IS NULL
+                                    next.takeover_parallel = 0
                                     OR active.executor_prefix = next.executor_prefix
                                 ))
-                                OR (next.takeover_by IS NOT NULL AND active.takeover_by IS NOT NULL
+                                OR (next.takeover_parallel = 1 AND active.takeover_parallel = 1
                                     AND active.chat_id = next.chat_id)
                             )
                       )
-                    ORDER BY next.created_at ASC, next.rowid ASC
+                    ORDER BY (next.takeover_conversation_id IS NOT NULL) DESC,
+                             next.created_at ASC, next.rowid ASC
                     LIMIT 1
                     """,
                     (STATUS_QUEUED, STATUS_RUNNING, STATUS_AWAITING_APPROVAL),
@@ -2449,13 +2477,13 @@ class TaskWorker:
         session_key = task["session_key"]
         try:
             contract = validate_task_contract(task)
-            if task.get("takeover_by"):
+            if task.get("takeover_parallel"):
                 import bots
                 import serve
                 registry = bots.load_bots()
                 coordinator = registry.get(task["takeover_by"]) or {}
                 target = registry.get(task["bot_id"]) or {}
-                if (not supports_coordinator_takeover(contract)
+                if (not can_run_in_parallel_on_takeover(contract)
                         or coordinator.get("owner") != task.get("chat_id")
                         or target.get("owner") != task.get("chat_id")
                         or not bots.is_running(target) or not bots.is_running(coordinator)
