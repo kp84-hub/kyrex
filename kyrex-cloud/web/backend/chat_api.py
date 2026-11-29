@@ -806,7 +806,7 @@ def list_delegations(request: Request, conversation_id: Optional[str] = None):
 
 
 @router.post("/api/task/{task_id}/approve")
-def approve_delegated_task(task_id: str, request: Request):
+def approve_delegated_task(task_id: str, request: Request, approval_id: str | None = None):
     """Owner-scoped, EXACT-task T2 approval for delegated work.
 
     Mirrors the Chief exact-word "approve" shortcut: the STORED approval token
@@ -819,10 +819,11 @@ def approve_delegated_task(task_id: str, request: Request):
 
     A refusal records nothing, so it never poisons ``operator_reply``. Manual
     replies and denials keep using the existing ``/api/task/{id}/respond`` flow
-    unchanged. Only the task id is accepted; there is no request body.
+    unchanged. The optional approval id pins the decision to the displayed review.
     """
     user = _require_user(request)
-    ok, message = chat_service.approve_delegated_task(user, task_id)
+    ok, message = (chat_service.approve_delegated_task(user, task_id, approval_id=approval_id)
+                   if approval_id else chat_service.approve_delegated_task(user, task_id))
     if ok:
         return {"approved": True, "task_id": task_id}
     if message == chat_service.DELEGATED_APPROVE_NOT_FOUND:

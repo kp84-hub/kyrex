@@ -31,6 +31,7 @@ export default function DelegatedWork({
   onRespondApproval,
   onApproveDelegated,
   onCancelTask,
+  onTakeOver,
   onOpenConversation,
 }) {
   const rows = Array.isArray(delegations) ? delegations : [];
@@ -67,7 +68,8 @@ export default function DelegatedWork({
     setBusyTask(approval.task_id);
     setError('');
     try {
-      await onRespondApproval(approval.task_id, text);
+      await onRespondApproval(approval.task_id, text,
+        ...(approval.approval_id ? [approval.approval_id] : []));
     } catch (e) {
       setError(String((e && e.message) || 'Could not record approval'));
     } finally {
@@ -77,12 +79,12 @@ export default function DelegatedWork({
 
   // Delegated T2 Approve: name the ONE task; the backend resolves its stored
   // token host-side. The token is never typed here, sent, or rendered.
-  const approve = async (taskId) => {
+  const approve = async ({ task_id: taskId, approval_id: approvalId }) => {
     if (!taskId || !onApproveDelegated || busyTask) return;
     setBusyTask(taskId);
     setError('');
     try {
-      await onApproveDelegated(taskId);
+      await onApproveDelegated(taskId, ...(approvalId ? [approvalId] : []));
     } catch (e) {
       setError(String((e && e.message) || 'Could not approve'));
     } finally {
@@ -158,6 +160,7 @@ export default function DelegatedWork({
             </span>
           )}
         </div>
+        {d.taken_over ? <div className="delegated-work-task">Managed by Overwatcher</div> : null}
         {!compactDeveloper && ['queued', 'running', 'awaiting_approval'].includes(status) && updates.length ? (
           <div className="event-line event-progress" role="status" aria-live="polite">
             {status === 'awaiting_approval' ? 'Waiting for your approval.' : updates.at(-1)}
@@ -176,14 +179,20 @@ export default function DelegatedWork({
             : <div className="delegated-work-task">{d.text}</div> : null}
         {['queued', 'running', 'awaiting_approval'].includes(status)
           && d.task_id
-          && onCancelTask ? (
+          && (onCancelTask || onTakeOver) ? (
           <div className="approval-actions delegated-work-cancel-actions">
-            <button
+            {onTakeOver && !d.taken_over ? <button
+              type="button"
+              className="approval-btn"
+              disabled={Boolean(busyTask)}
+              onClick={() => onTakeOver(d.task_id)}
+            >Take over</button> : null}
+            {onCancelTask ? <button
               type="button"
               className="approval-btn deny"
               disabled={busyTask === d.task_id}
               onClick={() => cancel(d.task_id)}
-            >{busyTask === d.task_id ? 'Cancelling…' : 'Cancel task'}</button>
+            >{busyTask === d.task_id ? 'Cancelling…' : 'Cancel task'}</button> : null}
           </div>
         ) : null}
         {approval && onRespondApproval ? (
@@ -215,7 +224,7 @@ export default function DelegatedWork({
                   disabled={busyTask === approval.task_id
                     || (!onApproveDelegated && !token.trim())}
                   onClick={() => (onApproveDelegated
-                    ? approve(approval.task_id)
+                    ? approve(approval)
                     : respond(approval, token.trim()))}
                 >Approve</button>
               </div>

@@ -477,6 +477,7 @@ def natural_calendar_search_command(text: str) -> str | None:
 def natural_level6_preview_command(text: str) -> str | None:
     """Recognize a current-week workout draft; never authorize delivery."""
     low = re.sub(r"\s+", " ", str(text or "").strip().lower().replace("’", "'"))
+    low = re.sub(r"#l6 workout\b", "#l6workout", low)
     if low == LEVEL6_MESSAGE_PREVIEW_TASK_TEXT.lower():
         return LEVEL6_MESSAGE_PREVIEW_TASK_TEXT
     if not re.match(

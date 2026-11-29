@@ -85,6 +85,29 @@ async function main() {
   globalThis.localStorage = globalThis.window.localStorage;
   window.localStorage.clear();
 
+  {
+    const c = makeDiv();
+    const requested = [];
+    const reviewed = [];
+    const managed = {
+      ...T2_ROW, delegation_id: "d-managed", task_id: "task-managed", taken_over: true,
+      approval: { ...T2_ROW.approval, task_id: "task-managed", approval_id: "apr-current" },
+    };
+    const root = await mount(c, [T1_ROW, managed], {
+      onTakeOver: taskId => requested.push(taskId),
+      onRespondApproval: async () => {},
+      onApproveDelegated: async (...args) => reviewed.push(args),
+    });
+    assert.equal(buttons(c).filter(b => b.textContent === "Take over").length, 1);
+    await act(async () => { byText(c, "Take over").click(); });
+    assert.deepEqual(requested, ["task-t1"]);
+    assert.match(c.textContent, /Managed by Overwatcher/);
+    await act(async () => { byText(c, "Approve").click(); });
+    assert.deepEqual(reviewed, [["task-managed", "apr-current"]]);
+    await act(async () => { root.unmount(); });
+    c.remove();
+  }
+
   // ── 1 + 2. T2 Approve names the task, needs no token, leaks no token ──
   {
     const c = makeDiv();

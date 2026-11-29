@@ -4324,6 +4324,52 @@ def _unfinished_coordinator_email(user, conversation_id, bot_id, turn_id):
     return ''
 
 
+def _work_approval(store, task_id):
+    rows = store.pending_approvals_for_task(task_id)
+    if len(rows) != 1 or rows[0].get("operator_reply") is not None:
+        return None
+    pending = rows[0]
+    return {
+        "task_id": task_id,
+        "approval_id": pending["approval_id"],
+        "tier": pending.get("tier"),
+        "summary": pending.get("summary") or "",
+        "detail": pending.get("detail") or "",
+    }
+
+
+def _taken_over_work_views(store, user, conversation_id, views):
+    by_task = {view["task_id"]: view for view in views if view.get("task_id")}
+    for task in store.taken_over_work(user, conversation_id):
+        task_id = task["task_id"]
+        if task_id in by_task:
+            view = by_task[task_id]
+            view["taken_over"] = True
+            if task["status"] == "awaiting_approval":
+                view["approval"] = _work_approval(store, task_id)
+            continue
+        view = {
+            "delegation_id": f"takeover-{task_id}",
+            "task_id": task_id,
+            "target_bot_id": task["bot_id"],
+            "parent_conversation_id": conversation_id,
+            "executor_prefix": task["executor_prefix"],
+            "status": task["status"],
+            "taken_over": True,
+        }
+        source = task.get("conversation_id") or ""
+        if source != conversation_id and re.fullmatch(r"[a-f0-9]{32}", source) and _conv_path(user, source).is_file():
+            view["target_conversation_id"] = source
+        elif task["status"] == "done":
+            _, view["result_summary"] = _safe_result_summary(store, task_id)
+        elif task["status"] == "failed":
+            view["error"] = (_safe_result_summary(store, task_id)[1]
+                             if task["executor_prefix"] == "browser" else _task_failure_detail(task))
+        if task["status"] == "awaiting_approval":
+            view["approval"] = _work_approval(store, task_id)
+        views.append(view)
+
+
 def sync_delegated_work(user: str, conversation_id: str) -> dict:
     """Owner-scoped sync of a conversation's delegated work.
 
@@ -4345,10 +4391,8 @@ def sync_delegated_work(user: str, conversation_id: str) -> dict:
         view = _delegation_view(store, rec)
         task_id = rec.get("task_id")
         if task_id and str(rec.get("status")) == "awaiting_approval":
-            pending = store.get_pending_approval(task_id) or {}
+            pending = store.get_pending_approval(task_id)
             if pending:
-                # Owner-facing controls need only the safe display fields and
-                # exact task id. Never expose approval tokens or raw payloads.
                 view["approval"] = {
                     "task_id": task_id,
                     "tier": pending.get("tier"),
@@ -4436,6 +4480,7 @@ def sync_delegated_work(user: str, conversation_id: str) -> dict:
                     "message": notice[:12000],
                 })
         views.append(view)
+    _taken_over_work_views(store, user, conversation_id, views)
     return {"delegations": views, "relayed": relayed}
 
 
@@ -4650,6 +4695,92 @@ def _level6_preview_target(user: str, selected: dict, *, purpose="Workout previe
     return candidates[0]
 
 
+_TAKEOVER_COMMAND = re.compile(
+    r"(?:please\s+)?take over(?:\s+(?:the\s+)?(?:"
+    r"task\s+(?P<task_id>[a-z0-9][a-z0-9_-]{0,127})"
+    r"|(?P<subject>queued task|(?:this\s+)?task|(?:#?l6\s*)?workout preview|calendar read|email read)"
+    r"|(?P<short_id>task-[a-z0-9_-]+|[a-f0-9]{32})))?[.!?]?",
+    re.IGNORECASE,
+)
+
+
+def _take_over_coordinator_work(store, user, conversation_id, coordinator_id, command):
+    """Select one owner-owned task by its durable identity."""
+    registry = bots.load_bots()
+
+    def assigned_to_owner(task):
+        bot_id = task.get("bot_id")
+        return (task.get("chat_id") == user and bot_id and bot_id != coordinator_id
+                and task.get("session_key") == bot_id
+                and (registry.get(bot_id) or {}).get("owner") == user)
+
+    task_id = command["task_id"] or command["short_id"]
+    if task_id:
+        candidate = store.get(task_id)
+        tasks = [candidate] if candidate and assigned_to_owner(candidate) else []
+    else:
+        tasks = [task for task in store.active_bot_work(user, coordinator_id) if assigned_to_owner(task)]
+    subject = (command["subject"] or "").lower()
+    if subject.endswith("workout preview"):
+        tasks = [task for task in tasks if task["executor_prefix"] == "level6"
+                 and task["task_text"] == serve.LEVEL6_MESSAGE_PREVIEW_REQUEST]
+    elif subject in {"calendar read", "email read"}:
+        prefix = "calendar" if subject == "calendar read" else "gmail"
+        tasks = [task for task in tasks if task["executor_prefix"] == prefix]
+    elif subject == "queued task":
+        tasks = [task for task in tasks if task["status"] == "queued"]
+
+    if len(tasks) > 1:
+        choices = [
+            f"- {registry[task['bot_id']].get('name') or task['bot_id']} "
+            f"({task['status'].replace('_', ' ')}) · `Take over task {task['task_id']}`"
+            for task in tasks[:8]
+        ]
+        return "Which task should I take over?\n\n" + "\n".join(choices)
+    if not tasks:
+        return "I couldn't find a matching task assigned to one of your other Bots."
+
+    task = tasks[0]
+    store.take_over_task(task, user, coordinator_id, conversation_id)
+    task = store.get(task["task_id"]) or {}
+    if (task.get("takeover_by"), task.get("takeover_conversation_id")) != (coordinator_id, conversation_id):
+        return "This task is already managed in another coordinator chat."
+
+    status = task["status"]
+    if status == "queued":
+        return "I’ve taken over the task and prioritized it in the queue. Follow it under Delegated work."
+    if status == "running":
+        return "I’ve taken over tracking the running task. Follow it under Delegated work."
+    if status == "awaiting_approval":
+        return "I’ve taken over the task. Review its pending approval under Delegated work."
+    if status == "done":
+        return "The original task finished. Its result is available under Delegated work."
+    if status == "failed":
+        return "The original task failed. Open its details under Delegated work."
+    return "The original task was cancelled."
+
+
+async def _stream_coordinator_takeover(user, conv, coordinator, text, command,
+                                       user_identity, reply_identity):
+    conversation_id = conv["conversation_id"]
+    coordinator_id = coordinator["id"]
+    store = _task_store()
+    with _bot_conversation_lock(user, "coordinator-takeover:" + conversation_id):
+        conv = get_conversation(user, conversation_id) or conv
+        if conv.get("bot_id") != coordinator_id:
+            raise ChatUnavailable("Reopen your Overwatcher chat and try again.")
+        prior = next((m for m in conv["messages"] if m.get("id") == reply_identity), None) if reply_identity else None
+        answer = (prior["content"] if prior else
+                  _take_over_coordinator_work(store, user, conversation_id, coordinator_id, command))
+        if not prior:
+            _append_message(user, conv, "user", text, identity=user_identity)
+            _append_message(user, conv, "assistant", answer, identity=reply_identity)
+            _write(user, conv)
+
+    yield {"type": "conversation", "conversation_id": conversation_id}
+    yield {"type": "status", "status": "complete", "content": answer}
+
+
 VOICE_REPLY_CONTEXT = (
     '\n\nSPOKEN REPLY PRESENTATION FOR THIS TURN:\n'
     'This reply will be spoken aloud. Start with the answer and use natural, conversational sentences. '
@@ -4746,6 +4877,20 @@ async def stream_chat(
         if not conv.get('bot_id') or not is_read_request(user_content):
             raise ChatUnavailable("Fitness delegation only serves a bound Bot's read request.")
     selected_bot = bots.load_bots().get(conv.get('bot_id')) if conv.get('bot_id') else None
+    takeover = _TAKEOVER_COMMAND.fullmatch(user_content.strip()) if not fitness_read_only and not image_ids else None
+    if takeover and selected_bot and serve.coordinator_granted(selected_bot):
+        if selected_bot.get("owner") != user or not bots.is_running(selected_bot):
+            raise ChatUnavailable("Takeover requires your own running Overwatcher.")
+        if workspace_id is not _WORKSPACE_UNSET and str(workspace_id or "").strip():
+            raise ChatUnavailable("a bot-bound conversation cannot attach a workspace")
+        if cancel_event is not None and cancel_event.is_set():
+            yield {"type": "status", "status": "cancelled", "content": ""}
+            return
+        async for frame in _stream_coordinator_takeover(
+                user, conv, selected_bot, user_content, takeover,
+                turn_user_identity, turn_assistant_identity):
+            yield frame
+        return
     import daily_reminder_chat
     if (selected_bot and not fitness_read_only and not image_ids
             and daily_reminder_chat.requested(user_content, conv, request_id)):
