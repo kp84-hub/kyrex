@@ -4650,6 +4650,95 @@ def _level6_preview_target(user: str, selected: dict, *, purpose="Workout previe
     return candidates[0]
 
 
+_TAKEOVER_COMMAND = re.compile(
+    r"(?:please\s+)?take over(?:\s+(?:the\s+)?"
+    r"(queued task|(?:#?l6\s*)?workout preview|calendar read|email read|[a-f0-9]{32}))?[.!?]?",
+    re.IGNORECASE,
+)
+
+
+def _take_over_coordinator_work(store, user, conversation_id, coordinator_id, subject):
+    """Select one task by its durable state, never by a model's status claim."""
+    from job_contracts import JobContractError
+
+    tasks = store.coordinator_work(user, conversation_id, coordinator_id)
+    if subject.endswith("workout preview"):
+        tasks = [task for task in tasks if task["executor_prefix"] == "level6"
+                 and task["task_text"] == serve.LEVEL6_MESSAGE_PREVIEW_REQUEST]
+    elif subject in {"calendar read", "email read"}:
+        prefix = "calendar" if subject == "calendar read" else "gmail"
+        tasks = [task for task in tasks if task["executor_prefix"] == prefix]
+    elif subject not in {"", "queued task"}:
+        tasks = [task for task in tasks if task["task_id"] == subject]
+
+    active = [task for task in tasks if task["status"] in _ACTIVE_STATUSES]
+    if len(active) > 1:
+        return ("Several tasks match. Say `Take over` followed by the workout preview, "
+                "calendar read, email read, or exact task ID."), None
+    task = next(iter(active or tasks), None)
+    if not task:
+        return "I couldn't find a matching task in this chat.", None
+
+    if task["status"] == "queued" and not task["takeover_by"]:
+        target = bots.load_bots().get(task["bot_id"])
+        if not target or target.get("owner") != user or not bots.is_running(target):
+            return "The assigned Bot is unavailable. Start it before requesting a takeover.", None
+        try:
+            if store.take_over_queued_read(task, user, coordinator_id):
+                return "I’ve taken over the queued read. I’ll follow the original task here.", task
+        except JobContractError as exc:
+            return str(exc), None
+        task = store.get(task["task_id"]) or task
+
+    status = task["status"]
+    if status == "queued" and task["takeover_by"]:
+        return "This read is already in the takeover queue.", task
+    if status == "queued":
+        return "Takeover is available for queued workout previews, calendar reads, and email reads.", None
+    if status == "running":
+        return "The original task is already running. I’ll follow it here.", task
+    if status == "awaiting_approval":
+        return "The original task is waiting for your approval. Open the task to review it.", None
+    if status == "done":
+        return "The original task already finished. Its result is available in this chat.", task
+    if status == "failed":
+        return f"The original task failed. {_task_failure_detail(task)}", None
+    return "The original task was cancelled.", None
+
+
+async def _stream_coordinator_takeover(user, conv, coordinator, text, subject, cancel,
+                                       user_identity, reply_identity):
+    conversation_id = conv["conversation_id"]
+    coordinator_id = coordinator["id"]
+    store = _task_store()
+    with _bot_conversation_lock(user, "coordinator-takeover:" + conversation_id):
+        conv = get_conversation(user, conversation_id) or conv
+        if conv.get("bot_id") != coordinator_id:
+            raise ChatUnavailable("Reopen your Overwatcher chat and try again.")
+        prior = next((m for m in conv["messages"] if m.get("id") == reply_identity), None) if reply_identity else None
+        answer, task = ((prior["content"], None) if prior else
+                        _take_over_coordinator_work(store, user, conversation_id, coordinator_id, subject))
+        if not prior:
+            _append_message(user, conv, "user", text, identity=user_identity)
+            _append_message(user, conv, "assistant", answer, identity=reply_identity)
+            _write(user, conv)
+
+    if task and task.get("parent_delegation_id"):
+        record = store.get_delegation(task["parent_delegation_id"])
+        if record:
+            yield {"type": "delegation", "delegation": _delegation_view(
+                store, _reconcile_delegation(store, record))}
+    elif task and task["status"] in {"queued", "running"}:
+        yield {"type": "progress", "payload": {"stage": answer}}
+        async with contextlib.aclosing(_stream_existing_bot_task(
+                user, conv, store, task["task_id"], cancel, conversation_id=conversation_id)) as frames:
+            async for frame in frames:
+                yield frame
+        return
+    yield {"type": "conversation", "conversation_id": conversation_id}
+    yield {"type": "status", "status": "complete", "content": answer}
+
+
 VOICE_REPLY_CONTEXT = (
     '\n\nSPOKEN REPLY PRESENTATION FOR THIS TURN:\n'
     'This reply will be spoken aloud. Start with the answer and use natural, conversational sentences. '
@@ -4746,6 +4835,20 @@ async def stream_chat(
         if not conv.get('bot_id') or not is_read_request(user_content):
             raise ChatUnavailable("Fitness delegation only serves a bound Bot's read request.")
     selected_bot = bots.load_bots().get(conv.get('bot_id')) if conv.get('bot_id') else None
+    takeover = _TAKEOVER_COMMAND.fullmatch(user_content.strip()) if not fitness_read_only and not image_ids else None
+    if takeover and selected_bot and serve.coordinator_granted(selected_bot):
+        if selected_bot.get("owner") != user or not bots.is_running(selected_bot):
+            raise ChatUnavailable("Takeover requires your own running Overwatcher.")
+        if workspace_id is not _WORKSPACE_UNSET and str(workspace_id or "").strip():
+            raise ChatUnavailable("a bot-bound conversation cannot attach a workspace")
+        if cancel_event is not None and cancel_event.is_set():
+            yield {"type": "status", "status": "cancelled", "content": ""}
+            return
+        async for frame in _stream_coordinator_takeover(
+                user, conv, selected_bot, user_content, (takeover[1] or "").lower(),
+                cancel_event, turn_user_identity, turn_assistant_identity):
+            yield frame
+        return
     import daily_reminder_chat
     if (selected_bot and not fitness_read_only and not image_ids
             and daily_reminder_chat.requested(user_content, conv, request_id)):

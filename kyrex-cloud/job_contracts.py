@@ -234,6 +234,14 @@ def validate_task_contract(task):
     return expected
 
 
+def supports_coordinator_takeover(contract):
+    """Only independent, fixed connector reads can leave the Bot's queue."""
+    return bool(contract and (
+        contract["executor"] in {"calendar", "gmail"}
+        or contract["mode"] == "level6_preview"
+    ))
+
+
 def validate_result(contract, result):
     """Validate structured output before it can be stored or relayed to Chat."""
     if contract is None:

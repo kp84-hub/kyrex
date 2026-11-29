@@ -47,7 +47,7 @@ from typing import Optional
 
 from paths import DATA_DIR
 from job_contracts import (
-    JobContractError, contract_for_task, validate_request_route,
+    JobContractError, contract_for_task, supports_coordinator_takeover, validate_request_route,
     validate_result, validate_task_contract,
 )
 
@@ -257,8 +257,10 @@ class CloudTaskStore:
                     updated_at      TEXT NOT NULL,
                     conversation_id TEXT,
                     parent_delegation_id TEXT,
-                    job_contract TEXT
+                    job_contract TEXT,
+                    takeover_by TEXT
                 );
+                CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
 
                 CREATE TABLE IF NOT EXISTS approval_requests (
                     approval_id TEXT PRIMARY KEY,
@@ -406,6 +408,10 @@ class CloudTaskStore:
 
             if "job_contract" not in existing_cols:
                 self._conn.execute("ALTER TABLE tasks ADD COLUMN job_contract TEXT")
+                self._conn.commit()
+
+            if "takeover_by" not in existing_cols:
+                self._conn.execute("ALTER TABLE tasks ADD COLUMN takeover_by TEXT")
                 self._conn.commit()
 
             # Delegation rows predating the result-relay marker get the column
@@ -692,6 +698,45 @@ class CloudTaskStore:
             ).fetchall()
             return [self._row_to_task(r) for r in rows]
 
+    def coordinator_work(self, owner, conversation_id, coordinator_id):
+        """Work assigned to another Bot from this owner's coordinator chat."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT t.* FROM tasks t
+                LEFT JOIN delegations d ON d.delegation_id = t.parent_delegation_id
+                WHERE t.chat_id = ? AND t.bot_id != ? AND t.session_key = t.bot_id
+                  AND (
+                      (t.parent_delegation_id IS NULL AND t.conversation_id = ?)
+                      OR (d.owner = t.chat_id AND d.coordinator_bot_id = ?
+                          AND d.parent_conversation_id = ? AND d.task_id = t.task_id
+                          AND d.target_bot_id = t.bot_id)
+                  )
+                ORDER BY t.created_at DESC, t.rowid DESC
+                """,
+                (owner, coordinator_id, conversation_id, coordinator_id, conversation_id),
+            ).fetchall()
+        return [self._row_to_task(row) for row in rows]
+
+    def take_over_queued_read(self, task, owner, coordinator_id):
+        """Move a fixed read to the coordinator lane if it is still queued."""
+        if (task.get("chat_id") != owner or task.get("bot_id") == coordinator_id
+                or not supports_coordinator_takeover(validate_task_contract(task))):
+            return False
+        with self._lock, self._conn:
+            updated = self._conn.execute(
+                """
+                UPDATE tasks SET takeover_by = ?, updated_at = ?
+                WHERE task_id = ? AND chat_id = ? AND bot_id = ? AND status = ?
+                  AND cancel_requested = 0 AND takeover_by IS NULL
+                """,
+                (coordinator_id, _now_iso(), task["task_id"], owner, task["bot_id"],
+                 STATUS_QUEUED),
+            ).rowcount
+        if updated:
+            self.add_event(task["task_id"], "coordinator_takeover", {"bot_id": coordinator_id})
+        return bool(updated)
+
     def _row_to_task(self, row) -> dict:
         cols = [
             "task_id", "session_key", "claimed_by", "claimed_at", "bot_id",
@@ -699,7 +744,7 @@ class CloudTaskStore:
             "executor_prefix", "repo_url", "task_text", "status", "run_id",
             "result", "error", "cancel_requested", "created_at",
             "started_at", "heartbeat_at", "finished_at", "updated_at",
-            "conversation_id", "parent_delegation_id", "job_contract",
+            "conversation_id", "parent_delegation_id", "job_contract", "takeover_by",
         ]
         task = {c: row[i] for i, c in enumerate(cols)}
         task["cancel_requested"] = bool(task["cancel_requested"])
@@ -728,11 +773,9 @@ class CloudTaskStore:
     def claim_next(self, worker_id: str) -> Optional[dict]:
         """Atomically claim the oldest queued task and mark it running.
 
-        Serialises execution per session key: a task whose ``session_key``
-        already has a task in ``running`` / ``awaiting_approval`` is skipped, so
-        the same Bot (same session key) never runs two tasks at once — even
-        across multiple worker processes.  Different-Bot tasks are claimable
-        concurrently.
+        Ordinary tasks serialize by session. An owner-approved takeover of a
+        fixed read can pass other executors in that session. It still waits
+        for its own executor there and for any active takeover for the owner.
 
         Returns the claimed task dict, or ``None`` if nothing is claimable.
         """
@@ -740,20 +783,26 @@ class CloudTaskStore:
         now = _now_iso()
         with self._lock:
             # BEGIN IMMEDIATE takes the write lock so two processes cannot both
-            # select the same candidate.  The NOT IN (active sessions) clause
-            # enforces per-session serialisation.
+            # select the same candidate or bypass an active execution.
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 rows = self._conn.execute(
                     """
-                    SELECT task_id FROM tasks
-                    WHERE status = ?
-                      AND cancel_requested = 0
-                      AND session_key NOT IN (
-                          SELECT DISTINCT session_key FROM tasks
-                          WHERE status IN (?, ?)
+                    SELECT next.task_id FROM tasks next
+                    WHERE next.status = ?
+                      AND next.cancel_requested = 0
+                      AND NOT EXISTS (
+                          SELECT 1 FROM tasks active WHERE active.status IN (?, ?)
+                            AND (
+                                (active.session_key = next.session_key AND (
+                                    next.takeover_by IS NULL
+                                    OR active.executor_prefix = next.executor_prefix
+                                ))
+                                OR (next.takeover_by IS NOT NULL AND active.takeover_by IS NOT NULL
+                                    AND active.chat_id = next.chat_id)
+                            )
                       )
-                    ORDER BY created_at ASC, rowid ASC
+                    ORDER BY next.created_at ASC, next.rowid ASC
                     LIMIT 1
                     """,
                     (STATUS_QUEUED, STATUS_RUNNING, STATUS_AWAITING_APPROVAL),
@@ -2305,9 +2354,8 @@ class TaskWorker:
                     )
                     # Run the task *off* the claim loop so the loop can keep
                     # claiming and dispatching.  Different-Bot tasks land in
-                    # separate pool threads; same-Bot tasks are never both
-                    # dispatched because claim_next skips a session that is
-                    # already running/awaiting_approval.
+                    # separate pool threads. claim_next enforces session and
+                    # coordinator takeover concurrency.
                     self._dispatch(task)
                 else:
                     self._shutdown.wait(self.idle_sleep)
@@ -2401,6 +2449,18 @@ class TaskWorker:
         session_key = task["session_key"]
         try:
             contract = validate_task_contract(task)
+            if task.get("takeover_by"):
+                import bots
+                import serve
+                registry = bots.load_bots()
+                coordinator = registry.get(task["takeover_by"]) or {}
+                target = registry.get(task["bot_id"]) or {}
+                if (not supports_coordinator_takeover(contract)
+                        or coordinator.get("owner") != task.get("chat_id")
+                        or target.get("owner") != task.get("chat_id")
+                        or not bots.is_running(target) or not bots.is_running(coordinator)
+                        or not serve.coordinator_granted(coordinator)):
+                    raise JobContractError("This read's takeover is no longer authorized.")
         except JobContractError as exc:
             if self.store.is_cancel_requested(task_id):
                 self.store.cancel_effective(task_id, "cancelled during run (operator request)")
