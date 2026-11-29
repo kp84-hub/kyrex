@@ -106,6 +106,8 @@ export function useChat() {
   activeIdRef.current = activeId;
   const transcriptRevisionRef = useRef(0);
   const transcriptRequestRef = useRef(0);
+  const listRequestRef = useRef(0);
+  const deletingConversations = useRef(new Set());
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
   // Latest provider list without making loadConversation's identity depend on
@@ -120,14 +122,19 @@ export function useChat() {
   providersRef.current = providers;
 
   const refreshList = useCallback(async ({ silent = false } = {}) => {
+    const request = ++listRequestRef.current;
     try {
       const list = await listConversations();
-      setConversations(list);
-      setNeedsAuth(false);
+      if (request === listRequestRef.current) {
+        setConversations(list);
+        setNeedsAuth(false);
+      }
       return list;
     } catch (e) {
-      if (!silent) setError(e.message);
-      if (e.status === 401) setNeedsAuth(true);
+      if (request === listRequestRef.current) {
+        if (!silent) setError(e.message);
+        if (e.status === 401) setNeedsAuth(true);
+      }
       return [];
     }
   }, []);
@@ -254,7 +261,20 @@ export function useChat() {
     []
   );
 
-  const loadConversation = useCallback(async (id) => {
+  const clearActiveConversation = useCallback(() => {
+    ++transcriptRevisionRef.current;
+    activeIdRef.current = null;
+    conversationBindingRef.current = { id: null, botId: null, workspaceId: null };
+    pendingWorkspaceRef.current = null;
+    setIsConversationReady(true);
+    setActiveWorkspaceId(null);
+    setActiveId(null);
+    persistActive(null);
+    setMessages([]);
+    setActiveBotId(null);
+  }, []);
+
+  const loadConversation = useCallback(async (id, openedConversation) => {
     const sameConversation = activeIdRef.current === id;
     if (sameConversation && streamRef.current) return;
     const revision = ++transcriptRevisionRef.current;
@@ -277,7 +297,7 @@ export function useChat() {
     if (!sameConversation) setMessages([]);
     setError(null);
     try {
-      const conv = await getConversation(id);
+      const conv = openedConversation?.conversation_id === id ? openedConversation : await getConversation(id);
       if (activeIdRef.current !== id || revision !== transcriptRevisionRef.current) return;
       // Presentation boundary: stored assistant text is sanitized on load so a
       // conversation persisted before/outside the sanitizer still renders
@@ -299,9 +319,13 @@ export function useChat() {
       return conv;
     } catch (e) {
       if (activeIdRef.current === id && revision === transcriptRevisionRef.current
-          && request === transcriptRequestRef.current) setError(e.message);
+          && request === transcriptRequestRef.current) {
+        setError(e.message);
+        if (e.status === 401) setNeedsAuth(true);
+        if (e.status === 404) clearActiveConversation();
+      }
     }
-  }, []);
+  }, [clearActiveConversation]);
 
   // Re-fetch the conversation's messages from the server WITHOUT touching any
   // other state. Used by the Delegated Work poller to reflect a just-relayed
@@ -467,8 +491,8 @@ export function useChat() {
       const conv = await openBotConversation(botId);
       if (revision !== transcriptRevisionRef.current || activeIdRef.current !== sourceId) return;
       if (!conv.conversation_id || conv.bot_id !== botId) throw new Error('The Bot conversation could not be verified.');
-      await loadConversation(conv.conversation_id);
-      await refreshList({ silent: true });
+      await loadConversation(conv.conversation_id, Array.isArray(conv.messages) ? conv : undefined);
+      refreshList({ silent: true });
       return conv;
     } catch (e) {
       if (revision === transcriptRevisionRef.current && activeIdRef.current === sourceId) {
@@ -481,7 +505,9 @@ export function useChat() {
 
   const removeConversation = useCallback(
     async (id) => {
-      if (id === activeId && streamRef.current) {
+      if (deletingConversations.current.has(id)) return;
+      deletingConversations.current.add(id);
+      if (id === activeIdRef.current && streamRef.current) {
         streamRef.current.cancel();
         streamRef.current.cancelSmoother?.();
         streamRef.current = null;
@@ -489,41 +515,36 @@ export function useChat() {
       }
       try {
         await deleteConversation(id);
-        if (id === activeIdRef.current) {
-          activeIdRef.current = null;
-          conversationBindingRef.current = { id: null, botId: null, workspaceId: null };
-          setIsConversationReady(true);
-          pendingWorkspaceRef.current = null;
-          setActiveWorkspaceId(null);
-          setActiveId(null);
-          persistActive(null);
-          setMessages([]);
-          setActiveBotId(null);
-        }
-        await refreshList();
       } catch (e) {
-        setError(e.message);
+        if (e.status !== 404) {
+          setError(e.message);
+          return;
+        }
+      } finally {
+        deletingConversations.current.delete(id);
       }
+      setConversations(rows => rows.filter(row => row.conversation_id !== id));
+      if (id === activeIdRef.current) clearActiveConversation();
+      refreshList({ silent: true });
     },
-    [activeId, refreshList]
+    [clearActiveConversation, refreshList]
   );
 
   // Clear the active conversation on refresh if it no longer exists.
   const bootstrap = useCallback(async () => {
-    const list = await refreshList();
+    const linked = new URLSearchParams(window.location.search).get('conversation');
+    const stored = readActive();
+    const restored = stored && !linked && !activeIdRef.current ? loadConversation(stored) : null;
+    const listRequest = refreshList();
     refreshWorkspaces();
     refreshProviders();
     refreshBots();
-    const linked = new URLSearchParams(window.location.search).get('conversation');
-    const stored = linked && list.some(c => c.conversation_id === linked) ? linked : readActive();
-    if (stored) {
-      const stillThere = list.some((c) => c.conversation_id === stored);
-      if (stillThere) {
-        await loadConversation(stored);
-      } else {
-        persistActive(null);
-      }
+    const list = await listRequest;
+    if (linked && !activeIdRef.current) {
+      const target = [linked, stored].find(id => list.some(c => c.conversation_id === id));
+      if (target) await loadConversation(target);
     }
+    await restored;
   }, [refreshList, loadConversation, refreshBots]);
 
   const changeProvider = useCallback(async (provider, model) => {
@@ -881,13 +902,8 @@ export function useChat() {
     // Ask the server to cancel the in-flight generation by request_id.
     // The stream then emits its `cancelled` terminal frame carrying the
     // partial text; the UI preserves it and re-enables the composer.
-    try {
-      await cancelChat(s.requestId);
-    } catch {
-      /* already gone — fall through to local abort below */
-    }
     // Safety net: if the terminal frame is somehow not delivered, abort the
-    // transport locally; consumeStream maps this to a preserved partial.
+    // transport locally even while the cancellation POST is stalled.
     setTimeout(() => {
       try {
         s.cancel();
@@ -895,6 +911,7 @@ export function useChat() {
         /* noop */
       }
     }, 1500);
+    await cancelChat(s.requestId).catch(() => {});
   }, []);
 
   // Retry: re-send the last user message (its failed assistant bubble is

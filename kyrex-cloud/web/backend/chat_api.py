@@ -2210,7 +2210,7 @@ def open_bot_conversation(bot_id: str, request: Request):
     user = _require_user(request)
     try:
         conv = chat_service.open_bot_conversation(user,bot_id)
-        return chat_service.sanitize_conversation(conv)
+        return chat_service.sanitize_conversation(chat_service.conversation_timeline(user, conv))
     except chat_service.BotUnavailable as exc:
         raise HTTPException(status_code=400,detail=str(exc)) from None
     except chat_service.BotRegistryError as exc:
