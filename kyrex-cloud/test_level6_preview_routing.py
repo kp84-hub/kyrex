@@ -122,7 +122,8 @@ def test_target_selection_rejects_foreign_stopped_missing_and_ambiguous(monkeypa
 @pytest.mark.parametrize("scenario", [
     "matched", "title_conflict", "duplicate", "strict_send", "holiday", "holiday_conflict",
     "incomplete_ocr", "incomplete_ocr_strict_send", "other_ocr_error",
-    "incomplete_ocr_with_duplicate",
+    "incomplete_ocr_with_duplicate", "incomplete_ocr_with_titles",
+    "incomplete_ocr_wrong_week", "incomplete_ocr_bad_date",
 ])
 def test_workout_preview_from_queue_to_chat(monkeypatch, tmp_path, scenario):
     import bots
@@ -163,6 +164,18 @@ def test_workout_preview_from_queue_to_chat(monkeypatch, tmp_path, scenario):
             "marker": weekly.POST_MARKER,
             "page_url": weekly.FACEBOOK_PAGE_URL,
         }}
+    if scenario in ("incomplete_ocr_with_titles", "incomplete_ocr_wrong_week",
+                    "incomplete_ocr_bad_date", "incomplete_ocr_strict_send"):
+        host_result["level6_weekly"].update(
+            partial_week="2026-11-23" if scenario == "incomplete_ocr_wrong_week" else "2026-11-16",
+            partial_workouts={
+                "2026-11-16": "Back Squat",
+                "2026-11-17": "Front Squat",
+                "2026-11-19": "Studio closed",
+                "2026-11-20": "Clean & Jerk",
+                "2026-11-22" if scenario == "incomplete_ocr_bad_date" else "2026-11-21": "Metcon",
+            },
+        )
     monkeypatch.setattr(serve, "_level6_browser_dispatch", lambda *a, **k: (host_result, None))
     monkeypatch.setattr(weekly, "_reference_day", lambda now=None: date(2026, 11, 15))
     assert_week = weekly.assert_plausible_week
@@ -208,6 +221,21 @@ def test_workout_preview_from_queue_to_chat(monkeypatch, tmp_path, scenario):
     message = chat.get_conversation("alice", cid)["messages"][-1]
     reply = message["content"]
     assert store.pending_approvals_for_task(task_id) == []
+    if scenario in ("incomplete_ocr_with_titles", "incomplete_ocr_wrong_week", "incomplete_ocr_bad_date"):
+        assert reads == ["login"]
+        assert task["status"] == "done"
+        assert result["preview_state"] == "source_incomplete"
+        assert result["message_text"] == ""
+        assert "message_draft" not in message
+        assert "Wednesday 2026-11-18 — 8:30 AM · Workout name unavailable" in reply
+        if scenario == "incomplete_ocr_with_titles":
+            assert "Monday 2026-11-16 — 8:30 AM · Back Squat (Weekly Six) · Trainer Coach One" in reply
+            assert "Thursday 2026-11-19 — 8:30 AM · Studio closed (Weekly Six) · Glofox lists a class" in reply
+            assert "Metcon (Weekly Six) · Lung Cancer White Out Workout! (Glofox)" in reply
+        else:
+            assert "(Weekly Six)" not in reply
+            assert "Monday 2026-11-16 — 8:30 AM · Workout name unavailable" in reply
+        return
     if scenario == "incomplete_ocr":
         import workout_message_followup
         assert reads == ["login"]

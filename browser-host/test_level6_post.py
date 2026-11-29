@@ -1527,6 +1527,33 @@ with tempfile.TemporaryDirectory(prefix="l6-op-") as root:
 
 print("\nTest 10: a malformed NEWER post is refused — never an older valid one")
 
+with tempfile.TemporaryDirectory(prefix="l6-op-") as root:
+    driver = FakeDriver(candidates=[CAND0, CAND1])
+    partial = "\n".join([
+        "THE WEEKLY SIX", "WEEK OF 09.14.26",
+        "Monday 09.14 >> BACK SQUAT",
+        "Tuesday 09.15 >> FRONT SQUAT",
+        "Wednesday 09.16 >> DEADLIFT",
+        "Friday 09.18 >> BENCH PRESS",
+        "Saturday 09.19 >> CARDIO MAYHEM",
+    ])
+    def read_partial(_path):
+        return l6.canonicalize_weekly_ocr(partial, ""), False
+
+    res = run_op(driver=driver, root=root, ocr_runner=read_partial)
+    payload = res["level6_weekly"]
+    check("only the printed week's readable dates leave the failed capture",
+          res["status"] == "error" and payload["error_code"] == "workout_rows_5"
+          and payload["partial_week"] == "2026-09-14"
+          and payload["partial_workouts"] == {
+              "2026-09-14": "BACK SQUAT", "2026-09-15": "FRONT SQUAT",
+              "2026-09-16": "DEADLIFT", "2026-09-18": "BENCH PRESS",
+              "2026-09-19": "CARDIO MAYHEM",
+          }
+          and "ocr_text" not in payload and not res["browser_artifacts"])
+    check("a partial result remains on the newest capture",
+          [c["index"] for c in driver.captured] == [0] and all_cleaned(driver))
+
 
 with tempfile.TemporaryDirectory(prefix="l6-op-") as root:
     driver = FakeDriver(candidates=[CAND0, CAND1])

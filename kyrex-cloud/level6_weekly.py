@@ -139,6 +139,24 @@ class Level6Error(Exception):
 class IncompleteWeeklyPost(Level6Error):
     """The pinned Browser Host read only five workout rows."""
 
+    def __init__(self, message: str, *, partial_week=None, partial_workouts=None):
+        super().__init__(message)
+        self.partial_week = partial_week
+        self.partial_workouts = partial_workouts
+
+    def workouts_for_week(self, monday: date, dates: list[str]) -> dict[str, str]:
+        """Accept only bounded, explicitly dated evidence for this preview."""
+        workouts = self.partial_workouts
+        if (self.partial_week != monday.isoformat() or not isinstance(workouts, dict)
+                or not 1 <= len(workouts) < len(dates)
+                or not workouts.keys() <= set(dates)
+                or any(not isinstance(title, str) or not title.strip()
+                       or len(title) > 180 or not title.isprintable()
+                       for title in workouts.values())):
+            return {}
+        return {day: cleaned for day, title in workouts.items()
+                if (cleaned := clean_workout_name(title))}
+
 
 # ── Data model ─────────────────────────────────────────────────────────
 
@@ -605,8 +623,9 @@ def run_weekly_preview(*, dispatch, glofox_read, today=None) -> tuple[list[str],
     return lines, conflicts
 
 
-def preview_glofox_schedule(*, glofox_read, week=None, today=None) -> list[str]:
-    """An explicitly dated, Glofox-only read with no inferred workout names."""
+def preview_glofox_schedule(*, glofox_read, week=None, today=None,
+                            incomplete_post=None) -> tuple[list[str], int]:
+    """Show confirmed Glofox slots and same-week readable image titles."""
     from glofox_api import SCHEDULED_CLASS_NAME
 
     reference = _reference_day(today)
@@ -617,6 +636,7 @@ def preview_glofox_schedule(*, glofox_read, week=None, today=None) -> list[str]:
     if monday not in (current, upcoming):
         raise Level6Error("The requested Glofox preview week is outside the current schedule window.")
     dates = [(monday + timedelta(days=i)).isoformat() for i in range(6)]
+    published = incomplete_post.workouts_for_week(monday, dates) if incomplete_post else {}
     rows = glofox_read(dates, allow_unverified_trainers=True, schedule_only=True)
     if not rows:
         raise Level6Error("Glofox lists no 8:30 AM classes for the preview week.")
@@ -626,16 +646,27 @@ def preview_glofox_schedule(*, glofox_read, week=None, today=None) -> list[str]:
     lines = []
     for weekday, day in zip(WEEKDAYS, dates):
         row = by_date.get(day)
+        facebook_title = published.get(day)
         if row is None:
             detail = "No 8:30 AM class listed in Glofox"
+            if facebook_title:
+                detail = f"{facebook_title} (Weekly Six) · {detail}"
         else:
-            title = _preview_title(row["class_name"])
-            if not title or title.casefold() == SCHEDULED_CLASS_NAME.casefold():
-                title = "Workout name unavailable"
+            glofox_title = _preview_title(row["class_name"])
+            if glofox_title.casefold() == SCHEDULED_CLASS_NAME.casefold():
+                glofox_title = ""
+            if facebook_title and is_studio_closed(facebook_title):
+                title = f"{facebook_title} (Weekly Six) · Glofox lists a class"
+            elif facebook_title and glofox_title and facebook_title.casefold() != glofox_title.casefold():
+                title = f"{facebook_title} (Weekly Six) · {glofox_title} (Glofox)"
+            elif facebook_title:
+                title = f"{facebook_title} (Weekly Six)"
+            else:
+                title = glofox_title or "Workout name unavailable"
             trainer = _preview_title(row.get("trainer_name") or "") or "Unverified in Glofox"
             detail = f"8:30 AM · {title} · Trainer {trainer}"
         lines.append(f"{weekday} {day} — {detail}")
-    return lines
+    return lines, len(published)
 
 
 def _read_weekly_sources(*, dispatch, glofox_read, today, allow_unverified_trainers,
@@ -671,7 +702,9 @@ def _read_weekly_sources(*, dispatch, glofox_read, today, allow_unverified_train
                 and payload.get("marker") == POST_MARKER
                 and payload.get("page_url") == FACEBOOK_PAGE_URL):
             _assert_host_contract(result, payload)
-            raise IncompleteWeeklyPost(message)
+            raise IncompleteWeeklyPost(
+                message, partial_week=payload.get("partial_week"),
+                partial_workouts=payload.get("partial_workouts"))
         raise Level6Error(message)
 
     errors = result.get("errors")
