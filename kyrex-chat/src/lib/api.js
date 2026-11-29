@@ -365,7 +365,9 @@ export async function setGoogleCalendar(calendarId) {
 }
 
 export async function getConversation(conversationId) {
-  return handle(await fetch(`${BASE}/conversations/${conversationId}`, { cache: 'no-store' }));
+  return handle(await fetch(`${BASE}/conversations/${encodeURIComponent(conversationId)}`, {
+    cache: 'no-store', signal: AbortSignal.timeout(15000),
+  }));
 }
 
 export async function deleteConversation(conversationId) {
@@ -540,6 +542,7 @@ export async function cancelChat(requestId) {
   return handle(
     await fetch(`${BASE}/chat/cancel`, {
       method: 'POST',
+      signal: AbortSignal.timeout(10000),
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ request_id: requestId }),
     })

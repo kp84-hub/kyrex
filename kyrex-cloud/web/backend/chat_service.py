@@ -2438,18 +2438,19 @@ def _bot_timeline_sources(user, conv):
     """
     if not conv.get('bot_id') or conv.get('workspace_id'):
         return [conv]
-    sources = []
+    sources = [conv]
     for path in _user_dir(user).glob('*.json'):
+        if path.stem == conv['conversation_id'] or not re.fullmatch(r'[0-9a-f]{32}', path.stem):
+            continue
         try:
             row = json.loads(path.read_text())
         except (OSError, ValueError):
             continue
         if (isinstance(row, dict) and row.get('bot_id') == conv['bot_id']
                 and not row.get('workspace_id')
-                and row.get('conversation_id') == path.stem
-                and re.fullmatch(r'[0-9a-f]{32}', path.stem)):
-            sources.append(conv if path.stem == conv['conversation_id'] else row)
-    return sources or [conv]
+                and row.get('conversation_id') == path.stem):
+            sources.append(row)
+    return sources
 
 
 def _timeline_messages(sources, selected_id):
@@ -2480,9 +2481,13 @@ def _timeline_messages(sources, selected_id):
 
 def get_conversation_timeline(user, conversation_id):
     """One continuous Bot chat, including pre-fix threads, without moving work."""
-    conv = get_conversation(user, conversation_id)
+    return conversation_timeline(user, get_conversation(user, conversation_id))
+
+
+def conversation_timeline(user, conv):
     if conv is None or not conv.get('bot_id') or conv.get('workspace_id'):
         return conv
+    conversation_id = conv['conversation_id']
     sources = [conv if row['conversation_id'] == conversation_id else
                get_conversation(user, row['conversation_id'])
                for row in _bot_timeline_sources(user, conv)]
@@ -2641,7 +2646,7 @@ def delete_conversation(user: str, conversation_id: str) -> bool:
     close_engine_session(user, conversation_id)
     import chat_images
     chat_images.delete_conversation(user, conversation_id)
-    path.unlink()
+    path.unlink(missing_ok=True)
     return True
 
 

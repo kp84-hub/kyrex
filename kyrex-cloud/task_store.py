@@ -51,6 +51,15 @@ from job_contracts import (
     validate_result, validate_task_contract,
 )
 
+_TASK_COLUMNS = (
+    "task_id", "session_key", "claimed_by", "claimed_at", "bot_id",
+    "bot_prefix", "rift", "chat_id", "executor_prefix", "repo_url",
+    "task_text", "status", "run_id", "result", "error", "cancel_requested",
+    "created_at", "started_at", "heartbeat_at", "finished_at", "updated_at",
+    "conversation_id", "parent_delegation_id", "job_contract",
+)
+_TASK_SELECT = f"SELECT {', '.join(_TASK_COLUMNS)} FROM tasks"
+
 
 def calendar_create_task_id(owner, conversation_id, task_text):
     """Stable identity for one fully specified Calendar create in a conversation."""
@@ -379,9 +388,8 @@ class CloudTaskStore:
             )
             self._conn.commit()
             # Backfill columns added after first deployment so an existing
-            # cloud_tasks.db is never left with a schema/query mismatch (the
-            # row-to-task mapping is positional and assumes every column
-            # defined above is present).
+            # cloud_tasks.db is never left with a schema/query mismatch.
+            # Task queries select by name because ALTER appends columns.
             existing_cols = {
                 r[1] for r in self._conn.execute(
                     "PRAGMA table_info(tasks)"
@@ -407,6 +415,12 @@ class CloudTaskStore:
             if "job_contract" not in existing_cols:
                 self._conn.execute("ALTER TABLE tasks ADD COLUMN job_contract TEXT")
                 self._conn.commit()
+
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_tasks_conversation_owner "
+                "ON tasks(conversation_id, chat_id, created_at)"
+            )
+            self._conn.commit()
 
             # Delegation rows predating the result-relay marker get the column
             # appended, keeping the positional SELECT * mapping in step. The
@@ -587,7 +601,7 @@ class CloudTaskStore:
         """Return the task dict for *task_id*, or ``None`` if absent."""
         with self._lock:
             row = self._conn.execute(
-                "SELECT * FROM tasks WHERE task_id = ?", (task_id,)
+                f"{_TASK_SELECT} WHERE task_id = ?", (task_id,)
             ).fetchone()
             if row is None:
                 return None
@@ -597,7 +611,7 @@ class CloudTaskStore:
         """Adopt pre-upgrade JSON intents as well as new deterministic IDs."""
         import cal_writer
         rows = self._conn.execute(
-            "SELECT * FROM tasks WHERE chat_id=? AND conversation_id=? "
+            f"{_TASK_SELECT} WHERE chat_id=? AND conversation_id=? "
             "AND executor_prefix IN ('cal_write','email_calendar') ORDER BY created_at DESC, rowid DESC",
             (owner, conversation_id)).fetchall()
         for row in rows:
@@ -637,7 +651,7 @@ class CloudTaskStore:
         placeholders = ", ".join("?" for _ in NONTERMINAL_STATUSES)
         with self._lock:
             rows = self._conn.execute(
-                f"SELECT * FROM tasks WHERE conversation_id = ? "
+                f"{_TASK_SELECT} WHERE conversation_id = ? "
                 f"AND status IN ({placeholders}) "
                 "ORDER BY created_at DESC, rowid DESC LIMIT 1",
                 (cid, *NONTERMINAL_STATUSES),
@@ -659,7 +673,7 @@ class CloudTaskStore:
             return []
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM tasks WHERE conversation_id = ? AND chat_id = ? "
+                f"{_TASK_SELECT} WHERE conversation_id = ? AND chat_id = ? "
                 "ORDER BY created_at ASC, rowid ASC",
                 (cid, owner),
             ).fetchall()
@@ -687,21 +701,13 @@ class CloudTaskStore:
         where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
         with self._lock:
             rows = self._conn.execute(
-                f"SELECT * FROM tasks{where} ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                f"{_TASK_SELECT}{where} ORDER BY created_at DESC, rowid DESC LIMIT ?",
                 params + [limit],
             ).fetchall()
             return [self._row_to_task(r) for r in rows]
 
     def _row_to_task(self, row) -> dict:
-        cols = [
-            "task_id", "session_key", "claimed_by", "claimed_at", "bot_id",
-            "bot_prefix", "rift", "chat_id",
-            "executor_prefix", "repo_url", "task_text", "status", "run_id",
-            "result", "error", "cancel_requested", "created_at",
-            "started_at", "heartbeat_at", "finished_at", "updated_at",
-            "conversation_id", "parent_delegation_id", "job_contract",
-        ]
-        task = {c: row[i] for i, c in enumerate(cols)}
+        task = dict(zip(_TASK_COLUMNS, row))
         task["cancel_requested"] = bool(task["cancel_requested"])
         if task["result"]:
             try:
@@ -779,7 +785,7 @@ class CloudTaskStore:
                     self._conn.execute("COMMIT")
                     return None
                 row = self._conn.execute(
-                    "SELECT * FROM tasks WHERE task_id = ?", (candidate_id,)
+                    f"{_TASK_SELECT} WHERE task_id = ?", (candidate_id,)
                 ).fetchone()
                 self._conn.execute("COMMIT")
             except Exception:
@@ -1340,7 +1346,7 @@ class CloudTaskStore:
         with self._lock:
             rows = self._conn.execute(
                 """
-                SELECT * FROM tasks
+                {task_select}
                 WHERE status IN (?, ?)
                   AND (
                     claimed_by IS NULL
@@ -1351,6 +1357,7 @@ class CloudTaskStore:
                         (heartbeat_at IS NULL OR heartbeat_at <= ?))
                   )
                 """.format(
+                    task_select=_TASK_SELECT,
                     live_workers=(", ".join("?" for _ in live_worker_ids)
                                   if live_worker_ids else "SELECT NULL WHERE 0")
                 ),
