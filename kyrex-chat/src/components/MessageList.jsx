@@ -9,11 +9,12 @@ const STICK_THRESHOLD_PX = 96;
 // Intelligent auto-scroll: follow the stream only while the user is near the
 // bottom; never yank the viewport when they scroll up to read. A "Latest"
 // pill appears when detached so they can re-attach with one click.
-export default function MessageList({ compact = false, messages, conversationId, isGenerating, onRetry, onRespondApproval, delegations = [], onOpenConversation, onOpenBudgetWorksheet, onApproveDelegated, onRouteFromHere, onReviewDeveloperChanges }) {
+export default function MessageList({ compact = false, messages, conversationId, suggestionFocus, isGenerating, onRetry, onRespondApproval, delegations = [], onOpenConversation, onOpenBudgetWorksheet, onApproveDelegated, onRouteFromHere, onReviewDeveloperChanges }) {
   const containerRef = useRef(null);
   const scrollFrameRef = useRef(null);
   const autoScrollingRef = useRef(false);
   const stickRef = useRef(true);
+  const handledSuggestion = useRef(null);
   const [detached, setDetached] = useState(false);
   const empty = !messages.length && !delegations.length && !isGenerating;
 
@@ -41,6 +42,17 @@ export default function MessageList({ compact = false, messages, conversationId,
   };
 
   useEffect(() => bindMessageSelection(containerRef.current, detachFromStream), []);
+
+  useEffect(() => {
+    if (!suggestionFocus || handledSuggestion.current === suggestionFocus
+      || !/^[a-f0-9]{32}$/.test(suggestionFocus.id)) return;
+    const card = containerRef.current?.querySelector(`[data-calendar-suggestion="${suggestionFocus.id}"]`);
+    if (!card) return;
+    handledSuggestion.current = suggestionFocus;
+    detachFromStream();
+    card.focus({ preventScroll: true });
+    card.scrollIntoView?.({ block: 'start' });
+  }, [suggestionFocus, messages]);
 
   useEffect(() => {
     const el = containerRef.current;

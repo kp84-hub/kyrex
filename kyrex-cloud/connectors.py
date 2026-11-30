@@ -83,6 +83,10 @@ class OAuthStateError(ConnectorError):
     """The OAuth state is missing, unknown, reused, expired, or foreign."""
 
 
+class ConnectorReconnectRequired(ConnectorUnavailable):
+    """Stored authorization cannot be restored without reconnecting."""
+
+
 class ConnectorRefreshTemporaryUnavailable(ConnectorUnavailable):
     """Refresh could not be checked; retry without replacing the Google grant."""
 
@@ -709,7 +713,7 @@ class ConnectorStore:
                 except Exception:
                     pass
             if invalid_grant:
-                raise ConnectorUnavailable(
+                raise ConnectorReconnectRequired(
                     "Google authorization was revoked or expired - reconnect the connector") from None
             raise ConnectorRefreshTemporaryUnavailable(
                 "authorization refresh failed - try again shortly") from None
@@ -853,7 +857,7 @@ class ConnectorStore:
         tokens = unseal_tokens(rec.get("sealed"))
         token = str(tokens.get("access_token") or "")
         if not token:
-            raise ConnectorUnavailable(
+            raise ConnectorReconnectRequired(
                 "stored authorization is unreadable - reconnect the connector")
         current_time = _now() if now is None else float(now)
         expires_at = rec.get("expires_at")
@@ -875,7 +879,7 @@ class ConnectorStore:
 
             refresh_token = str(tokens.get("refresh_token") or "")
             if not refresh_token:
-                raise ConnectorUnavailable(
+                raise ConnectorReconnectRequired(
                     "authorization has expired - reconnect the connector")
             try:
                 client = self.client_config()

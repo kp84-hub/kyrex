@@ -33,6 +33,10 @@ def transport(path, key, params=None):
             allow_redirects=False,
             stream=True,
         ) as response:
+            if response.status_code == 401:
+                raise core.ConnectorReconnectRequired(
+                    "AgentMail rejected the inbox key. Reconnect in Connections."
+                )
             if response.status_code != 200:
                 raise core.ConnectorUnavailable(
                     "AgentMail could not read this inbox. Check its address and read permissions."
@@ -380,7 +384,7 @@ class AgentMailRead:
             )
         key = core.unseal_tokens(row["sealed"]).get("api_key", "")
         if not key:
-            raise core.ConnectorUnavailable(
+            raise core.ConnectorReconnectRequired(
                 "The dedicated inbox key could not be opened. Reconnect in Connections."
             )
         return row, key

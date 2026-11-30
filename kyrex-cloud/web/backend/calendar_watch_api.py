@@ -40,6 +40,7 @@ def settings(user):
                 if b.get('owner') == user and bots.is_running(b)],
         'conversation_id':watch.conversation_id(user), 'configured':bool(cfg['revision']),
         'scan_pending':store.scan_pending(user), 'calendar_bound':bool(cfg.get('destination')),
+        'source_checks':cfg.get('source_checks', []), 'last_attempt':cfg.get('last_attempt'),
         'timezone':watch.cal_writer.TIMEZONE}
 
 
@@ -77,6 +78,13 @@ def scan(request: Request):
 @router.get('/suggestions/{identity}')
 def get_suggestion(request: Request, identity: str):
     return response(call(watch.WatchStore(chat_service._task_store()).view, owner(request), identity))
+
+
+@router.get('/suggestions/{identity}/source')
+async def get_source(request: Request, identity: str):
+    user = owner(request)
+    store = watch.WatchStore(chat_service._task_store())
+    return response(await run_in_threadpool(call, store.source_message, user, identity))
 
 
 class Revision(BaseModel):

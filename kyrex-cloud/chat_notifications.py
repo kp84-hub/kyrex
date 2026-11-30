@@ -215,9 +215,17 @@ class NotificationStore:
     def get(self, owner, identity):
         with self.db() as db:
             row = db.execute('''SELECT id,kind,title,coalesce(coordinator_conversation,conversation) AS conversation,
-                conversation AS source_conversation,task,created,read FROM inbox
+                conversation AS source_conversation,task,created,read,source FROM inbox
                 WHERE owner=? AND id=?''', (owner, identity)).fetchone()
-        return dict(row) if row else None
+        if not row:
+            return None
+        result = dict(row)
+        source = result.pop('source')
+        if source.startswith('calendar-suggestion:'):
+            suggestion = source.removeprefix('calendar-suggestion:')
+            if ID.fullmatch(suggestion):
+                result['calendar_suggestion_id'] = suggestion
+        return result
 
     def coordinator_candidates(self):
         """Existing saved alerts only; this inbox is not an execution queue."""

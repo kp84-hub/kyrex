@@ -5,6 +5,8 @@ import { clearReviewedNotifications } from '../lib/notifications.js';
 export default function EventSuggestionCard({ id, onResolved }) {
   const [job, setJob] = useState(null), [fields, setFields] = useState(null), [editing, setEditing] = useState(false);
   const [error, setError] = useState(''), [busy, setBusy] = useState(false), [tick, setTick] = useState(0);
+  const [source, setSource] = useState(null), [sourceBusy, setSourceBusy] = useState(false);
+  const [sourceError, setSourceError] = useState('');
   const path = '/suggestions/' + encodeURIComponent(id);
   const accept = value => { setJob(value); if (!editing) setFields(value.fields); };
   useEffect(() => {
@@ -33,8 +35,16 @@ export default function EventSuggestionCard({ id, onResolved }) {
     finally { setBusy(false); }
   };
   const change = (key, value) => setFields(f => ({ ...f, [key]: value }));
+  const openSource = async () => {
+    if (source !== null) { setSource(null); return; }
+    setSourceBusy(true); setSourceError('');
+    try { setSource((await eventReviewRequest(path + '/source')).text); }
+    catch (e) { setSourceError(e.message); }
+    finally { setSourceBusy(false); }
+  };
   if (['added', 'dismissed', 'duplicate'].includes(job?.state) && !job.recovered) return null;
-  return <article className="approval-card event-suggestion-card" aria-label="Calendar suggestion">
+  return <article className="approval-card event-suggestion-card" aria-label="Calendar suggestion"
+    data-calendar-suggestion={id} tabIndex={-1}>
     {!job && !error && <p role="status">Loading calendar suggestion…</p>}
     {job && <>
       <strong>{job.fields.title}</strong>
@@ -43,6 +53,11 @@ export default function EventSuggestionCard({ id, onResolved }) {
       <p>Source: {job.source.label}{job.source.received ? ` · ${new Date(job.source.received).toLocaleString()}` : ''}</p>
       <details><summary>Source evidence and coverage</summary><blockquote>{job.evidence}</blockquote><p>{job.source.coverage}</p>
         {job.source.synced_at && <p>Phone synced: {new Date(job.source.synced_at * 1000).toLocaleString()}</p>}</details>
+      <button type="button" disabled={sourceBusy} aria-expanded={source !== null} onClick={openSource}>
+        {sourceBusy ? 'Opening source…' : source === null ? 'View source message' : 'Hide source message'}
+      </button>
+      {source !== null && <blockquote>{source}</blockquote>}
+      {sourceError && <p role="alert" className="message-error">{sourceError}</p>}
       {job.destination ? <p>Calendar: {job.destination.calendar} · {job.destination.email}</p>
         : <p>Connect Google Calendar, save Event Review settings again, then edit this suggestion to choose the saved calendar before approval.</p>}
       {job.needs.length > 0 && <p>Needs attention: {job.needs.join(', ')}.</p>}

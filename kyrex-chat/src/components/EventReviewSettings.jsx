@@ -2,6 +2,14 @@ import React, { useEffect, useState } from 'react';
 import { eventReviewRequest } from '../lib/api.js';
 
 const initial = { enabled: false, emails: true, messages: false, bot_id: '', interval_seconds: 3600 };
+const sourceStatus = {
+  checked: 'Checked',
+  partial: 'Partially checked',
+  retry: 'Will retry',
+  reconnect: 'Reconnect needed',
+  resave: 'Save settings again',
+  sync: 'Sync needed',
+};
 export default function EventReviewSettings({ onOpenConversation }) {
   const [view, setView] = useState(null), [form, setForm] = useState(initial);
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('');
@@ -70,8 +78,18 @@ export default function EventReviewSettings({ onOpenConversation }) {
     {view?.settings.enabled && <button type="button" disabled={busy || view.scan_pending} onClick={scanNow}>
       {view.scan_pending ? 'Scan queued or running…' : 'Scan now'}
     </button>}
-    {view?.settings.last_scan && <p>Last completed scan: {new Date(view.settings.last_scan * 1000).toLocaleString()}</p>}
+    {view?.last_attempt
+      ? <p>Last source check: {new Date(view.last_attempt * 1000).toLocaleString()}</p>
+      : view?.settings.last_scan && <p>Last completed scan: {new Date(view.settings.last_scan * 1000).toLocaleString()}</p>}
     {view?.settings.detail && <p role="status">{view.settings.detail}</p>}
+    {Array.isArray(view?.source_checks) && view.source_checks.length > 0 &&
+      <ul aria-label="Event Review source status">
+        {view.source_checks.map((source, index) =>
+          <li key={index}><strong>{source.label}</strong> · {sourceStatus[source.status]}
+            {source.new_suggestions > 0 && <> · {source.new_suggestions} to review</>}
+            {source.detail && <div>{source.detail}</div>}
+          </li>)}
+      </ul>}
     {view?.configured && onOpenConversation && <button type="button" disabled={busy} onClick={() => onOpenConversation(view.conversation_id)}>Open Calendar suggestions</button>}
     {notice && <p role="status">{notice}</p>}{error && <div role="alert" className="message-error"><p>{error}</p>
       <button type="button" disabled={busy} onClick={() => { setError(''); setReload(value => value + 1); }}>Retry event review</button></div>}

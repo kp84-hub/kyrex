@@ -59,6 +59,15 @@ def check(owner, cfg):
 class SourceUnavailable(ValueError):
     """A selected source cannot be read under its saved binding."""
 
+    def __init__(self, message, status='retry'):
+        super().__init__(message)
+        self.status = status
+
+
+def reconnect_required(exc):
+    return (isinstance(exc, connectors.ConnectorReconnectRequired)
+            or getattr(exc, 'http_status', None) == 401)
+
 
 def check_source(owner, cfg, kind):
     email = kind == 'email'
@@ -68,21 +77,41 @@ def check_source(owner, cfg, kind):
         raise SourceUnavailable(f'The {name} source is no longer enabled.')
     try:
         current = binding(owner, email, not email)
+    except (connectors.ConnectorRefreshTemporaryUnavailable, OSError):
+        raise SourceUnavailable(f'The selected {name} connection could not be checked. Kyrex will retry.') from None
     except (connectors.ConnectorError, ValueError):
         fix = ('Check Connections → Email accounts.' if email
                else 'Open Kyrex on your phone and sync Messages.')
-        raise SourceUnavailable(f'The selected {name} connection is unavailable. {fix}') from None
+        raise SourceUnavailable(f'The selected {name} connection is unavailable. {fix}',
+                                'reconnect' if email else 'sync') from None
     if any(current.get(key) != cfg['binding'].get(key) for key in keys):
-        raise SourceUnavailable(f'The selected {name} connection changed. Save Event Review settings again.')
+        raise SourceUnavailable(f'The selected {name} connection changed. Save Event Review settings again.', 'resave')
 
 
-def source_ready(owner, cfg, kind, notes):
+def source_ready(owner, cfg, kind, notes, reports):
     try:
         check_source(owner, cfg, kind)
         return True
     except SourceUnavailable as exc:
         notes.append(str(exc))
+        report(reports, (kind, ''), 'Selected email accounts' if kind == 'email' else 'Phone messages',
+               exc.status, str(exc))
         return False
+
+
+def report(reports, key, label, status, detail=''):
+    reports[key] = {'label': label, 'kind': key[0], 'status': status, 'detail': detail}
+
+
+def report_key(source):
+    ref = source['ref']
+    return ref['kind'], ref.get('account', '')
+
+
+def mark_unprocessed(reports, source, detail):
+    row = reports.get(report_key(source))
+    if row and row['status'] == 'checked':
+        row.update(status='partial', detail=detail)
 
 
 def _email_source(owner, account, native_id, reader):
@@ -111,21 +140,27 @@ def _phone_source(item, synced):
             'coverage': 'Synced phone text only; up to 100 messages from 10 recent conversations. Attachments and older history are excluded.'}
 
 
-def collect(owner, cfg, seen, now):
+def collect(owner, cfg, seen, now, reports):
     """Read each still-authorized source and keep coverage failures visible."""
     sources, notes = [], []
     covered = False
     cutoff = max(cfg['since'], now - 7 * 86400)
-    if cfg['emails'] and source_ready(owner, cfg, 'email', notes):
+    if cfg['emails'] and source_ready(owner, cfg, 'email', notes, reports):
         email_sources = []
         try:
             reader = email_accounts.default_store().reader(owner)
             for account in reader.rows:
+                key = ('email', account)
+                label = reader.rows[account]['address']
+                status, detail = 'checked', ''
+                checked = False
+                previous_count = len(email_sources)
                 try:
                     native = reader._reader(account)
                     page = native.search(query='in:inbox newer_than:7d', max_results=50)
                     if page.get('next_page_token'):
-                        notes.append('Email scan reached its 50-message limit for one inbox; older messages may be outside coverage.')
+                        status = 'partial'
+                        detail = 'Email scan reached its 50-message limit; older messages may be outside coverage.'
                     for hit in page.get('messages', [])[:50]:
                         try:
                             ref = {'kind': 'email', 'account': account, 'id': hit['id']}
@@ -137,19 +172,38 @@ def collect(owner, cfg, seen, now):
                                 email_sources.append(source)
                             elif not received:
                                 notes.append('An email without a reliable received date could not be scanned.')
-                        except (connectors.ConnectorError, ValueError, KeyError, TypeError, OSError):
+                                status, detail = 'partial', 'An email lacks a reliable received date.'
+                        except (connectors.ConnectorError, ValueError, KeyError, TypeError, OSError) as exc:
                             notes.append('An email could not be read and will be retried.')
-                    covered = True
-                except (connectors.ConnectorError, ValueError, OSError):
-                    notes.append('One selected inbox could not be read. Its messages will be checked again.')
-        except (connectors.ConnectorError, ValueError, OSError):
-            notes.append('Selected email accounts could not be read. Check Connections → Email accounts.')
-        if source_ready(owner, cfg, 'email', notes):
+                            if reconnect_required(exc):
+                                status, detail = 'reconnect', 'Reconnect this inbox in Connections → Email accounts.'
+                                break
+                            status, detail = 'partial', 'Some messages could not be read. Kyrex will retry.'
+                    checked = status != 'reconnect' or len(email_sources) > previous_count
+                except (connectors.ConnectorError, ValueError, OSError) as exc:
+                    if reconnect_required(exc):
+                        status, detail = 'reconnect', 'Reconnect this inbox in Connections → Email accounts.'
+                    else:
+                        status, detail = 'retry', 'This inbox could not be read. Kyrex will retry.'
+                report(reports, key, label, status, detail)
+                if detail:
+                    notes.append(detail)
+                covered |= checked
+        except (connectors.ConnectorError, ValueError, OSError) as exc:
+            status = 'reconnect' if reconnect_required(exc) else 'retry'
+            detail = ('Reconnect the affected inbox in Connections → Email accounts.' if status == 'reconnect'
+                      else 'Selected email accounts could not be read. Kyrex will retry.')
+            report(reports, ('email', ''), 'Selected email accounts', status, detail)
+            notes.append(detail)
+        if source_ready(owner, cfg, 'email', notes, reports):
             sources.extend(email_sources)
         else:
+            for key in [key for key in reports if key[0] == 'email' and key[1]]:
+                del reports[key]
             covered = False
-    if cfg['messages'] and source_ready(owner, cfg, 'messages', notes):
+    if cfg['messages'] and source_ready(owner, cfg, 'messages', notes, reports):
         phone_sources = []
+        phone_key = ('messages', '')
         try:
             payload, synced = device_messages.MessagesStore()._snapshot(owner)
             if not synced or synced < now - 86400:
@@ -160,12 +214,15 @@ def collect(owner, cfg, seen, now):
                     continue
                 if source['received'] and datetime.fromisoformat(source['received']).timestamp() >= cutoff:
                     phone_sources.append(source)
-            if source_ready(owner, cfg, 'messages', notes):
+            if source_ready(owner, cfg, 'messages', notes, reports):
                 sources.extend(phone_sources)
                 covered = True
+                report(reports, phone_key, 'Phone messages', 'checked')
                 notes.append('Messages coverage: synced text snapshot only, up to 100 messages from 10 recent conversations.')
         except (ValueError, LookupError, OSError):
-            notes.append('Phone messages are unavailable or the snapshot is over 24 hours old. Open Kyrex on your phone and sync.')
+            detail = 'Phone messages are unavailable or the snapshot is over 24 hours old. Open Kyrex on your phone and sync.'
+            report(reports, phone_key, 'Phone messages', 'sync', detail)
+            notes.append(detail)
     if not covered:
         raise SourceUnavailable(' '.join(dict.fromkeys(notes)) or
                                 'No selected source could be scanned. Check Event Review settings.')

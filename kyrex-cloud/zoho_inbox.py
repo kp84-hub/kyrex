@@ -78,8 +78,14 @@ def session(address, password, host, factory=None):
         client = (factory or BoundedIMAP)(
             host, port=993, ssl_context=ssl.create_default_context(), timeout=20
         )
-        if client.login(address, password)[0] != "OK":
-            raise core.ConnectorUnavailable("Zoho mailbox sign-in was rejected.")
+        try:
+            signed_in = client.login(address, password)[0] == "OK"
+        except imaplib.IMAP4.abort:
+            raise
+        except imaplib.IMAP4.error:
+            signed_in = False
+        if not signed_in:
+            raise core.ConnectorReconnectRequired("Zoho mailbox sign-in was rejected.")
         if client.select("INBOX", readonly=True)[0] != "OK":
             raise core.ConnectorUnavailable("Zoho Inbox read access is unavailable.")
         yield client, _number(client, "UIDVALIDITY"), _number(client, "UIDNEXT")
@@ -365,7 +371,7 @@ class ZohoRead:
             )
         secret = core.unseal_tokens(row["sealed"]).get("password", "")
         if not secret:
-            raise core.ConnectorUnavailable(
+            raise core.ConnectorReconnectRequired(
                 "The Zoho app password cannot be opened. Reconnect in Connections."
             )
         return row, secret
