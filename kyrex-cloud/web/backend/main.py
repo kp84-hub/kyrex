@@ -893,7 +893,7 @@ async def _sse_response(task_id: str, cursor: int):
 
 
 @app.post("/api/task/{task_id}/respond")
-async def respond_task(task_id: str, request: Request):
+async def respond_task(task_id: str, request: Request, approval_id: str | None = None):
     """Durably record an operator reply for the worker-side bridge."""
     user = require_user(request)
     task = store.get(task_id)
@@ -905,7 +905,10 @@ async def respond_task(task_id: str, request: Request):
     text = (body.get("text") or "").strip()
     if not text:
         raise HTTPException(status_code=400, detail="text is required")
-    recorded = store.record_operator_reply(task_id, text)
+    recorded = (store.record_operator_reply(task_id, text, approval_id=approval_id)
+                if approval_id else store.record_operator_reply(task_id, text))
+    if approval_id and not recorded:
+        raise HTTPException(status_code=409, detail="The approval changed or was already answered.")
     return {"recorded": bool(recorded)}
 
 

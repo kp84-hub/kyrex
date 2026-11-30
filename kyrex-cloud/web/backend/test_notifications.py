@@ -621,7 +621,8 @@ def test_expired_login_does_not_allow_foreign_device_or_endpoint_takeover(setup,
     assert f.store.device('alice', 'c'*32, f.sessions.reference('alice-cookie'))
 
 
-def test_owned_automation_task_can_notify_a_bot_free_thread_without_rebinding_it(setup):
+@pytest.mark.parametrize("incomplete", [False, True])
+def test_owned_automation_task_can_notify_a_bot_free_thread_without_rebinding_it(setup, incomplete):
     from level6_message_schedule import preview_task_id
     f = setup; cid = 'd'*32
     conv = {'conversation_id': cid, 'title': 'Scheduled preview', 'automation': 'fixture-preview'}
@@ -629,9 +630,14 @@ def test_owned_automation_task_can_notify_a_bot_free_thread_without_rebinding_it
     scheduled = preview_task_id('alice', '2026-11-16')
     f.tasks.set_status(f.task(cid=cid, executor='level6', task_id=scheduled + '-retry-' + 'a'*12 + '-1'), 'done')
     tid = f.task(cid=cid, executor='level6', task_id=scheduled)
-    f.tasks.set_status(tid, 'done'); f.service.tick()
+    if incomplete:
+        f.tasks.complete(tid, {"status": "no_changes", "preview_state": "source_incomplete"})
+    else:
+        f.tasks.set_status(tid, 'done')
+    f.service.tick()
     alerts = f.store.list('alice')['notifications']
     assert len(alerts) == 1 and alerts[0]['conversation'] == cid
-    assert alerts[0]['title'].endswith('Scheduled workout preview ready')
+    expected = 'needs attention' if incomplete else 'ready'
+    assert alerts[0]['title'].endswith(f'Scheduled workout preview {expected}')
     assert json.loads(path.read_text()) == conv
     assert f.store.list('bob')['notifications'] == []

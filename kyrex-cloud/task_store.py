@@ -47,9 +47,19 @@ from typing import Optional
 
 from paths import DATA_DIR
 from job_contracts import (
-    JobContractError, contract_for_task, validate_request_route,
+    JobContractError, can_run_in_parallel_on_takeover, contract_for_task, validate_request_route,
     validate_result, validate_task_contract,
 )
+
+_TASK_COLUMNS = (
+    "task_id", "session_key", "claimed_by", "claimed_at", "bot_id",
+    "bot_prefix", "rift", "chat_id", "executor_prefix", "repo_url",
+    "task_text", "status", "run_id", "result", "error", "cancel_requested",
+    "created_at", "started_at", "heartbeat_at", "finished_at", "updated_at",
+    "conversation_id", "parent_delegation_id", "job_contract", "takeover_by",
+    "takeover_conversation_id", "takeover_parallel",
+)
+_TASK_SELECT = f"SELECT {', '.join(_TASK_COLUMNS)} FROM tasks"
 
 
 def calendar_create_task_id(owner, conversation_id, task_text):
@@ -257,8 +267,12 @@ class CloudTaskStore:
                     updated_at      TEXT NOT NULL,
                     conversation_id TEXT,
                     parent_delegation_id TEXT,
-                    job_contract TEXT
+                    job_contract TEXT,
+                    takeover_by TEXT,
+                    takeover_conversation_id TEXT,
+                    takeover_parallel INTEGER NOT NULL DEFAULT 0
                 );
+                CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
 
                 CREATE TABLE IF NOT EXISTS approval_requests (
                     approval_id TEXT PRIMARY KEY,
@@ -379,9 +393,8 @@ class CloudTaskStore:
             )
             self._conn.commit()
             # Backfill columns added after first deployment so an existing
-            # cloud_tasks.db is never left with a schema/query mismatch (the
-            # row-to-task mapping is positional and assumes every column
-            # defined above is present).
+            # cloud_tasks.db is never left with a schema/query mismatch.
+            # Task queries select by name because ALTER appends columns.
             existing_cols = {
                 r[1] for r in self._conn.execute(
                     "PRAGMA table_info(tasks)"
@@ -407,6 +420,21 @@ class CloudTaskStore:
             if "job_contract" not in existing_cols:
                 self._conn.execute("ALTER TABLE tasks ADD COLUMN job_contract TEXT")
                 self._conn.commit()
+
+            for column, kind in (
+                ("takeover_by", "TEXT"),
+                ("takeover_conversation_id", "TEXT"),
+                ("takeover_parallel", "INTEGER NOT NULL DEFAULT 0"),
+            ):
+                if column not in existing_cols:
+                    self._conn.execute(f"ALTER TABLE tasks ADD COLUMN {column} {kind}")
+                    self._conn.commit()
+
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_tasks_conversation_owner "
+                "ON tasks(conversation_id, chat_id, created_at)"
+            )
+            self._conn.commit()
 
             # Delegation rows predating the result-relay marker get the column
             # appended, keeping the positional SELECT * mapping in step. The
@@ -587,7 +615,7 @@ class CloudTaskStore:
         """Return the task dict for *task_id*, or ``None`` if absent."""
         with self._lock:
             row = self._conn.execute(
-                "SELECT * FROM tasks WHERE task_id = ?", (task_id,)
+                f"{_TASK_SELECT} WHERE task_id = ?", (task_id,)
             ).fetchone()
             if row is None:
                 return None
@@ -597,7 +625,7 @@ class CloudTaskStore:
         """Adopt pre-upgrade JSON intents as well as new deterministic IDs."""
         import cal_writer
         rows = self._conn.execute(
-            "SELECT * FROM tasks WHERE chat_id=? AND conversation_id=? "
+            f"{_TASK_SELECT} WHERE chat_id=? AND conversation_id=? "
             "AND executor_prefix IN ('cal_write','email_calendar') ORDER BY created_at DESC, rowid DESC",
             (owner, conversation_id)).fetchall()
         for row in rows:
@@ -637,7 +665,7 @@ class CloudTaskStore:
         placeholders = ", ".join("?" for _ in NONTERMINAL_STATUSES)
         with self._lock:
             rows = self._conn.execute(
-                f"SELECT * FROM tasks WHERE conversation_id = ? "
+                f"{_TASK_SELECT} WHERE conversation_id = ? "
                 f"AND status IN ({placeholders}) "
                 "ORDER BY created_at DESC, rowid DESC LIMIT 1",
                 (cid, *NONTERMINAL_STATUSES),
@@ -659,7 +687,7 @@ class CloudTaskStore:
             return []
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM tasks WHERE conversation_id = ? AND chat_id = ? "
+                f"{_TASK_SELECT} WHERE conversation_id = ? AND chat_id = ? "
                 "ORDER BY created_at ASC, rowid ASC",
                 (cid, owner),
             ).fetchall()
@@ -687,21 +715,70 @@ class CloudTaskStore:
         where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
         with self._lock:
             rows = self._conn.execute(
-                f"SELECT * FROM tasks{where} ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                f"{_TASK_SELECT}{where} ORDER BY created_at DESC, rowid DESC LIMIT ?",
                 params + [limit],
             ).fetchall()
             return [self._row_to_task(r) for r in rows]
 
+    def active_bot_work(self, owner, coordinator_id):
+        """Nonterminal work assigned to this owner's other Bots."""
+        with self._lock:
+            rows = self._conn.execute(
+                f"""
+                {_TASK_SELECT}
+                WHERE chat_id = ? AND bot_id != ? AND session_key = bot_id
+                  AND status IN (?, ?, ?)
+                ORDER BY created_at DESC, rowid DESC
+                """,
+                (owner, coordinator_id, *NONTERMINAL_STATUSES),
+            ).fetchall()
+        return [self._row_to_task(row) for row in rows]
+
+    def taken_over_work(self, owner, conversation_id):
+        """Persisted views into original tasks, newest takeovers first."""
+        with self._lock:
+            rows = self._conn.execute(
+                f"""
+                {_TASK_SELECT} WHERE chat_id = ? AND takeover_conversation_id = ?
+                ORDER BY status IN (?, ?, ?) DESC, updated_at DESC, rowid DESC
+                LIMIT 25
+                """,
+                (owner, conversation_id, *NONTERMINAL_STATUSES),
+            ).fetchall()
+        return [self._row_to_task(row) for row in rows]
+
+    def take_over_task(self, task, owner, coordinator_id, conversation_id):
+        """Attach coordinator oversight without changing a claim or approval."""
+        parallel = False
+        if task["status"] == STATUS_QUEUED:
+            try:
+                parallel = can_run_in_parallel_on_takeover(validate_task_contract(task))
+            except JobContractError:
+                # The worker still validates the original task at execution.
+                pass
+        now = _now_iso()
+        with self._lock, self._conn:
+            updated = self._conn.execute(
+                """
+                UPDATE tasks SET takeover_by = ?, takeover_conversation_id = ?,
+                    takeover_parallel = CASE WHEN status = ? THEN ? ELSE 0 END,
+                    updated_at = ?
+                WHERE task_id = ? AND chat_id = ? AND bot_id = ? AND bot_id != ?
+                  AND session_key = bot_id
+                  AND takeover_conversation_id IS NULL
+                """,
+                (coordinator_id, conversation_id, STATUS_QUEUED, parallel, now,
+                 task["task_id"], owner, task["bot_id"], coordinator_id),
+            ).rowcount
+            if updated:
+                self._conn.execute(
+                    "INSERT INTO task_events (task_id, type, payload, created_at) VALUES (?, ?, ?, ?)",
+                    (task["task_id"], "coordinator_takeover", json.dumps({"bot_id": coordinator_id}), now),
+                )
+        return bool(updated)
+
     def _row_to_task(self, row) -> dict:
-        cols = [
-            "task_id", "session_key", "claimed_by", "claimed_at", "bot_id",
-            "bot_prefix", "rift", "chat_id",
-            "executor_prefix", "repo_url", "task_text", "status", "run_id",
-            "result", "error", "cancel_requested", "created_at",
-            "started_at", "heartbeat_at", "finished_at", "updated_at",
-            "conversation_id", "parent_delegation_id", "job_contract",
-        ]
-        task = {c: row[i] for i, c in enumerate(cols)}
+        task = dict(zip(_TASK_COLUMNS, row))
         task["cancel_requested"] = bool(task["cancel_requested"])
         if task["result"]:
             try:
@@ -726,13 +803,12 @@ class CloudTaskStore:
     # ── Atomic claiming ──────────────────────────────────────────────────
 
     def claim_next(self, worker_id: str) -> Optional[dict]:
-        """Atomically claim the oldest queued task and mark it running.
+        """Atomically claim the next eligible task and mark it running.
 
-        Serialises execution per session key: a task whose ``session_key``
-        already has a task in ``running`` / ``awaiting_approval`` is skipped, so
-        the same Bot (same session key) never runs two tasks at once — even
-        across multiple worker processes.  Different-Bot tasks are claimable
-        concurrently.
+        Takeovers get queue priority without changing their execution context.
+        Ordinary tasks serialize by session. An owner-approved takeover of a
+        fixed read can pass other executors in that session. It still waits
+        for its own executor there and for any active takeover for the owner.
 
         Returns the claimed task dict, or ``None`` if nothing is claimable.
         """
@@ -740,20 +816,27 @@ class CloudTaskStore:
         now = _now_iso()
         with self._lock:
             # BEGIN IMMEDIATE takes the write lock so two processes cannot both
-            # select the same candidate.  The NOT IN (active sessions) clause
-            # enforces per-session serialisation.
+            # select the same candidate or bypass an active execution.
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 rows = self._conn.execute(
                     """
-                    SELECT task_id FROM tasks
-                    WHERE status = ?
-                      AND cancel_requested = 0
-                      AND session_key NOT IN (
-                          SELECT DISTINCT session_key FROM tasks
-                          WHERE status IN (?, ?)
+                    SELECT next.task_id FROM tasks next
+                    WHERE next.status = ?
+                      AND next.cancel_requested = 0
+                      AND NOT EXISTS (
+                          SELECT 1 FROM tasks active WHERE active.status IN (?, ?)
+                            AND (
+                                (active.session_key = next.session_key AND (
+                                    next.takeover_parallel = 0
+                                    OR active.executor_prefix = next.executor_prefix
+                                ))
+                                OR (next.takeover_parallel = 1 AND active.takeover_parallel = 1
+                                    AND active.chat_id = next.chat_id)
+                            )
                       )
-                    ORDER BY created_at ASC, rowid ASC
+                    ORDER BY (next.takeover_conversation_id IS NOT NULL) DESC,
+                             next.created_at ASC, next.rowid ASC
                     LIMIT 1
                     """,
                     (STATUS_QUEUED, STATUS_RUNNING, STATUS_AWAITING_APPROVAL),
@@ -779,7 +862,7 @@ class CloudTaskStore:
                     self._conn.execute("COMMIT")
                     return None
                 row = self._conn.execute(
-                    "SELECT * FROM tasks WHERE task_id = ?", (candidate_id,)
+                    f"{_TASK_SELECT} WHERE task_id = ?", (candidate_id,)
                 ).fetchone()
                 self._conn.execute("COMMIT")
             except Exception:
@@ -1340,7 +1423,7 @@ class CloudTaskStore:
         with self._lock:
             rows = self._conn.execute(
                 """
-                SELECT * FROM tasks
+                {task_select}
                 WHERE status IN (?, ?)
                   AND (
                     claimed_by IS NULL
@@ -1351,6 +1434,7 @@ class CloudTaskStore:
                         (heartbeat_at IS NULL OR heartbeat_at <= ?))
                   )
                 """.format(
+                    task_select=_TASK_SELECT,
                     live_workers=(", ".join("?" for _ in live_worker_ids)
                                   if live_worker_ids else "SELECT NULL WHERE 0")
                 ),
@@ -2305,9 +2389,8 @@ class TaskWorker:
                     )
                     # Run the task *off* the claim loop so the loop can keep
                     # claiming and dispatching.  Different-Bot tasks land in
-                    # separate pool threads; same-Bot tasks are never both
-                    # dispatched because claim_next skips a session that is
-                    # already running/awaiting_approval.
+                    # separate pool threads. claim_next enforces session and
+                    # coordinator takeover concurrency.
                     self._dispatch(task)
                 else:
                     self._shutdown.wait(self.idle_sleep)
@@ -2401,6 +2484,18 @@ class TaskWorker:
         session_key = task["session_key"]
         try:
             contract = validate_task_contract(task)
+            if task.get("takeover_parallel"):
+                import bots
+                import serve
+                registry = bots.load_bots()
+                coordinator = registry.get(task["takeover_by"]) or {}
+                target = registry.get(task["bot_id"]) or {}
+                if (not can_run_in_parallel_on_takeover(contract)
+                        or coordinator.get("owner") != task.get("chat_id")
+                        or target.get("owner") != task.get("chat_id")
+                        or not bots.is_running(target) or not bots.is_running(coordinator)
+                        or not serve.coordinator_granted(coordinator)):
+                    raise JobContractError("This read's takeover is no longer authorized.")
         except JobContractError as exc:
             if self.store.is_cancel_requested(task_id):
                 self.store.cancel_effective(task_id, "cancelled during run (operator request)")

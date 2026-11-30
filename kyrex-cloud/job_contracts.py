@@ -234,6 +234,14 @@ def validate_task_contract(task):
     return expected
 
 
+def can_run_in_parallel_on_takeover(contract):
+    """Only independent, fixed connector reads can bypass an occupied Bot."""
+    return bool(contract and (
+        contract["executor"] in {"calendar", "gmail"}
+        or contract["mode"] == "level6_preview"
+    ))
+
+
 def validate_result(contract, result):
     """Validate structured output before it can be stored or relayed to Chat."""
     if contract is None:
@@ -275,6 +283,9 @@ def validate_result(contract, result):
                 # Older executors identified a preview by its heading.
                 if not result["final_response"].startswith("Preview only — nothing sent."):
                     raise JobContractError("The workout job did not return a preview response.")
+            elif result["preview_state"] == "source_incomplete":
+                if result.get("message_text") != "":
+                    raise JobContractError("An incomplete workout preview cannot contain a message draft.")
             elif result["preview_state"] in ("ready", "title_conflict"):
                 text = result.get("message_text")
                 if result["preview_state"] == "title_conflict" and text == "":

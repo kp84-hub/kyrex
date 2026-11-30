@@ -365,7 +365,9 @@ export async function setGoogleCalendar(calendarId) {
 }
 
 export async function getConversation(conversationId) {
-  return handle(await fetch(`${BASE}/conversations/${conversationId}`, { cache: 'no-store' }));
+  return handle(await fetch(`${BASE}/conversations/${encodeURIComponent(conversationId)}`, {
+    cache: 'no-store', signal: AbortSignal.timeout(15000),
+  }));
 }
 
 export async function deleteConversation(conversationId) {
@@ -477,9 +479,10 @@ export async function controlPrivateBrowser(body) {
 // Records an approval reply against a specific Bot task. The backend scopes
 // the reply to the task's pending approval (task_id + chat ownership), so a
 // reply can never resolve a different Bot's or conversation's approval.
-export async function respondTask(taskId, text) {
+export async function respondTask(taskId, text, approvalId) {
+  const review = approvalId ? `?approval_id=${encodeURIComponent(approvalId)}` : '';
   return handle(
-    await fetch(`${BASE}/task/${encodeURIComponent(taskId)}/respond`, {
+    await fetch(`${BASE}/task/${encodeURIComponent(taskId)}/respond${review}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text }),
@@ -490,11 +493,12 @@ export async function respondTask(taskId, text) {
 // Owner-scoped, EXACT-task T2 approval for DELEGATED work. The backend resolves
 // the named task's STORED approval token host-side (mirroring the Chief
 // exact-word "approve" shortcut), so no token is ever sent from — or returned
-// to — this client. There is no request body: the task id alone names the one
-// approval. Manual replies and denials keep using respondTask unchanged.
-export async function approveDelegatedTask(taskId) {
+// to this client. The review ID, when available, binds approval to the
+// request shown on the card.
+export async function approveDelegatedTask(taskId, approvalId) {
+  const review = approvalId ? `?approval_id=${encodeURIComponent(approvalId)}` : '';
   return handle(
-    await fetch(`${BASE}/task/${encodeURIComponent(taskId)}/approve`, {
+    await fetch(`${BASE}/task/${encodeURIComponent(taskId)}/approve${review}`, {
       method: 'POST',
     })
   );
@@ -540,6 +544,7 @@ export async function cancelChat(requestId) {
   return handle(
     await fetch(`${BASE}/chat/cancel`, {
       method: 'POST',
+      signal: AbortSignal.timeout(10000),
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ request_id: requestId }),
     })

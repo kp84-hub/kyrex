@@ -76,7 +76,9 @@ export default function App() {
   const [workspaceContext, setWorkspaceContext] = useState(null);
   const [workspaceReview, setWorkspaceReview] = useState(null);
   const [worksheetConversation, setWorksheetConversation] = useState(null);
-  const budgetConversation = conversations.find(c => c.conversation_id === activeId)?.automation === 'budget-worksheet';
+  const activeConv = conversations.find(c => c.conversation_id === activeId);
+  const budgetConversation = activeConv?.automation === 'budget-worksheet';
+  const previewConversation = activeConv?.automation === 'level6-weekly-preview';
   const worksheetOpen = budgetConversation && worksheetConversation === activeId;
   const [setup, setSetup] = useState(null), [setupError, setSetupError] = useState('');
   const [setupLoading, setSetupLoading] = useState(true);
@@ -148,8 +150,8 @@ export default function App() {
     };
   }, [activeId, isGenerating, refreshMessages, refreshList]);
 
-  const respondDelegatedApproval = async (taskId, text) => {
-    await respondTask(taskId, text);
+  const respondDelegatedApproval = async (taskId, text, approvalId) => {
+    await respondTask(taskId, text, approvalId);
     // Remove stale controls immediately; bounded polling supplies the next
     // durable state without fabricating success.
     setDelegations((rows) => rows.map((row) =>
@@ -159,8 +161,8 @@ export default function App() {
 
   // Delegated T2 Approve: the backend resolves THIS task's stored approval
   // token host-side, so no token is ever sent from (or returned to) the client.
-  const approveDelegated = async (taskId) => {
-    await approveDelegatedTask(taskId);
+  const approveDelegated = async (taskId, approvalId) => {
+    await approveDelegatedTask(taskId, approvalId);
     setDelegations((rows) => rows.map((row) =>
       row && row.task_id === taskId ? { ...row, approval: null } : row
     ));
@@ -212,8 +214,8 @@ export default function App() {
   // Bot selection reopens its latest conversation; New Chat stays explicit.
   const openSelectedBot = async (botId) => {
     if (setupRequired) return;
-    await openBot(botId);
     setSidebarOpen(false);
+    await openBot(botId);
   };
 
   // ── Sidebar active-work line ───────────────────────────────────────────
@@ -246,7 +248,10 @@ export default function App() {
     }
   }, [activeId, targetActivity?.task_id, targetActivity?.status, refreshMessages]);
 
-  const visibleMessages = messages.map(message => {
+  const transcript = previewConversation
+    ? messages.filter(message => !message.superseded_level6_preview)
+    : messages;
+  const visibleMessages = transcript.map(message => {
     if (!(message.durable_active || message.delegated_active)
       || message.task?.taskId !== targetActivity?.task_id) return message;
     let events = message.events || [];
@@ -288,7 +293,6 @@ export default function App() {
   useEffect(() => { setWorkspaceReview(null); }, [activeId, activeBotId]);
   const openWorkspaceReview = report => setWorkspaceReview({ conversationId: activeId, botId: reviewBot.id, report });
 
-  const activeConv = conversations.find((c) => c.conversation_id === activeId);
   const activeIsBot = Boolean(activeConv && activeConv.bot_id);
 
   // Immediate, reactive state for the ACTIVE conversation, so the line shows
@@ -439,8 +443,8 @@ export default function App() {
             aria-expanded={worksheetOpen} onClick={() => setWorksheetConversation(worksheetOpen ? null : activeId)}>
             {worksheetOpen ? 'Back to Budget Bot chat' : 'Budget worksheet'}
           </button>}
-          {conversations.find(c => c.conversation_id === activeId)?.automation === 'level6-weekly-preview' && (
-            <Level6PreviewActions key={activeId} conversationId={activeId} messages={visibleMessages}
+          {previewConversation && (
+            <Level6PreviewActions key={activeId} conversationId={activeId} messages={messages}
               onQueued={async id => { await refreshMessages(id); await refreshList({ silent: true }); }} />
           )}
           <DelegatedWork
@@ -449,6 +453,9 @@ export default function App() {
             onRespondApproval={respondDelegatedApproval}
             onApproveDelegated={approveDelegated}
             onCancelTask={cancelDelegatedTask}
+            onTakeOver={!isGenerating && bots.some(bot => bot.id === activeBotId
+              && bot.coordinator && bot.manageable)
+              ? (taskId) => send(`Take over task ${taskId}`, [], [], null, activeId) : undefined}
             onOpenConversation={selectConversation}
           />
           {worksheetOpen ? <BudgetWorksheet key={activeId} refreshing={isGenerating} /> : <MessageList compact={kbotMode}

@@ -317,6 +317,39 @@ check("the actual stylised-heading OCR normalizes to the strict contract",
 check("the canonical output passes the existing strict analyzer",
       l6.analyze_ocr_text(canonical) == ("valid", ""))
 
+# The Nov 30 graphic printed six titles, but its Tuesday title starts with
+# a rep count. Tesseract read it even when the outlined weekday was garbled.
+rep_count_block = """THE WEEKLY» fl 3€ 7
+30 MON >> ABS & GLUTES
+mW LUE >» 1000 REP CHALLENGE &
+> WED >> FULL BODY S&C **
+* THU » UPPER BODY DROPSETS
+“Fel >» TABATA TRAINING ©
+SAT >> ANYTHING BUT CARDIO WHITEBOARD
+"""
+rep_count_date = "WEEK OF\n11.30.26"
+rep_count_expected = "\n".join([
+    "THE WEEKLY SIX", "WEEK OF 11.30.26",
+    "Monday 11.30 ABS & GLUTES",
+    "Tuesday 12.01 1000 REP CHALLENGE",
+    "Wednesday 12.02 FULL BODY S&C",
+    "Thursday 12.03 UPPER BODY DROPSETS",
+    "Friday 12.04 TABATA TRAINING",
+    "Saturday 12.05 ANYTHING BUT CARDIO WHITEBOARD",
+])
+check("a published title starting with a rep count survives OCR",
+      l6.canonicalize_weekly_ocr(rep_count_block, rep_count_date)
+      == rep_count_expected)
+expect_code("a lone number is still insufficient to identify a workout",
+            l6.canonicalize_weekly_ocr, "workout_rows_5",
+            rep_count_block.replace("1000 REP CHALLENGE &", "1000"), rep_count_date)
+check("explicitly labeled OCR preserves a comma-formatted rep count",
+      l6.canonicalize_weekly_ocr(
+          "THE WEEKLY SIX\nMON ABS & GLUTES\nTUE 1,000 REP CHALLENGE\n"
+          "WED FULL BODY S&C\nTHU UPPER BODY DROPSETS\nFRI TABATA TRAINING\n"
+          "SAT ANYTHING BUT CARDIO WHITEBOARD", rep_count_date)
+      == rep_count_expected.replace("1000", "1,000"))
+
 holiday_block = """THE WEEKLY» f 3€ Pky
 ’ FULL BODY STRENGTH & ...
 23 MON >> CONDITIONING —
@@ -406,15 +439,43 @@ recovery_rows = "FRIDAY 09.18 LOWER BODY TRIPLESETS\n19 SAT CARDIO MAYHEM"
 check("complementary reads recover the sixth row by its printed weekday",
       l6.canonicalize_weekly_ocr(five_rows, OBSERVED_SPARSE_OCR, recovery_rows)
       == EXPECTED_CANONICAL)
+split_recovery = "FRIDAY 09.18 LOWER BODY TRIPLESETS\n19 SAT >>\n\nCARDIO MAYHEM ©"
+check("a weekday chevron anchors the split title from the same capture",
+      l6.canonicalize_weekly_ocr(five_rows, OBSERVED_SPARSE_OCR, split_recovery)
+      == EXPECTED_CANONICAL)
 for label, unsafe in (
         ("conflicting title", recovery_rows.replace("LOWER BODY", "UPPER BODY")),
         ("mismatched date", recovery_rows.replace("19 SAT", "20 SAT")),
         ("duplicate weekday", recovery_rows + "\nSAT CARDIO MAYHEM"),
         ("unlabeled title", "FRIDAY 09.18 LOWER BODY TRIPLESETS\nCARDIO MAYHEM"),
+        ("wrong split-row date", split_recovery.replace("19 SAT", "20 SAT")),
+        ("weekday header with no title", split_recovery.replace("CARDIO MAYHEM ©", "THE WEEKLY SIX")),
         ("missing overlap", "19 SAT CARDIO MAYHEM")):
     expect_code(f"a {label} is insufficient to recover the sixth row",
                 l6.canonicalize_weekly_ocr, "workout_rows_5",
                 five_rows, OBSERVED_SPARSE_OCR, unsafe)
+noisy_labeled_rows = """THE WEEKLY SIX
+WEEK OF 11.30.26
+30 MON>> FULL BODY S&C
+01 TUE >> ABS & GLUTES
+02 WED'>> ATHLETIC CONDITIONING
+03 TH >> UPPER BODY DROPSETS
+05 FRI >> LOWER BODY TRIPLESETS
+"""
+try:
+    l6.canonicalize_weekly_ocr(noisy_labeled_rows, "SAT CARDIO MAYHEM",
+                               "TUE >> PUSH/PULL")
+except l6.Level6OcrError as exc:
+    check("preview retains dated rows despite a bad date and a conflicting title",
+          exc.code == "workout_rows_5" and exc.partial_week == "2026-11-30"
+          and exc.partial_workouts == {
+              "2026-11-30": "FULL BODY S&C",
+              "2026-12-02": "ATHLETIC CONDITIONING",
+              "2026-12-03": "UPPER BODY DROPSETS",
+              "2026-12-05": "CARDIO MAYHEM",
+          }, repr(exc.partial_workouts))
+else:
+    check("completing a week still requires consistent row evidence", False)
 expect_code("two different printed weeks are ambiguous",
             l6.canonicalize_weekly_ocr, "week_label_ambiguous",
             OBSERVED_BLOCK_OCR + " WEEK OF 09.21.26",
@@ -1195,6 +1256,21 @@ check("photo viewer rejects a large unrelated cover image",
           _PhotoPage([unrelated_cover]),
           expected_key=bo._level6_photo_key(selected_grid_image),
           attempts=1) is None)
+media_path = "/v/t39.30808-6/"
+media_file = "12345_67890_55555_n.jpg"
+grid_rendition = _PhotoImg(
+    206, src="https://scontent-atl.fbcdn.net" + media_path + "p206x206/" + media_file)
+viewer_rendition = _PhotoImg(
+    900, src="https://scontent-nyc.fbcdn.net" + media_path + media_file + "?token=viewer")
+different_rendition = _PhotoImg(
+    950, src="https://scontent-nyc.fbcdn.net" + media_path + "12345_67890_99999_n.jpg")
+unrelated_domain = _PhotoImg(
+    960, src="https://other.example" + media_path + media_file)
+check("the viewer accepts a larger rendition of the same Facebook media file",
+      bo._find_level6_photo_viewer_image(
+          _PhotoPage([different_rendition, unrelated_domain, viewer_rendition]),
+          expected_key=bo._level6_photo_key(grid_rendition), attempts=1)
+      is viewer_rendition)
 
 linked = _PhotoImg(400, href=(
     "https://www.facebook.com/photo/?fbid=123456&set=a.1&token=secret"))
@@ -1520,6 +1596,33 @@ with tempfile.TemporaryDirectory(prefix="l6-op-") as root:
 
 
 print("\nTest 10: a malformed NEWER post is refused — never an older valid one")
+
+with tempfile.TemporaryDirectory(prefix="l6-op-") as root:
+    driver = FakeDriver(candidates=[CAND0, CAND1])
+    partial = "\n".join([
+        "THE WEEKLY SIX", "WEEK OF 09.14.26",
+        "Monday 09.14 >> BACK SQUAT",
+        "Tuesday 09.15 >> FRONT SQUAT",
+        "Wednesday 09.16 >> DEADLIFT",
+        "Friday 09.18 >> BENCH PRESS",
+        "Saturday 09.19 >> CARDIO MAYHEM",
+    ])
+    def read_partial(_path):
+        return l6.canonicalize_weekly_ocr(partial, ""), False
+
+    res = run_op(driver=driver, root=root, ocr_runner=read_partial)
+    payload = res["level6_weekly"]
+    check("only the printed week's readable dates leave the failed capture",
+          res["status"] == "error" and payload["error_code"] == "workout_rows_5"
+          and payload["partial_week"] == "2026-09-14"
+          and payload["partial_workouts"] == {
+              "2026-09-14": "BACK SQUAT", "2026-09-15": "FRONT SQUAT",
+              "2026-09-16": "DEADLIFT", "2026-09-18": "BENCH PRESS",
+              "2026-09-19": "CARDIO MAYHEM",
+          }
+          and "ocr_text" not in payload and not res["browser_artifacts"])
+    check("a partial result remains on the newest capture",
+          [c["index"] for c in driver.captured] == [0] and all_cleaned(driver))
 
 
 with tempfile.TemporaryDirectory(prefix="l6-op-") as root:

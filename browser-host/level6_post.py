@@ -147,19 +147,28 @@ _FULL_PRINTED_DATE_RE = re.compile(
 _ARROW_ROW_RE = re.compile(r"[>»]+\s*(?P<workout>[^>»]+)$")
 _WEEKDAY_LABEL = (r"mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|"
                   r"th(?:u(?:rsday)?)?|fri(?:day)?|sat(?:urday)?")
+# Some published titles start with a rep count. Require a following word
+# so a stray date, time, or row icon cannot become a workout by itself.
+_WORKOUT_TITLE_START = r"(?:[0-9]+(?:,[0-9]{3})*\s+)?[A-Za-z]"
 _LABELED_ROW_RE = re.compile(
     rf"^\s*(?P<weekday>{_WEEKDAY_LABEL})\.?\s+"
-    r"[>»:\-–—|]*\s*(?P<workout>[A-Za-z].*)$", re.IGNORECASE,
+    rf"[>»:\-–—|]*\s*(?P<workout>{_WORKOUT_TITLE_START}.*)$", re.IGNORECASE,
+)
+_RECOVERY_LABEL_PATTERN = (
+    r"^\s*(?:(?:(?P<leading_month>\d{1,2})[.\-/])?(?P<leading_day>\d{1,2})\s+)?"
+    rf"(?P<weekday>{_WEEKDAY_LABEL})[.'’]?(?=\s|[>»])\s*"
+    r"(?:(?P<month>\d{1,2})[.\-/](?P<day>\d{1,2})\s+)?"
 )
 _RECOVERY_ROW_RE = re.compile(
-    r"^\s*(?:(?:(?P<leading_month>\d{1,2})[.\-/])?(?P<leading_day>\d{1,2})\s+)?"
-    rf"(?P<weekday>{_WEEKDAY_LABEL})\.?\s+"
-    r"(?:(?P<month>\d{1,2})[.\-/](?P<day>\d{1,2})\s+)?"
-    r"[>»:\-–—|]*\s*(?P<workout>[A-Za-z].*)$", re.IGNORECASE,
+    _RECOVERY_LABEL_PATTERN + rf"[>»:\-–—|]*\s*(?P<workout>{_WORKOUT_TITLE_START}.*)$",
+    re.IGNORECASE,
+)
+_SPLIT_RECOVERY_ROW_RE = re.compile(
+    _RECOVERY_LABEL_PATTERN + r"[>»]+\s*$", re.IGNORECASE,
 )
 _RECOVERY_ARROW_RE = re.compile(
-    rf"^(?P<noise>[^>»]{{0,16}}\s)(?P<weekday>{_WEEKDAY_LABEL})\.?\s*[>»]+\s*"
-    r"(?P<workout>[A-Za-z][^>»]*)$", re.IGNORECASE,
+    rf"^(?P<noise>[^>»]{{0,16}}\s)(?P<weekday>{_WEEKDAY_LABEL})[.'’]?\s*[>»]+\s*"
+    rf"(?P<workout>{_WORKOUT_TITLE_START}[^>»]*)$", re.IGNORECASE,
 )
 _WRAPPED_TITLE_RE = re.compile(r"[A-Z]{3,}(?:[ &+'/-]+[A-Z]+)*")
 _WEEKDAY_ONLY_RE = re.compile(_WEEKDAY_LABEL, re.IGNORECASE)
@@ -177,6 +186,8 @@ class Level6OcrError(Exception):
     def __init__(self, code: str, message: str):
         super().__init__(message)
         self.code = str(code)
+        self.partial_week: str | None = None
+        self.partial_workouts: dict[str, str] = {}
 
 
 # ── Result shapes ──────────────────────────────────────────────────────
@@ -420,7 +431,7 @@ def _workout_title(raw: str) -> str:
     clock = _WORKOUT_TIME_RE.match(workout)
     if clock:
         workout = workout[clock.end():]
-    if not workout or not workout[0].isalpha():
+    if not re.match(_WORKOUT_TITLE_START, workout):
         return ""
     # Tesseract can read the decorative row icon as an isolated trailing token.
     workout = re.sub(r"\s+(?:[\"“”']?\d{1,3}|&|[©®™]+)\s*$", "", workout)
@@ -524,15 +535,29 @@ def _labeled_workouts(layout: str) -> list[str]:
     return [title for _, title in rows]
 
 
-def _recover_labeled_workouts(monday: date, layouts: tuple[str, ...]) -> list[str]:
-    """Join same-image partial reads by explicit weekday and matching titles."""
+def _recover_labeled_workouts(
+    monday: date, layouts: tuple[str, ...],
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Return complete-recovery candidates and independently dated preview rows."""
     expected = {day: monday + timedelta(days=i) for i, day in enumerate(WEEKDAYS)}
     tables = []
+    preview_titles: dict[str, set[str]] = {}
     for layout in layouts:
         rows = {}
+        invalid_days = set()
         lines = layout.splitlines()
         for index, line in enumerate(lines):
             match = _RECOVERY_ROW_RE.fullmatch(line) or _RECOVERY_ARROW_RE.fullmatch(line)
+            split_title = ""
+            if not match:
+                match = _SPLIT_RECOVERY_ROW_RE.fullmatch(line)
+                if match:
+                    following = next((item.strip() for item in lines[index + 1:] if item.strip()), "")
+                    split_title = following.rstrip(_WORKOUT_TRAILING_NOISE)
+                    if (not _WRAPPED_TITLE_RE.fullmatch(split_title)
+                            or _WEEKDAY_ONLY_RE.fullmatch(split_title)
+                            or split_title.startswith(("THE WEEKLY", "WEEK OF"))):
+                        continue
             if not match:
                 continue
             label = match['weekday'].lower()
@@ -541,35 +566,50 @@ def _recover_labeled_workouts(monday: date, layouts: tuple[str, ...]) -> list[st
             fields = match.groupdict()
             leading_month, leading_day = fields.get('leading_month'), fields.get('leading_day')
             month, day_number = fields.get('month'), fields.get('day')
-            if (day in rows or (leading_day and int(leading_day) != day_date.day)
+            if (day in rows or day in invalid_days
+                    or (leading_day and int(leading_day) != day_date.day)
                     or (leading_month and int(leading_month) != day_date.month)
                     or (month and (int(month), int(day_number)) != (day_date.month, day_date.day))
                     or re.search(r"\d[.\-/]\d", fields.get('noise', ''))):
-                # A noisy layout can be discarded as a source, but its rows
-                # cannot help fill any gap by position or via a duplicate label.
-                rows = {}
-                break
-            raw = match['workout']
+                invalid_days.add(day)
+                rows.pop(day, None)
+                continue
+            raw = split_title or match['workout']
             if _has_clipped_timed_title(raw):
                 continue
-            title = _title_with_continuation(_workout_title(raw), lines, index)
+            title = _workout_title(raw)
+            if not split_title:
+                title = _title_with_continuation(title, lines, index)
             if title:
                 rows[day] = title
-        tables.append(rows)
+        # A layout with contradictory labels cannot complete a week. Its
+        # independently labeled, noncontradictory days can inform a preview.
+        if not invalid_days:
+            tables.append(rows)
+        for day, title in rows.items():
+            preview_titles.setdefault(day, set()).add(title)
 
-    anchor = max(tables, key=len)
-    if len(anchor) < 4:
-        return []
+    anchor = max(tables, key=len, default={})
     recovered = anchor.copy()
+    conflicts = set()
     for rows in tables:
         if not (anchor.keys() & rows.keys()):
             continue
-        if any(recovered[day].casefold() != rows[day].casefold()
-               for day in recovered.keys() & rows.keys()):
-            return []
-        for day, title in rows.items():
-            recovered.setdefault(day, title)
-    return [recovered[day] for day in WEEKDAYS] if recovered.keys() == expected.keys() else []
+        disagreements = {day for day in recovered.keys() & rows.keys()
+                         if recovered[day].casefold() != rows[day].casefold()}
+        if disagreements:
+            conflicts.update(disagreements)
+            continue
+        # Combining layouts needs a substantial anchor. A smaller anchor
+        # can still provide its own labeled rows to the incomplete preview.
+        if len(anchor) >= 4:
+            for day, title in rows.items():
+                recovered.setdefault(day, title)
+    preview = {
+        day: min(titles) for day, titles in preview_titles.items()
+        if len({title.casefold() for title in titles}) == 1
+    }
+    return {day: title for day, title in recovered.items() if day not in conflicts}, preview
 
 
 def canonicalize_weekly_ocr(block_text: str, sparse_text: str, alternate_text: str = "",
@@ -607,7 +647,17 @@ def canonicalize_weekly_ocr(block_text: str, sparse_text: str, alternate_text: s
                     else title for title in workouts
                 ]
         if not workouts:
-            workouts = _recover_labeled_workouts(monday, layouts)
+            labeled, preview = _recover_labeled_workouts(monday, layouts)
+            if len(labeled) == len(WEEKDAYS):
+                workouts = [labeled[day] for day in WEEKDAYS]
+            elif exc.code == "workout_rows_5" and preview:
+                # Share only rows whose weekday survived OCR. Five arrow
+                # positions cannot identify which weekday was omitted.
+                exc.partial_week = monday.isoformat()
+                exc.partial_workouts = {
+                    (monday + timedelta(days=i)).isoformat(): preview[day][:180]
+                    for i, day in enumerate(WEEKDAYS) if day in preview
+                }
         if not workouts:
             raise
     lines = ["THE WEEKLY SIX", f"WEEK OF {monday:%m.%d.%y}"]
@@ -967,7 +1017,11 @@ def run_level6_weekly(driver, proto, *, root, allowlist,
             if exc.code == "marker_absent":
                 # This recent post is not a Weekly Six; continue newest-first.
                 continue
-            return _result_error(exc.code, str(exc))
+            failure = _result_error(exc.code, str(exc))
+            if exc.code == "workout_rows_5" and exc.partial_workouts:
+                failure["level6_weekly"].update(
+                    partial_week=exc.partial_week, partial_workouts=exc.partial_workouts)
+            return failure
         except Exception as exc:  # noqa: BLE001 — fail closed
             return _result_error(
                 "ocr_failed", f"OCR failed ({type(exc).__name__})"

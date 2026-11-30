@@ -57,6 +57,7 @@ jobs:
           ./tests/botRosterRefresh.test.mjs
           ./tests/botModelPicker.test.mjs
           ./tests/botConversationNavigation.test.mjs
+          ./tests/chatNavigationReliability.test.mjs
           ./tests/providerProfileEdit.test.mjs
           ./tests/privacySettings.test.mjs ./tests/trainerMonitorSettings.test.mjs
           ./tests/messageSelection.test.mjs ./tests/developerRepository.test.mjs ./tests/githubConnect.test.mjs

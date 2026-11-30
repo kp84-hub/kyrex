@@ -25,9 +25,13 @@ save('plain-1',null,'New chat','First ordinary chat.'); save('plain-2',null,'New
 const roster=[{id:'chief',name:'The Overwatcher',status:'running'},
   {id:'calendar',name:'Calendar Bot',status:'running'}, {id:'dev',name:'Developer Bot',status:'running'},
   {id:'budget',name:'Budget Bot',status:'running'}];
-const posts=[]; let sequence=0,holdCalendar=false,releaseCalendar;
+const posts=[]; let sequence=0,holdCalendar=false,releaseCalendar,calendarHistoryGets=0;
 const response=value=>({ok:true,status:200,json:async()=>value});
 const latest=bot=>[...records.values()].reverse().find(row=>row.bot_id===bot);
+const timeline=row=>!row?.bot_id ? row : {...row,messages:[...records.values()]
+  .filter(source=>source.bot_id===row.bot_id)
+  .flatMap(source=>source.messages.map(message=>({...message,source_conversation_id:source.conversation_id,
+    source_message_id:message.id,id:source===row?message.id:source.conversation_id+':'+message.id})))};
 globalThis.fetch=async(url,options={})=>{
   if(options.method==='POST') posts.push({url,body:JSON.parse(options.body || '{}')});
   if(url==='/api/chat/onboarding') return response({required:false,step:'ready'});
@@ -41,15 +45,13 @@ globalThis.fetch=async(url,options={})=>{
   if(url==='/api/conversations') return response({conversations:[...records.values()].reverse()});
   if(url.startsWith('/api/conversations/') && !options.method) {
     const row=records.get(url.split('/').at(-1));
-    if(!row?.bot_id) return response(row);
-    return response({...row,messages:[...records.values()].filter(source=>source.bot_id===row.bot_id)
-      .flatMap(source=>source.messages.map(message=>({...message,source_conversation_id:source.conversation_id,
-        source_message_id:message.id,id:source===row?message.id:source.conversation_id+':'+message.id})))});
+    if(row?.bot_id==='calendar') calendarHistoryGets++;
+    return response(timeline(row));
   }
   const match=url.match(/^\/api\/bots\/([^/]+)\/conversation$/);
   if(match) {
     const bot=match[1];
-    const row=latest(bot) || save(bot+'-chat',bot,'Bot chat','Saved '+bot+' history.');
+    const row=timeline(latest(bot) || save(bot+'-chat',bot,'Bot chat','Saved '+bot+' history.'));
     if(holdCalendar && bot==='calendar') return new Promise(resolve=>{releaseCalendar=()=>resolve(response(row));});
     return response(row);
   }
@@ -72,6 +74,7 @@ try {
   assert.equal(records.size,7,'switching repeatedly never creates another chat');
   assert.ok(posts.every(p=>p.url.endsWith('/conversation')));
   for(let i=1;i<=4;i++) assert.match(node.querySelector('.message-list').textContent,new RegExp('Saved calendar conversation '+i));
+  assert.equal(calendarHistoryGets,0,'the Bot-open response supplies the full timeline');
   assert.equal(current().querySelector('.conversation-title').textContent,'Calendar Bot');
   assert.equal(posts.filter(p=>p.url==='/api/conversations').length,0,'all navigation reuses the ongoing conversation');
   await choose('chief');

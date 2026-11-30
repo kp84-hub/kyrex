@@ -290,7 +290,10 @@ class NotificationService:
             task_reference = None
         elif self.scheduled_preview(task):
             kind = 'automation'
-            title = 'Scheduled workout preview ready' if status == 'done' else 'Scheduled workout preview needs attention'
+            result = task.get('result')
+            incomplete = isinstance(result, dict) and result.get('preview_state') == 'source_incomplete'
+            title = ('Scheduled workout preview ready' if status == 'done' and not incomplete
+                     else 'Scheduled workout preview needs attention')
         else:
             return None
         target = self.destination(task)

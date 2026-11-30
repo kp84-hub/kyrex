@@ -477,7 +477,9 @@ def natural_calendar_search_command(text: str) -> str | None:
 def natural_level6_preview_command(text: str) -> str | None:
     """Recognize a current-week workout draft; never authorize delivery."""
     low = re.sub(r"\s+", " ", str(text or "").strip().lower().replace("’", "'"))
-    if low == LEVEL6_MESSAGE_PREVIEW_TASK_TEXT.lower():
+    low = re.sub(r"#l6 workout\b", "#l6workout", low)
+    if low in (LEVEL6_MESSAGE_PREVIEW_TASK_TEXT.lower(),
+               "#" + LEVEL6_MESSAGE_PREVIEW_TASK_TEXT.lower()):
         return LEVEL6_MESSAGE_PREVIEW_TASK_TEXT
     if not re.match(
             r"(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?"
@@ -4203,8 +4205,31 @@ def _run_level6_facebook_message_task(ctx, chat_id, task_text, send,
                     weekly_ctx, text, on_progress=on_progress, task_id=task_id)
 
             if preview:
-                lines, title_conflicts = weekly.run_weekly_preview(
-                    dispatch=capture, glofox_read=glofox._week_0830_classes_for_dates)
+                import level6_message_schedule
+                scheduled_week = level6_message_schedule.expected_week(task_id, owner)
+                try:
+                    lines, title_conflicts = weekly.run_weekly_preview(
+                        dispatch=capture, glofox_read=glofox._week_0830_classes_for_dates)
+                except weekly.IncompleteWeeklyPost as incomplete:
+                    try:
+                        lines, readable_names = weekly.preview_glofox_schedule(
+                            glofox_read=glofox._week_0830_classes_for_dates, week=scheduled_week,
+                            incomplete_post=incomplete)
+                    except (weekly.Level6Error, glofox.GlofoxError):
+                        unavailable("OCR read 5 of 6 workout rows, and the Glofox schedule could not be verified.")
+                        return
+                    message = ("#L6Workout preview is incomplete. "
+                               f"Kyrex matched {readable_names} of 6 workout titles to their dates in the Facebook image. "
+                               "The 8:30 AM schedule is from Glofox. "
+                               "A group message draft requires a consistent read of the full workout week.\n\n"
+                               "```text\nLevel 6 — Incomplete workout preview\n\n"
+                               + "\n".join(lines) + "\n```")
+                    if on_result is not None:
+                        on_result({"status": "no_changes", "mode": "level6_preview",
+                                   "preview_state": "source_incomplete", "message_text": "",
+                                   "lines": lines, "count": len(lines), "final_response": message})
+                    send(chat_id, message)
+                    return
             else:
                 lines = weekly.run_weekly(
                     dispatch=capture, glofox_read=glofox._week_0830_classes_for_dates,
@@ -4212,8 +4237,6 @@ def _run_level6_facebook_message_task(ctx, chat_id, task_text, send,
             if len(lines) != 6:
                 raise weekly.Level6Error("the weekly post did not yield six workout days")
             if preview:
-                import level6_message_schedule
-                scheduled_week = level6_message_schedule.expected_week(task_id, owner)
                 if scheduled_week:
                     from datetime import date, timedelta
                     expected_dates = [(date.fromisoformat(scheduled_week) + timedelta(days=i)).isoformat()
