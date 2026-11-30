@@ -51,7 +51,9 @@ import urllib.parse
 import urllib.request
 import uuid
 import unicodedata
+from datetime import date, datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 _CLOUD_DIR = Path(__file__).resolve().parent
 if str(_CLOUD_DIR) not in sys.path:
@@ -1145,7 +1147,7 @@ def default_transport(method: str, url: str, token: str, params=None,
 
 
 class CalendarRead:
-    """Read-only Calendar: a bounded, redacted ``events`` query only."""
+    """Owner-scoped, bounded Calendar reads and exact event verification."""
 
     def __init__(self, store: "ConnectorStore", owner: str, *,
                  provider="google", transport=None):
@@ -1209,6 +1211,37 @@ class CalendarRead:
             raise ConnectorUnavailable("malformed calendar response (items)")
         return [_calendar_event(e, self._owner) for e in items
                 if isinstance(e, dict)]
+
+    def confirm_created_event(self, expected: dict, *, binding: dict) -> dict | None:
+        """Read back one approved event and return a safe receipt on an exact match."""
+        event_id = expected.get("id")
+        if not isinstance(event_id, str) or not re.fullmatch(r"[0-9a-v]{5,1024}", event_id):
+            raise ConnectorError("A valid Calendar event ID is required.")
+        if not self._store.scope_granted(self._owner, GOOGLE_CALENDAR_READ_SCOPE, self._provider):
+            raise ConnectorUnavailable("Calendar read access is required to check the event.")
+        token = self._authorize()
+        live = self._store.status(self._owner, self._provider)
+        calendar = self._store.preferred_calendar(self._owner, self._provider)
+        if not live.get("connected_at") or (
+            live["connected_at"] != binding["connected_at"] or calendar != binding["calendar"]
+        ):
+            raise ConnectorUnavailable("The original Calendar connection changed.")
+        api = PROVIDERS[self._provider]["calendar_api"]
+        url = f"{api}/calendars/{urllib.parse.quote(calendar, safe='')}/events/{event_id}"
+        received = self._transport("GET", url, token, {
+            "fields": "id,status,summary,start,end,location,description,recurrence,recurringEventId",
+        })
+        if (not isinstance(received, dict) or received.get("id") != event_id
+                or received.get("status") != "confirmed" or received.get("recurrence")
+                or received.get("recurringEventId")):
+            return None
+        if any(received.get(key, "") != expected.get(key, "") for key in ("summary", "location", "description")):
+            return None
+        for key in ("start", "end"):
+            instant = _calendar_event_time(received.get(key))
+            if instant is None or instant != _calendar_event_time(expected.get(key)):
+                return None
+        return _calendar_created(received, self._owner)
 
 
 #: The bounded opaque Gmail ``nextPageToken`` ceiling (characters). A longer
@@ -1602,6 +1635,26 @@ def _split_when(raw) -> dict:
     if raw.get("date"):
         return {"date": redact_text(raw.get("date"))}
     return {}
+
+
+def _calendar_event_time(value):
+    """Canonical date or aware UTC instant from a Google EventDateTime."""
+    if not isinstance(value, dict):
+        return None
+    try:
+        if "date" in value:
+            if "dateTime" in value:
+                return None
+            return date.fromisoformat(value["date"])
+        raw = value["dateTime"]
+        if not isinstance(raw, str) or "T" not in raw:
+            return None
+        instant = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if instant.tzinfo is None:
+            instant = instant.replace(tzinfo=ZoneInfo(value["timeZone"]))
+        return instant.astimezone(timezone.utc)
+    except (KeyError, ValueError, TypeError, OverflowError):
+        return None
 
 
 def _calendar_event(event: dict, owner: str) -> dict:

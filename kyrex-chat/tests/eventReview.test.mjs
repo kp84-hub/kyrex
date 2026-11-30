@@ -5,7 +5,7 @@ import Message from '../src/components/Message.jsx';
 import EventReviewSettings from '../src/components/EventReviewSettings.jsx';
 
 const node = document.body.appendChild(document.createElement('div'));
-let root = createRoot(node), requests = [];
+let root = createRoot(node), requests = [], eventFound = false;
 const cleared = [], notificationId = 'c'.repeat(32);
 let refreshes = 0;
 const refreshed = () => { refreshes++; };
@@ -36,6 +36,9 @@ globalThis.fetch = async (url, init = {}) => {
       job = {...job,state:'added',task:{task_id:'task-one',status:'done'},approval:null,detail:'Added after your approval.'};
     }
     if (url.endsWith('/dismiss')) job = {...job,state:'dismissed'};
+    if (url.endsWith('/check-calendar') && eventFound) {
+      job = {...job,state:'added',recovered:true,can_check:false,detail:'Verified the approved event in your calendar.'};
+    }
   }
   return response(job);
 };
@@ -78,13 +81,25 @@ await act(async()=>button('Dismiss').click());
 assert.equal(node.querySelector('.message'),null,'dismissed suggestions disappear immediately');
 assert.equal(button('Review calendar event'),undefined);
 await act(async()=>root.unmount()); root = createRoot(node);
-job = {...job,state:'unknown',can_edit:false,needs:[],detail:'Check Calendar before trying again.'};
+job = {...job,state:'unknown',can_check:true,can_edit:false,needs:[],detail:'Check Calendar before trying again.'};
 await render();
 assert.equal(button('Edit'),undefined); assert.equal(button('Approve'),undefined);
-assert.match(node.textContent,/Check Calendar/);
+await act(async()=>button('Check Calendar').click());
+assert.ok(requests.at(-1).url.endsWith('/check-calendar'));
+assert.deepEqual(requests.at(-1).data,{revision:job.revision});
+assert.ok(button('Check Calendar'),'an inconclusive read can be checked again');
+eventFound = true;
+await act(async()=>button('Check Calendar').click());
+assert.match(node.textContent,/Added to Calendar/);
+assert.equal(button('Check Calendar'),undefined);
+await act(async()=>root.unmount()); root = createRoot(node);
+const countAfterCheck = requests.length;
+await render();
+assert.match(node.textContent,/Added to Calendar/);
+assert.equal(requests.length,countAfterCheck,'reopening a recovered card makes no write request');
 await act(async()=>root.unmount()); root = createRoot(node);
 for (const state of ['dismissed','duplicate']) {
-  job = {...job,state};
+  job = {...job,state,recovered:false};
   const count = requests.length;
   await render();
   assert.equal(node.querySelector('.message'),null,'handled suggestions stay hidden when reopened');
