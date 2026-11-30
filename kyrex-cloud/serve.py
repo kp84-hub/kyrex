@@ -4222,7 +4222,8 @@ def _run_level6_facebook_message_task(ctx, chat_id, task_text, send,
                                f"Kyrex matched {readable_names} of 6 workout titles to their dates in the Facebook image. "
                                "The 8:30 AM schedule is from Glofox. "
                                "A group message draft requires a consistent read of the full workout week.\n\n"
-                               + "\n".join(f"- {line}" for line in lines))
+                               "```text\nLevel 6 — Incomplete workout preview\n\n"
+                               + "\n".join(lines) + "\n```")
                     if on_result is not None:
                         on_result({"status": "no_changes", "mode": "level6_preview",
                                    "preview_state": "source_incomplete", "message_text": "",

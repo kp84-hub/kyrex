@@ -229,6 +229,9 @@ def test_workout_preview_from_queue_to_chat(monkeypatch, tmp_path, scenario):
     message = chat.get_conversation("alice", cid)["messages"][-1]
     reply = message["content"]
     assert store.pending_approvals_for_task(task_id) == []
+    if (result or {}).get("preview_state") == "source_incomplete":
+        copyable_preview = "\n".join(result["lines"])
+        assert reply.endswith(f"```text\nLevel 6 — Incomplete workout preview\n\n{copyable_preview}\n```")
     if scenario in ("incomplete_ocr_one_title", "incomplete_ocr_all_titles"):
         count = 1 if scenario == "incomplete_ocr_one_title" else 6
         assert task["status"] == "done"
