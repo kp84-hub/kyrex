@@ -63,6 +63,42 @@ def test_manual_preview_week_selection(retry_setup, day, week):
     assert schedule.expected_week(job['task_id'], 'alice') == week
 
 
+def test_preview_view_tracks_one_run_without_discarding_history(retry_setup):
+    store, cid = retry_setup
+
+    def finish(job, body):
+        store.complete(job['task_id'], {
+            'mode': 'level6_preview', 'status': 'no_changes', 'count': 6,
+            'lines': ['Workout'] * 6, 'message_text': '',
+            'preview_state': 'source_incomplete', 'final_response': body,
+        })
+
+    def result_id(job):
+        return f"task-{job['task_id']}-result"
+
+    def visible_results():
+        return [m for m in chat.get_conversation_timeline('alice', cid)['messages']
+                if not m.get('superseded_level6_preview')]
+
+    prior_week = schedule.submit_now(store, owner='alice', conversation_id=cid, now=at())
+    finish(prior_week, 'Prior week')
+    first = schedule.submit_now(store, owner='alice', conversation_id=cid, now=at(day=18))
+    finish(first, 'First run for the current week')
+    assert [m['id'] for m in visible_results()] == [result_id(first)]
+
+    retry = schedule.submit_now(store, owner='alice', conversation_id=cid, now=at(day=18))
+    (pending,) = visible_results()
+    assert pending['id'] == result_id(retry) and pending['task']['status'] == 'queued'
+    finish(retry, 'Latest run for the current week')
+    (latest,) = visible_results()
+    assert latest['id'] == result_id(retry) and latest['content'] == 'Latest run for the current week'
+    assert 'task' not in latest
+
+    saved = chat.get_conversation('alice', cid)['messages']
+    assert [m['id'] for m in saved] == [result_id(job) for job in (prior_week, first, retry)]
+    assert all('superseded_level6_preview' not in m for m in saved)
+
+
 def test_parallel_clicks_queue_only_one_attempt(retry_setup):
     store, cid = retry_setup
     barrier = Barrier(2)

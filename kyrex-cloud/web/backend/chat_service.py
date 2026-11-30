@@ -2484,7 +2484,45 @@ def get_conversation_timeline(user, conversation_id):
     return conversation_timeline(user, get_conversation(user, conversation_id))
 
 
+def _level6_preview_timeline(user, conv):
+    """Mark older previews for display without removing saved results."""
+    import level6_message_schedule as schedule
+
+    messages = conv.get('messages', [])
+    message_ids = {m.get('id') for m in messages
+                   if isinstance(m, dict) and m.get('role') == 'assistant'}
+    try:
+        tasks = _task_store().tasks_for_conversation(conv['conversation_id'], user)
+    except Exception:
+        return conv
+    weeks = {}
+    for task in tasks:
+        if (task.get('executor_prefix') != 'level6'
+                or task.get('task_text') != serve.LEVEL6_MESSAGE_PREVIEW_REQUEST):
+            continue
+        task_id = task['task_id']
+        message_id = f'task-{task_id}-result'
+        if message_id not in message_ids:
+            continue
+        try:
+            week = schedule.expected_week(task_id, user)
+        except ValueError:
+            continue
+        if week:
+            weeks[message_id] = week
+    # Store rows are oldest-first. Within a week, prefer the last submitted
+    # attempt even when an older task finishes or is recovered later.
+    latest = max(reversed(weeks), key=weeks.get, default=None)
+    return {**conv, 'messages': [
+        {**m, 'superseded_level6_preview': True}
+        if isinstance(m, dict) and m.get('id') in weeks and m.get('id') != latest else m
+        for m in messages
+    ]}
+
+
 def conversation_timeline(user, conv):
+    if conv and conv.get('automation') == 'level6-weekly-preview':
+        return _level6_preview_timeline(user, conv)
     if conv is None or not conv.get('bot_id') or conv.get('workspace_id'):
         return conv
     conversation_id = conv['conversation_id']
