@@ -201,6 +201,10 @@ def test_email_discovery_continues_when_phone_and_calendar_bindings_change(f, mo
     assert '1 new Calendar suggestion' in detail
     assert 'phone message connection changed' in detail
     assert watch.CALENDAR_UNVERIFIED in detail and 'An email could not be read' in detail
+    reports = f.client.get('/api/automations/calendar-events').json()['source_checks']
+    assert [(row['label'], row['status']) for row in reports] == [
+        ('family@example.test', 'partial'), ('Phone messages', 'resave')]
+    assert reports[0]['new_suggestions'] == 1
     with pytest.raises(ValueError, match='destination changed'):
         f.store.review('alice', row['id'], row['revision'])
 
@@ -217,6 +221,7 @@ def test_failed_mail_binding_is_explained_without_re_targeting_scan(f, monkeypat
     cfg = f.store.settings('alice')
     assert 'email connection changed' in cfg['detail']
     assert not cfg['last_scan'] and not f.store.rows('alice') and not f.writes
+    assert cfg['last_attempt'] and [row['status'] for row in cfg['source_checks']] == ['resave', 'resave']
 
 
 def test_one_invalid_extraction_cannot_block_another_message(f, monkeypatch):
@@ -264,6 +269,7 @@ def test_scheduler_uses_one_shared_task_and_does_not_notify_empty_scans(f, monke
     from chat_notifications import NotificationStore
     assert NotificationStore().list('alice')['unread'] == 0
     assert f.store.settings('alice')['last_scan']
+    assert f.store.settings('alice')['detail'] == 'Checked selected sources. No new Calendar suggestions.'
 
 
 def test_scan_notifies_once_and_does_not_write_calendar(f, monkeypatch):
@@ -278,6 +284,27 @@ def test_scan_notifies_once_and_does_not_write_calendar(f, monkeypatch):
     from chat_notifications import NotificationStore
     assert NotificationStore().list('alice')['unread'] == 1
     assert 'Partial' in f.store.settings('alice')['detail']
+    original = watch.conversation_id('alice')
+    alert = NotificationStore().list('alice')['notifications'][0]
+    NotificationStore().route_coordinator('alice', alert['id'], 'b'*32, 'overwatcher')
+    request = SimpleNamespace()
+    monkeypatch.setattr(notification_api, 'owner', lambda request: 'alice')
+    selected = json.loads(notification_api.detail(request, alert['id']).body)
+    assert selected['conversation'] == original
+    assert selected['calendar_suggestion_id'] == f.store.rows('alice')[0]['id']
+
+
+def test_source_message_is_owner_and_binding_scoped(f):
+    identity = f.seed()
+    url = f'/api/automations/calendar-events/suggestions/{identity}/source'
+    assert f.client.get(url, headers={'x-user': 'bob'}).status_code == 404
+    reply = f.client.get(url)
+    assert reply.status_code == 200 and reply.headers['cache-control'] == 'no-store'
+    assert reply.json() == {'text': f.source['text']}
+    f.store.configure('alice', enabled=False, emails=True, messages=True, bot_id='assistant',
+                      interval_seconds=3600)
+    assert f.client.get(url).status_code == 409
+    assert f.tasks.list_tasks() == [] and not f.writes
 
 
 def test_changed_settings_and_explicit_bot_denial_stop_scans(f):
@@ -547,17 +574,55 @@ def test_multi_inbox_and_phone_adapter_coverage_is_bounded_and_isolated(f, monke
              'received':f.source['received'],'body':'Science fair tomorrow at 9am','direction':'incoming'}
     synced = [now]
     monkeypatch.setattr(sources.device_messages,'MessagesStore',lambda:SimpleNamespace(_snapshot=lambda owner:({'messages':[phone]},synced[0])))
-    found, notes = sources.collect('alice',f.cfg,lambda key:False,now)
+    reports = {}
+    found, notes = sources.collect('alice',f.cfg,lambda key:False,now,reports)
     assert [s['ref']['kind'] for s in found] == ['email','email','messages']
     assert len({s['key'] for s in found}) == 3
     assert any('50-message' in note for note in notes)
     assert any('100 messages' in note for note in notes)
+    assert [row['status'] for row in reports.values()] == ['partial','partial','checked']
     synced[0] = now-2*86400
-    found, notes = sources.collect('alice',f.cfg,lambda key:False,now)
+    found, notes = sources.collect('alice',f.cfg,lambda key:False,now,reports)
     assert len(found) == 2 and any('24 hours old' in note for note in notes)
     native['one'].read_message = lambda identity:{'owner':'bob','id':identity}
-    found, notes = sources.collect('alice',f.cfg,lambda key:False,now)
+    found, notes = sources.collect('alice',f.cfg,lambda key:False,now,reports)
     assert len(found) == 1 and any('could not be read' in note for note in notes)
+    assert reports['messages', '']['status'] == 'sync'
+
+
+def test_scan_distinguishes_revoked_inbox_from_retry_without_raising_an_alert(f, monkeypatch):
+    class Inbox:
+        def __init__(self, failure=None): self.failure = failure
+
+        def search(self, **kwargs):
+            if self.failure:
+                raise self.failure
+            return {'messages': []}
+
+    inboxes = {
+        'ok': Inbox(),
+        'revoked': Inbox(connectors.ConnectorReconnectRequired('provider revoked fixture')),
+        'later': Inbox(connectors.ConnectorRefreshTemporaryUnavailable('provider timeout fixture')),
+    }
+    reader = SimpleNamespace(rows={key: {'address': f'{key}@example.test'} for key in inboxes},
+                             _reader=inboxes.__getitem__, _check=lambda: None)
+    monkeypatch.setattr(sources.email_accounts, 'default_store', lambda: SimpleNamespace(reader=lambda owner: reader))
+    monkeypatch.setattr(sources.device_messages, 'MessagesStore',
+                        lambda: SimpleNamespace(_snapshot=lambda owner: ({'messages': []}, time.time())))
+    watch.submit_due(f.tasks)
+    task = f.tasks.claim_next('scan-worker')
+    result = []
+    watch.run_scan(SimpleNamespace(bot_owner='alice', bot_id='assistant'), 'alice', task['task_text'],
+                   task['task_id'], lambda *args: None, on_result=result.append)
+    state = f.client.get('/api/automations/calendar-events').json()
+    assert [(row['label'], row['status']) for row in state['source_checks']] == [
+        ('ok@example.test', 'checked'), ('revoked@example.test', 'reconnect'),
+        ('later@example.test', 'retry'), ('Phone messages', 'checked')]
+    assert 'No new Calendar suggestions in the sources Kyrex could check' in state['settings']['detail']
+    assert 'fixture' not in json.dumps(state['source_checks'])
+    assert result[0]['count'] == 0
+    assert chat_notifications.NotificationStore().list('alice')['unread'] == 0
+    assert f.client.get('/api/automations/calendar-events', headers={'x-user': 'bob'}).json()['source_checks'] == []
 
 
 def test_extractor_uses_selected_provider_tools_disabled_and_rejects_tool_calls(f,monkeypatch):

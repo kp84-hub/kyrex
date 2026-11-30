@@ -91,6 +91,18 @@ test('resolving a suggestion refreshes the visible inbox and badge immediately',
   } finally { await f.close(); }
 });
 
+test('a Calendar alert opens the exact suggestion returned by authenticated detail', async () => {
+  const f = fixture();
+  const suggestion = 'e'.repeat(32);
+  try {
+    await f.mount({onOpenConversation: (...target) => f.opened.push(target)});
+    await f.open();
+    f.items[0].calendar_suggestion_id = suggestion;
+    await act(async () => f.div.querySelector('.notification-item').click());
+    assert.deepEqual(f.opened, [[cid, suggestion]]);
+  } finally { await f.close(); }
+});
+
 test('new Bot alerts appear proactively without replaying history, and open the verified coordinator chat', async () => {
   const f = fixture();
   try {

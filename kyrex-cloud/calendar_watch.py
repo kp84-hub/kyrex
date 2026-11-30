@@ -165,6 +165,19 @@ class WatchStore:
             raise ScanStopped('Event Review was paused or its settings changed.')
         return cfg
 
+    def save_scan(self, owner, revision, reports, detail, checked_at, *, completed=False):
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            args = (owner, revision)
+            row = db.execute('SELECT data FROM calendar_watch_settings WHERE owner=? AND revision=? AND enabled=1',
+                             args).fetchone()
+            if row:
+                cfg = connectors.unseal_tokens(row['data'])
+                cfg.update(source_checks=list(reports.values()), last_attempt=checked_at)
+                db.execute('UPDATE calendar_watch_settings SET data=?,detail=?,last_scan=coalesce(?,last_scan) '
+                           'WHERE owner=? AND revision=? AND enabled=1',
+                           (connectors.seal_tokens(cfg), detail, checked_at if completed else None, *args))
+
     def valid(self, owner, revision, source_kind=None):
         cfg = self.enabled_settings(owner, revision)
         context_bot(owner, cfg['bot_id'], cfg)
@@ -198,7 +211,7 @@ class WatchStore:
         with self.db() as db:
             return db.execute('SELECT 1 FROM calendar_watch_seen WHERE owner=? AND source=?', (owner, key)).fetchone() is not None
 
-    def observe(self, owner, revision, scanned, drafts, now):
+    def observe(self, owner, revision, scanned, drafts, now, reports=None):
         cfg = self.enabled_settings(owner, revision)
         context_bot(owner, cfg['bot_id'], cfg, scan_only=True)
         # The read and inference can take time. Revalidate just the sources
@@ -206,6 +219,7 @@ class WatchStore:
         for kind in {source['ref']['kind'] for source in scanned}:
             sources.check_source(owner, cfg, kind)
         created = 0
+        counts = {}
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE')
             current = db.execute('SELECT revision FROM calendar_watch_settings WHERE owner=? AND enabled=1', (owner,)).fetchone()
@@ -220,8 +234,12 @@ class WatchStore:
                 fingerprint = sources.digest(signature)
                 data = {**draft, 'source': source, 'settings_revision': revision,
                         'destination': cfg['destination'], 'detail': ''}
-                created += db.execute('INSERT OR IGNORE INTO calendar_suggestions VALUES (?,?,?,?,?,?,NULL,0,?)',
+                inserted = db.execute('INSERT OR IGNORE INTO calendar_suggestions VALUES (?,?,?,?,?,?,NULL,0,?)',
                     (uuid.uuid4().hex, owner, fingerprint, uuid.uuid4().hex, 'pending', connectors.seal_tokens(data), now)).rowcount
+                if inserted:
+                    created += 1
+                    key = sources.report_key(source)
+                    counts[key] = counts.get(key, 0) + 1
                 if draft['kind'] in {'change', 'cancel'}:
                     # A later correction must not leave an earlier same-title
                     # create ready to approve. Blocking is conservative.
@@ -233,6 +251,10 @@ class WatchStore:
             for source in scanned:
                 db.execute('INSERT OR IGNORE INTO calendar_watch_seen VALUES (?,?,?)', (owner, source['key'], now))
             db.execute('DELETE FROM calendar_watch_seen WHERE created<?', (now - 30 * 86400,))
+        if reports:
+            for key, count in counts.items():
+                if key in reports:
+                    reports[key]['new_suggestions'] = count
         return created
 
     def rows(self, owner, *, active_only=False):
@@ -267,6 +289,17 @@ class WatchStore:
                 'can_edit': not row['attempted'] and state in {'pending','ended'},
                 'can_check': bool(row['attempted'] and state == 'unknown' and task and task['status'] not in ACTIVE),
                 'recovered': bool(row.get('verified_event_id'))}
+
+    def source_message(self, owner, identity):
+        row = self.get(owner, identity)
+        cfg = self.enabled_settings(owner, row['settings_revision'])
+        context_bot(owner, cfg['bot_id'], cfg, scan_only=True)
+        try:
+            message = sources.reread(owner, cfg, row['source'])
+        except (connectors.ConnectorError, OSError):
+            raise ValueError('The source message could not be read. Check its connection and try again.') from None
+        self.enabled_settings(owner, row['settings_revision'])
+        return {'text': message['text']}
 
     def edit(self, owner, identity, revision, fields):
         intent = events.intent_from_fields(fields)
@@ -462,6 +495,7 @@ def run_scan(ctx, owner, text, task_id, send, *, on_result=None, on_progress=Non
 
     now = time.time()
     stage = 'settings'
+    reports = {}
     try:
         cfg = active()
         if (task.get('status') != 'running' or task.get('chat_id') != owner
@@ -477,14 +511,17 @@ def run_scan(ctx, owner, text, task_id, send, *, on_result=None, on_progress=Non
         stage = 'sources'
         if on_progress:
             on_progress({'message':'Checking selected inboxes and synced phone messages for events.'})
-        found, notes = sources.collect(owner, cfg, lambda key: store.seen(owner, key), now)
+        found, notes = sources.collect(owner, cfg, lambda key: store.seen(owner, key), now, reports)
         batch, scanned = [], []
         characters = 0
-        for source in found:
+        for index, source in enumerate(found):
             content = source['text']
             if events.eventlike(content):
                 if len(batch) >= 20 or characters + len(content) > 60000:
-                    notes.append('More possible event messages remain for the next scan.')
+                    detail = 'More possible event messages remain for the next scan.'
+                    notes.append(detail)
+                    for deferred in found[index:]:
+                        sources.mark_unprocessed(reports, deferred, detail)
                     break
                 batch.append(source)
                 characters += len(content)
@@ -495,8 +532,12 @@ def run_scan(ctx, owner, text, task_id, send, *, on_result=None, on_progress=Non
         rejected = set()
         drafts = asyncio.run(events.extract(owner, bot, batch, rejected)) if batch else []
         if rejected:
+            detail = 'Some messages could not be interpreted and will be retried.'
+            for source in batch:
+                if source['key'] in rejected:
+                    sources.mark_unprocessed(reports, source, detail)
             scanned = [source for source in scanned if source['key'] not in rejected]
-            notes.append('Some messages could not be interpreted and will be retried.')
+            notes.append(detail)
 
         stage = 'calendar'
         active()
@@ -523,18 +564,26 @@ def run_scan(ctx, owner, text, task_id, send, *, on_result=None, on_progress=Non
             filtered.append((source, draft))
         stage = 'saving'
         active()
-        created = store.observe(owner, revision, scanned, filtered, now)
+        created = store.observe(owner, revision, scanned, filtered, now, reports)
         # Replayable delivery. The same suggestion is announced once.
         stage = 'notifications'
         from chat_notifications import NotificationStore
-        for row in store.rows(owner):
-            if row['state'] == 'pending':
-                NotificationStore().record(owner, 'calendar-suggestion:' + row['id'],
-                    'automation', 'Calendar suggestion ready', conversation_id(owner))
-        count_note = f'{created} new Calendar suggestion' + ('.' if created == 1 else 's.')
+        pending = [row for row in store.rows(owner, active_only=True) if row['state'] == 'pending']
+        if pending:
+            from chat_service import ensure_calendar_suggestions_conversation
+            conversation = ensure_calendar_suggestions_conversation(owner)
+            notifications = NotificationStore()
+            for row in pending:
+                notifications.record(owner, 'calendar-suggestion:' + row['id'],
+                    'automation', 'Calendar suggestion ready', conversation)
+        if created:
+            count_note = f'{created} new Calendar suggestion' + ('.' if created == 1 else 's.')
+        elif any(row['status'] != 'checked' for row in reports.values()):
+            count_note = 'No new Calendar suggestions in the sources Kyrex could check.'
+        else:
+            count_note = 'Checked selected sources. No new Calendar suggestions.'
         detail = ' '.join(dict.fromkeys([count_note, *notes]))
-        with store.db() as db:
-            db.execute('UPDATE calendar_watch_settings SET last_scan=?,detail=? WHERE owner=? AND revision=?', (now, detail, owner, revision))
+        store.save_scan(owner, revision, reports, detail, now, completed=True)
         result = {'mode':'calendar_watch', 'status':'no_changes', 'count':len(filtered),
                   'final_response': 'Event scan completed. ' + detail}
     except Exception as exc:
@@ -554,9 +603,10 @@ def run_scan(ctx, owner, text, task_id, send, *, on_result=None, on_progress=Non
                 'notifications': 'Suggestions were saved. Their notifications will be retried.',
             }
             detail = details[stage]
-        with store.db() as db:
-            db.execute('UPDATE calendar_watch_settings SET detail=? WHERE owner=? AND revision=? AND enabled=1',
-                       (detail, owner, revision))
+        if stage in {'extraction', 'calendar', 'saving'}:
+            for source in batch:
+                sources.mark_unprocessed(reports, source, 'Event review did not finish. Kyrex will retry.')
+        store.save_scan(owner, revision, reports, detail, now)
         raise ValueError(f'Event scan stopped during {stage}. {detail}') from None
     if on_result:
         on_result(result)

@@ -46,7 +46,14 @@ export default function NotificationCenter({ onOpenConversation, compact = false
       await notificationRequest('/read', 'POST', { ids: [item.id] });
       if (!alive.current) return;
       setIncoming(null);
-      if (item.conversation) { await onOpen.current?.(item.conversation); setOpen(false); }
+      if (item.conversation) {
+        if (item.calendar_suggestion_id) {
+          await onOpen.current?.(item.conversation, item.calendar_suggestion_id);
+        } else {
+          await onOpen.current?.(item.conversation);
+        }
+        setOpen(false);
+      }
       await load();
     } catch (failure) { if (alive.current) { setOpen(true); setError(failure.message); } }
     finally { if (alive.current) setBusy(false); }

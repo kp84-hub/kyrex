@@ -215,9 +215,16 @@ def test_device(request: Request, device: str):
 
 @router.get('/{notification}')
 def detail(request: Request, notification: str):
-    row = notifications.NotificationStore().get(owner(request), identity(notification))
+    user = owner(request)
+    row = notifications.NotificationStore().get(user, identity(notification))
     if not row:
         raise HTTPException(404, 'Notification not found for this account.')
+    if 'calendar_suggestion_id' in row:
+        from calendar_watch import conversation_id
+        if row['source_conversation'] == conversation_id(user):
+            row['conversation'] = row['source_conversation']
+        else:
+            row.pop('calendar_suggestion_id')
     return reply(row)
 
 

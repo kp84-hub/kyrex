@@ -76,6 +76,7 @@ export default function App() {
   const [workspaceContext, setWorkspaceContext] = useState(null);
   const [workspaceReview, setWorkspaceReview] = useState(null);
   const [worksheetConversation, setWorksheetConversation] = useState(null);
+  const [suggestionFocus, setSuggestionFocus] = useState(null);
   const activeConv = conversations.find(c => c.conversation_id === activeId);
   const budgetConversation = activeConv?.automation === 'budget-worksheet';
   const previewConversation = activeConv?.automation === 'level6-weekly-preview';
@@ -348,9 +349,11 @@ export default function App() {
   }, [kbotMode]);
   useEffect(() => { if (kbotMode) document.title = `Kbot|${phase}`; }, [kbotMode, phase]);
 
-  const notificationControls = !setupRequired && !needsAuth && <NotificationCenter compact={kbotMode} onOpenConversation={async cid => {
+  const notificationControls = !setupRequired && !needsAuth && <NotificationCenter compact={kbotMode} onOpenConversation={async (cid, suggestion) => {
     setSettingsOpen(false); setBotsOpen(false); setConnectionsOpen(false); setSidebarOpen(false);
-    await refreshList({ silent: true }); await loadConversation(cid);
+    await refreshList({ silent: true });
+    const conversation = await loadConversation(cid);
+    if (suggestion && conversation?.conversation_id === cid) setSuggestionFocus({ cid, id: suggestion });
   }} />;
 
   return (
@@ -461,6 +464,7 @@ export default function App() {
           {worksheetOpen ? <BudgetWorksheet key={activeId} refreshing={isGenerating} /> : <MessageList compact={kbotMode}
             messages={visibleMessages}
             conversationId={activeId}
+            suggestionFocus={suggestionFocus?.cid === activeId ? suggestionFocus : null}
             isGenerating={isGenerating}
             onRetry={retry}
             onRouteFromHere={(request, fix, sourceId) => send(request, [], [], fix, sourceId)}
