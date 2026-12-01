@@ -19,7 +19,7 @@ import BotSettings from './components/BotSettings.jsx';
 import DelegatedWork from './components/DelegatedWork.jsx';
 import DeveloperChanges from './components/DeveloperChanges.jsx';
 import Level6PreviewActions from './components/Level6PreviewActions.jsx';
-import { approveDelegatedTask, cancelTask, developerWorkspace, fetchDelegations, respondTask, onboardingRequest } from './lib/api.js';
+import { approveDelegatedTask, cancelTask, developerWorkspace, fetchDelegations, respondTask, onboardingRequest, replyToDelegatedTask } from './lib/api.js';
 import { delegationsNeedPolling, hasDeveloperTarget } from './lib/delegations.js';
 
 import {
@@ -105,6 +105,7 @@ export default function App() {
   // the conversation sits idle still moves the card to its final result. The
   // poll stops as soon as every delegation is terminal (no idle refresh loop).
   const [delegations, setDelegations] = useState([]);
+  const [replyRefresh, setReplyRefresh] = useState(0);
   const deferredDelegationRefresh = useRef(null);
   const knownTargetThreads = useRef(new Set());
 
@@ -149,7 +150,15 @@ export default function App() {
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [activeId, isGenerating, refreshMessages, refreshList]);
+  }, [activeId, isGenerating, refreshMessages, refreshList, replyRefresh]);
+
+  const replyToResearch = async (delegationId, taskId, requestId, text) => {
+    const reply = await replyToDelegatedTask(activeId, delegationId, taskId, requestId, text);
+    setDelegations(rows => rows.map(row => row.delegation_id === delegationId
+      ? { ...row, task_replies: [...(row.task_replies || []).filter(item => item.id !== reply.id), reply] }
+      : row));
+    setReplyRefresh(value => value + 1);
+  };
 
   const respondDelegatedApproval = async (taskId, text, approvalId) => {
     await respondTask(taskId, text, approvalId);
@@ -456,6 +465,7 @@ export default function App() {
             onRespondApproval={respondDelegatedApproval}
             onApproveDelegated={approveDelegated}
             onCancelTask={cancelDelegatedTask}
+            onReply={replyToResearch}
             onTakeOver={!isGenerating && bots.some(bot => bot.id === activeBotId
               && bot.coordinator && bot.manageable)
               ? (taskId) => send(`Take over task ${taskId}`, [], [], null, activeId) : undefined}

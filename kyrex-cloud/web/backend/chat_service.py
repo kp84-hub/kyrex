@@ -56,6 +56,7 @@ import json
 import os
 import queue as _queue
 import re
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -3995,9 +3996,9 @@ def _project_active_task_messages(user, conv):
     return {**conv, "messages": messages}
 
 
-def _delegation_view(store, rec):
+def _delegation_view(store, rec, task=None):
     view = delegation.public_view(rec)
-    task = store.get(rec.get("task_id")) or {}
+    task = task if task is not None else store.get(rec.get("task_id")) or {}
     if (task and rec.get("owner")
             and str(task.get("chat_id") or "") == str(rec.get("owner") or "")
             and task.get("parent_delegation_id") == rec.get("delegation_id")):
@@ -4429,10 +4430,16 @@ def sync_delegated_work(user: str, conversation_id: str) -> dict:
         user, store=store, conversation_id=conversation_id, limit=25)
     views: list[dict] = []
     relayed: list[dict] = []
+    browser_tasks = {}
     for rec in recs:
         rec = _reconcile_delegation(store, rec) or rec
-        view = _delegation_view(store, rec)
         task_id = rec.get("task_id")
+        task = (store.get(task_id) or {}) if rec.get("executor_prefix") == "browser" else None
+        view = _delegation_view(store, rec, task)
+        if rec.get("executor_prefix") == "browser":
+            if research_completion.browser_reply_task(sys.modules[__name__], rec, task):
+                browser_tasks[task_id] = view
+                view["can_reply_to_task"] = task["status"] in {"queued", "running", "done"}
         if task_id and str(rec.get("status")) == "awaiting_approval":
             pending = store.get_pending_approval(task_id)
             if pending:
@@ -4523,6 +4530,14 @@ def sync_delegated_work(user: str, conversation_id: str) -> dict:
                     "message": notice[:12000],
                 })
         views.append(view)
+    if browser_tasks:
+        try:
+            replies = research_completion.default_store().task_replies(user, conversation_id)
+        except (OSError, sqlite3.Error):
+            replies = {}
+        for task_id, view in browser_tasks.items():
+            if replies.get(task_id):
+                view["task_replies"] = replies[task_id]
     _taken_over_work_views(store, user, conversation_id, views)
     return {"delegations": views, "relayed": relayed}
 

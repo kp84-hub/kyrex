@@ -1275,7 +1275,7 @@ button:focus-visible,
 .email-automation-status.ready { color: var(--success, #55bb84); }
 .email-automation-form { display: grid; gap: 10px; margin-top: 14px; }
 .email-automation-form label { display: grid; gap: 5px; font-size: 13px; }
-.email-automation-form input, .email-automation-form select { width: 100%; min-width: 0; background: var(--bg-elevated); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 10px; font: inherit; }
+.email-automation-form input, .email-automation-form select, .email-automation-form textarea { width: 100%; min-width: 0; background: var(--bg-elevated); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 10px; font: inherit; }
 .email-automation-form input[type="checkbox"] { width: 20px; height: 20px; padding: 0; }
 .email-automation-form button { justify-self: start; }
 .email-automation-rules { display: grid; gap: 8px; margin-top: 14px; }
@@ -1386,6 +1386,8 @@ button:focus-visible,
 }
 .delegated-work-task { font-size: 12px; color: var(--text-dim); margin-top: 4px; }
 .delegated-work-summary { font-size: 12px; margin-top: 6px; white-space: pre-wrap; }
+.delegated-task-replies { margin-top: 8px; overflow-wrap: anywhere; }
+.delegated-task-replies textarea { min-height: 72px; resize: vertical; }
 .delegated-work-error { font-size: 12px; color: var(--red, #f85149); margin-top: 6px; }
 
 /* Keep delegated Gmail results and their Done/Close controls usable on phones.

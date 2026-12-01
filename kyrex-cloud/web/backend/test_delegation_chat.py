@@ -17,6 +17,7 @@ Proves the user-facing safety properties of the first coordination slice:
 Run: python3 -m pytest test_delegation_chat.py
 """
 import asyncio
+import json
 import os
 import sys
 import tempfile
@@ -98,6 +99,43 @@ def _cookie(user):
     tok = f"sess-{user}"
     main.sessions[tok] = user
     return Request(cookies={"session": tok})
+
+
+def test_browser_reply_endpoint_projects_only_the_selected_task(store, monkeypatch, tmp_path):
+    _bot(monkeypatch, tmp_path, 'chief', owner='alice', policy=COORD_POLICY)
+    _bot(monkeypatch, tmp_path, 'browser', owner='alice', policy=serve.BROWSER_PRESET)
+    cid = 'c'*32
+    monkeypatch.setattr(chat_service, 'get_conversation', lambda owner, conversation: (
+        {'conversation_id': cid, 'bot_id': 'chief'} if (owner, conversation) == ('alice', cid) else None))
+    completion = chat_service.research_completion
+    outbox = completion.CompletionStore(tmp_path / 'research.sqlite3')
+    monkeypatch.setattr(completion, 'default_store', lambda: outbox)
+
+    def delegated(actions):
+        text = json.dumps({'actions': actions})
+        did = store.create_delegation(owner='alice', coordinator_bot_id='chief', target_bot_id='browser',
+            task_text=text, parent_conversation_id=cid, executor_prefix='browser')
+        tid = store.submit('browser', text, bot_id='browser', chat_id='alice',
+            conversation_id=cid, parent_delegation_id=did, executor_prefix='browser')
+        store.set_delegation_status(did, 'queued', task_id=tid)
+        return did, tid
+
+    did, tid = delegated([{'action':'navigate', 'url':'https://example.test'}, {'action':'read'}])
+    other, other_task = delegated([{'action':'navigate', 'url':'https://example.test'}, {'action':'click'}])
+    request = chat_api.DelegatedResearchReply(conversation_id=cid, task_id=tid,
+                                             request_id='a'*32, text='Only Friday.')
+    with pytest.raises(chat_api.HTTPException) as foreign:
+        chat_api.reply_to_delegated_task(did, _cookie('bob'), request)
+    assert foreign.value.status_code == 404
+    with pytest.raises(chat_api.HTTPException) as interaction:
+        chat_api.reply_to_delegated_task(other, _cookie('alice'), request.model_copy(update={'task_id': other_task}))
+    assert interaction.value.status_code == 409
+    accepted = chat_api.reply_to_delegated_task(did, _cookie('alice'), request)
+    rows = chat_api.list_delegations(_cookie('alice'), cid)['delegations']
+    rows = {row['delegation_id']: row for row in rows}
+    assert rows[did]['can_reply_to_task'] and rows[did]['task_replies'] == [accepted]
+    assert 'task_replies' not in rows[other] and 'can_reply_to_task' not in rows[other]
+    assert len(store.tasks_for_conversation(cid, 'alice')) == 2
 
 
 # ── capability gating ──────────────────────────────────────────────

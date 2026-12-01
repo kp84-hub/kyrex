@@ -87,6 +87,33 @@ async function main() {
 
   {
     const c = makeDiv();
+    const sent = [];
+    const read = { delegation_id: 'd-research', task_id: 'task-research', status: 'running',
+      target_bot_id: 'browser', executor_prefix: 'browser', can_reply_to_task: true };
+    const root = await mount(c, [T1_ROW, read], { onReply: async (...args) => sent.push(args) });
+    assert.equal(buttons(c).filter(b => b.textContent === 'Reply to task').length, 1);
+    await act(async () => byText(c, 'Reply to task').click());
+    const field = c.querySelector('textarea');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set.call(field, 'Only Friday');
+      field.dispatchEvent(new window.Event('input', { bubbles: true }));
+    });
+    await act(async () => byText(c, 'Send reply').click());
+    assert.equal(sent.length, 1);
+    assert.deepEqual(sent[0].slice(0, 2), ['d-research', 'task-research']);
+    assert.match(sent[0][2], /^[a-f0-9]{32}$/);
+    assert.equal(sent[0][3], 'Only Friday');
+    await act(async () => root.render(h(DelegatedWork, {
+      conversationId: CONV, onReply: () => {}, delegations: [{...read, status:'done',
+        task_replies:[{id:'same-reply', text:'Only Friday', state:'done', answer:'Friday at 2 PM.'}]}],
+    })));
+    assert.match(c.textContent, /Friday at 2 PM/);
+    await act(async () => root.unmount());
+    c.remove();
+  }
+
+  {
+    const c = makeDiv();
     const requested = [];
     const reviewed = [];
     const managed = {

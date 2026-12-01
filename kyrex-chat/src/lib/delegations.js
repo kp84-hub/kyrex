@@ -33,8 +33,13 @@ export function delegationsNeedPolling(rows) {
   // Only a row with a REAL status can keep the loop alive; a null/undefined
   // row (malformed payload) never drives an endless poll.
   return rows.some(
-    (d) => d && d.status != null && (d.reply_pending === true || !isTerminalDelegation(d.status))
+    (d) => d && d.status != null && (d.reply_pending === true || !isTerminalDelegation(d.status)
+      || d.task_replies?.some(taskReplyPending))
   );
+}
+
+export function taskReplyPending(reply) {
+  return reply?.state === 'waiting' || reply?.state === 'running';
 }
 
 /** Safe pending approval for owner controls, or null. */
