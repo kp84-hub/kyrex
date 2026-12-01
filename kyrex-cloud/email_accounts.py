@@ -345,6 +345,42 @@ class EmailAccounts:
             return self._legacy_available(owner, legacy_store)
         return self._record(owner, scope)['status'] == 'connected'
 
+    def gmail_connection_status(self, owner, legacy_store, legacy_view, *, live=False):
+        """Project only the Gmail accounts in the Chat reader's search scope."""
+        scope = self.selection(owner)
+        has_legacy = legacy_view['has_gmail_scope'] and legacy_view['connected']
+        has_saved = has_legacy or any(row['provider'] == 'gmail' and row['status'] == 'connected'
+                                     for row in self._rows(owner))
+        if not has_saved:
+            return 'disconnected'
+
+        def legacy_status():
+            # The shared Google view already attempted an access-token refresh.
+            if legacy_view.get('temporarily_unavailable'):
+                return 'unavailable'
+            if legacy_view['expired']:
+                return 'expired'
+            return legacy_store.gmail(owner, legacy=True).connection_status(live=live)
+
+        if scope == 'legacy':
+            return legacy_status() if has_legacy else 'not_selected'
+        if not self.available(owner, legacy_store):
+            return 'not_selected'
+        try:
+            reader = self.reader(owner, legacy_store=legacy_store)
+            status = 'not_selected'
+            for key, row in reader.rows.items():
+                if row['provider'] != 'gmail':
+                    continue
+                status = (legacy_status() if key == 'legacy' else
+                          reader._reader(key).connection_status(live=live))
+                if status != 'connected':
+                    break  # At least one selected Gmail reader needs attention.
+            reader._check()
+            return status
+        except core.ConnectorError:
+            return 'unavailable'
+
     def _legacy_available(self, owner, legacy_store):
         view = agent_inbox.default_store().view(owner)
         return bool(view['active'] or (view['source'] == 'gmail' and legacy_store.scope_granted(owner, core.GOOGLE_GMAIL_READ_SCOPE)))
@@ -432,6 +468,11 @@ class MailboxRead:
             row = self.rows[account]
             provider = {'gmail': 'Gmail', 'zoho': 'Zoho', 'agentmail': 'AgentMail'}.get(row['provider'], 'Email')
             reason = core.redact_text(str(exc))[:400]
+            if row['provider'] == 'gmail':
+                if isinstance(exc, core.ConnectorReconnectRequired) or getattr(exc, 'http_status', None) == 401:
+                    reason = 'Google rejected this Gmail authorization. Reconnect this mailbox.'
+                elif isinstance(exc, core.ConnectorRefreshTemporaryUnavailable):
+                    reason = 'Gmail authorization could not be checked right now. Try again shortly.'
             raise core.ConnectorUnavailable(
                 f"{provider} mailbox ({row['address']}) failed: {reason} "
                 'This failure does not establish the status of other mailboxes.') from None
@@ -450,12 +491,30 @@ class MailboxRead:
                      'pages':{key:{'started':False,'next':'','buffer':[]} for key in accounts}}
         # Fill one bounded provider page per mailbox. Keep provider tokens and
         # unused IDs sealed so a combined page never loses or mixes results.
+        first_error = None
         for key in accounts:
             page = state['pages'][key]
-            if not page['buffer'] and (not page['started'] or page['next']):
-                result = self._call(key, 'search', query=native_query or None, max_results=limit, page_token=page['next'] or None)
+            if page.get('unavailable') or page['buffer'] or (page['started'] and not page['next']):
+                continue
+            try:
+                result = self._call(key, 'search', query=native_query or None,
+                                    max_results=limit, page_token=page['next'] or None)
+            except core.ConnectorUnavailable as exc:
+                # Continue only within a combined search. A changed search
+                # scope still invalidates the entire page and all references.
                 self._check()
-                page.update(started=True, next=result.get('next_page_token') or '', buffer=[item['id'] for item in result.get('messages', [])][:50])
+                if len(accounts) == 1:
+                    raise
+                first_error = first_error or exc
+                page.update(unavailable=True, next='')
+                continue
+            self._check()
+            page.update(started=True, next=result.get('next_page_token') or '',
+                        buffer=[item['id'] for item in result.get('messages', [])][:50])
+        unavailable = [key for key in accounts if state['pages'][key].get('unavailable')]
+        if len(unavailable) == len(accounts):
+            raise core.ConnectorUnavailable(
+                f'None of the selected inboxes could be read. {first_error or ""}'.strip())
         hits = []
         while len(hits) < limit:
             progressed = False
@@ -476,7 +535,8 @@ class MailboxRead:
         token = self.registry.save_ref(self.owner, 'page', self.epoch, state, ttl=900) if more else ''
         self._check()
         return {'owner':self.owner, 'messages':hits, 'next_page_token':token,
-                'mailboxes':[self.rows[key]['address'] for key in accounts]}
+                'mailboxes':[self.rows[key]['address'] for key in accounts if key not in unavailable],
+                **({'unavailable_mailboxes': [self.rows[key]['address'] for key in unavailable]} if unavailable else {})}
 
     def latest(self, *, query=None, max_results=10):
         accounts, native_query = self._selected(query)

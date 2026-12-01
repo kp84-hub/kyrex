@@ -84,17 +84,26 @@ export default function ConnectionsSettings({ onClose }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
   const [available, setAvailable] = useState(true);
+  const [gmailVerified, setGmailVerified] = useState(false);
   const [pending, setPending] = useState(null);
   const [messagesOpen, setMessagesOpen] = useState(false);
   const consentPopup = useRef(null);
+  const connectionRequest = useRef(0);
 
-  const refresh = async () => {
+  const refresh = async (checkGmail = false) => {
+    const request = ++connectionRequest.current;
     setError('');
     try {
-      const data = await fetchConnections();
-      setViews((data && data.connectors) || []);
+      const data = await fetchConnections({ checkGmail: checkGmail === true });
+      if (request !== connectionRequest.current) return;
+      const connectors = data?.connectors || [];
+      setViews(connectors);
+      setGmailVerified(checkGmail === true &&
+        connectors.some(view => view?.provider === 'google' && view.gmail_status === 'connected'));
       setAvailable(true);
     } catch (e) {
+      if (request !== connectionRequest.current) return;
+      setGmailVerified(false);
       if (e && e.status === 503) {
         setAvailable(false);
       } else {
@@ -116,7 +125,9 @@ export default function ConnectionsSettings({ onClose }) {
     if (!pending) return;
     const cards = buildHubModel(views).connected;
     const card = cards.find(c => c.id === pending.id);
-    if (card?.status === 'connected' && (!pending.write || card.hasWriteScope)) {
+    const connected = card?.status === 'connected' ||
+      (pending.id === 'gmail' && card?.status === 'not_selected');
+    if (connected && (!pending.write || card.hasWriteScope)) {
       setPending(null);
       if (pending.id === 'messages') setPairing(null);
     }
@@ -206,7 +217,9 @@ export default function ConnectionsSettings({ onClose }) {
       else setError('Open Kyrex on your Android phone to connect Samsung Health.');
       return;
     }
-    if (card.status === 'unavailable') return run(`retry:${card.id}`, refresh);
+    if (card.status === 'unavailable' || (card.id === 'gmail' && card.status === 'expired')) {
+      return run(`retry:${card.id}`, () => refresh(card.id === 'gmail'));
+    }
     return run(`connect:${card.id}`, CONNECTOR_ACTIONS[card.id].connect);
   };
   const disconnectFor = (card) => run(`disconnect:${card.id}`,
@@ -242,18 +255,20 @@ export default function ConnectionsSettings({ onClose }) {
             {card.status === 'expired' ? <span className="connector-category">Connection expired</span> : null}
             {card.status === 'unavailable' ? <span className="connector-category">Temporarily unavailable</span> : null}
           </span>
-          {card.connectable && cfg && card.status !== 'connected' ? (
+          {card.connectable && cfg && !['connected', 'not_selected'].includes(card.status) ? (
             <button
               type="button"
               className="connector-connect"
-              aria-label={card.status === 'unavailable' ? `Retry ${card.name}` : card.status === 'expired' ? cfg.reconnect : cfg.label}
+              aria-label={card.status === 'unavailable' ? `Retry ${card.name}`
+                : isGmail && card.status === 'expired' ? 'Check Gmail connection'
+                : card.status === 'expired' ? cfg.reconnect : cfg.label}
               disabled={Boolean(busy) || Boolean(pending)}
               onClick={(event) => {
                 event.preventDefault();
                 connectFor(card);
               }}
             >
-              {busy === `retry:${card.id}` ? 'Retrying…' : busy === `connect:${card.id}` ? 'Connecting…' : card.status === 'unavailable' ? 'Retry' : card.status === 'expired' ? 'Reconnect' : 'Connect'}
+              {busy === `retry:${card.id}` ? 'Retrying…' : busy === `connect:${card.id}` ? 'Connecting…' : card.status === 'unavailable' || (isGmail && card.status === 'expired') ? 'Check' : card.status === 'expired' ? 'Reconnect' : 'Connect'}
             </button>
           ) : !card.connectable ? (
             <button type="button" className="connector-coming-soon" disabled>{COMING_SOON_LABEL}</button>
@@ -319,9 +334,12 @@ export default function ConnectionsSettings({ onClose }) {
             </ul>
           ) : null}
 
-          {isGmail ? (
-            <p className="connection-notice secure">Gmail accounts connect separately from Calendar and your dedicated inbox. Choose which inboxes searches use in Email accounts. {GMAIL_READ_NOTICE}</p>
-          ) : null}
+          {isGmail ? <>
+            <p className="connection-notice secure">Choose which inboxes Chat searches in Email accounts. {GMAIL_READ_NOTICE}</p>
+            {card.status === 'not_selected' && <p>Select your Gmail inbox under Email accounts to use it in Chat.</p>}
+            {gmailVerified && <p role="status">Gmail read access verified for your selected Gmail inboxes.</p>}
+            {card.status === 'expired' && <p>Reconnect the selected Gmail inbox in Email accounts. If Chat uses the existing email reader, reconnect its shared Google grant in Google Calendar settings.</p>}
+          </> : null}
 
           <div className="connection-actions">
             {card.id === 'github' && card.status === 'connected' ? <button type="button" className="connection-btn secondary"
@@ -346,9 +364,9 @@ export default function ConnectionsSettings({ onClose }) {
                   type="button"
                   className="connection-btn"
                   disabled={Boolean(busy)}
-                  onClick={refresh}
+                  onClick={() => isGmail ? run('retry:gmail', () => refresh(true)) : refresh()}
                 >
-                  Check connection
+                  {isGmail && busy === 'retry:gmail' ? 'Checking…' : 'Check connection'}
                 </button>
               </>
             ) : (

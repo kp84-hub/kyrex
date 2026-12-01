@@ -1376,6 +1376,23 @@ class GmailRead:
                 "grant the gmail readonly scope")
         return self._store.access_token(self._owner, self._provider)
 
+    def connection_status(self, *, live=False) -> str:
+        """Check this reader's grant and optionally verify access at Gmail."""
+        try:
+            token = self._authorize()
+            if live:
+                api = PROVIDERS[self._provider]["gmail_api"]
+                profile = self._transport("GET", f"{api}/users/me/profile", token)
+                if not isinstance(profile, dict) or not profile.get("emailAddress"):
+                    return "unavailable"
+            return "connected"
+        except ConnectorUnavailable as exc:
+            if isinstance(exc, ConnectorReconnectRequired) or getattr(exc, "http_status", None) == 401:
+                return "expired"
+            return "unavailable"
+        except ConnectorError:
+            return "unavailable"
+
     def search(self, *, query=None, max_results=10, page_token=None) -> dict:
         """Search/list the owner's mail (read-only, bounded, redacted, paged).
 

@@ -2751,6 +2751,7 @@ def _run_gmail_read_task(ctx, chat_id, task_text, task_id, send,
             ctx, "mail.read", f"reader unavailable: {exc}", chat_id, send)
         return
     mail_source = 'gmail'
+    unavailable_mailboxes = []
     def failed_result(message):
         # A caught provider/parser error still needs a durable readable result.
         # Otherwise the worker can finish with no evidence for the coordinator.
@@ -2776,10 +2777,10 @@ def _run_gmail_read_task(ctx, chat_id, task_text, task_id, send,
                 raise _connectors.ConnectorUnavailable('Email account settings changed after this read was queued. Search again.')
         legacy_job = legacy_binding or not contract.get('mailbox_binding')
         query = email_accounts.selected_query(owner, query, legacy=legacy_job)
+        if not legacy_job:
+            mail_source = 'mailboxes'
         gmail = (_connectors.default_store().gmail(owner, legacy=True) if legacy_job
                  else _connectors.default_store().gmail(owner))
-        if contract.get('mailbox_binding') and not legacy_binding:
-            mail_source = 'mailboxes'
         if mode == "message":
             message = gmail.message(message_id)
             bound = _render_gmail_message(message)
@@ -2803,11 +2804,14 @@ def _run_gmail_read_task(ctx, chat_id, task_text, task_id, send,
             # candidates so a later "read number N" can resolve).
             search = gmail.latest if mode == "latest" and callable(getattr(gmail, "latest", None)) else gmail.search
             page = search(query=(query or None), max_results=_GMAIL_MAX_SEARCH_RESULTS)
+            unavailable_mailboxes = page.get('unavailable_mailboxes') or []
             ids = [str(h.get("id") or "")
                    for h in (page.get("messages") or [])
                    if str(h.get("id") or "")]
             if not ids:
-                bound, count = "I couldn't find a matching email.", 0
+                bound = ("I couldn't find a matching email in the inboxes I checked."
+                         if unavailable_mailboxes else "I couldn't find a matching email.")
+                count = 0
             elif mode == 'latest' and read_limit > 1:
                 # Resolve once, then read exactly these first N references.
                 # No additional search, cross-mailbox fallback or implicit
@@ -2829,7 +2833,7 @@ def _run_gmail_read_task(ctx, chat_id, task_text, task_id, send,
                         rendered = rendered[:budget - 30] + '\n[Email excerpt truncated.]'
                     sections.append(f'{index}. {rendered}')
                 bound = f'Read {count} of {read_limit} requested newest emails.\n\n' + '\n\n'.join(sections)
-            elif mode == "latest" or len(ids) == 1:
+            elif mode == "latest" or (len(ids) == 1 and not unavailable_mailboxes):
                 message = gmail.read_message(ids[0])
                 # Focus the section on the ORIGINAL topical query when one is
                 # present; otherwise keep the exact full-message rendering.
@@ -2856,6 +2860,7 @@ def _run_gmail_read_task(ctx, chat_id, task_text, task_id, send,
             page = gmail.search(
                 query=(query or None), max_results=_GMAIL_MAX_SEARCH_RESULTS,
                 page_token=(page_token or None))
+            unavailable_mailboxes = page.get('unavailable_mailboxes') or []
             hits = list(page.get("messages") or [])
             next_page_token = str(page.get("next_page_token") or "")
             messages = []
@@ -2874,12 +2879,17 @@ def _run_gmail_read_task(ctx, chat_id, task_text, task_id, send,
             "Email connection encryption or provider settings are not configured on this host", chat_id, send)
         return
     except _connectors.ConnectorUnavailable as exc:
-        hint = ("Enable Gmail read and grant the gmail readonly scope in "
-                "Settings, then try again.")
-        if mail_source != 'gmail':
-            hint = _connectors.redact_text(str(exc))[:400] + ' Check Email inbox in Connections. Personal Gmail was not used.'
+        reason = _connectors.redact_text(str(exc))[:400].rstrip('.')
         if mail_source == 'mailboxes':
-            hint = _connectors.redact_text(str(exc))[:400] + ' Check Email accounts in Connections; no different search scope was substituted.'
+            hint = reason + '. Check the selected inbox in Connections → Email accounts.'
+        elif mail_source != 'gmail':
+            hint = reason + '. Check Email inbox in Connections. Personal Gmail was not used.'
+        elif isinstance(exc, _connectors.ConnectorReconnectRequired) or getattr(exc, 'http_status', None) == 401:
+            hint = 'Google rejected the authorization for the existing Gmail reader. Reconnect its shared Google grant in Connections → Google Calendar.'
+        elif isinstance(exc, _connectors.ConnectorRefreshTemporaryUnavailable):
+            hint = 'Gmail authorization could not be checked right now. Try again shortly.'
+        else:
+            hint = reason + '. Use Check connection under Gmail in Connections.'
         label = 'Gmail' if mail_source == 'gmail' else 'Email inbox'
         try:
             audit.log(bot_id=ctx.bot_id, operation="mail.read", tier="tier0",
@@ -2906,6 +2916,9 @@ def _run_gmail_read_task(ctx, chat_id, task_text, task_id, send,
         _gmail_fail_closed(
             ctx, "mail.read", message, chat_id, send)
         return
+    if unavailable_mailboxes:
+        names = ', '.join(_connectors.redact_text(name) for name in unavailable_mailboxes)
+        bound = f'Partial email search. Could not check {names}.\n\n' + bound
     if len(bound) > _GMAIL_RESULT_CHAR_LIMIT:
         bound = bound[:_GMAIL_RESULT_CHAR_LIMIT] + " ... [truncated]"
     try:

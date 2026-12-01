@@ -641,8 +641,9 @@ export function streamChat(conversationId, message, requestId, workspaceId, imag
 // the single-use owner-bound redirect-bound OAuth state, and the idempotent
 // disconnect. NO method here receives, returns, or renders a token, client
 // secret, or authorization code: connect returns an authorization URL only.
-export async function fetchConnections() {
-  return handle(await fetch(`${BASE}/connections`));
+export async function fetchConnections({ checkGmail = false } = {}) {
+  const query = checkGmail ? '?check_gmail=true' : '';
+  return handle(await fetch(`${BASE}/connections${query}`, { cache: 'no-store' }));
 }
 
 export async function fetchMessagesStatus(signal) {

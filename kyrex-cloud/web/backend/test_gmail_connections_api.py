@@ -77,9 +77,9 @@ class _TransportStore(connectors_core.ConnectorStore):
         super().__init__(path)
         self._tp = transport
 
-    def gmail(self, owner, *, transport=None, provider="google"):
+    def gmail(self, owner, *, transport=None, provider="google", legacy=False):
         return super().gmail(owner, transport=transport or self._tp,
-                             provider=provider)
+                             provider=provider, legacy=legacy)
 
 
 def _client(store):

@@ -38,11 +38,15 @@ function googleView(overrides = {}) {
 }
 
 let serverView = googleView();
+let checkedGmailStatus;
 const calls = [];
 globalThis.fetch = async (url, opts = {}) => {
   const method = (opts.method || "GET").toUpperCase();
   calls.push({ url, method });
   const json = (body) => ({ ok: true, status: 200, async json() { return body; } });
+  if (method === "GET" && url.endsWith("/connections?check_gmail=true")) {
+    return json({ connectors: [{ ...serverView, gmail_status: checkedGmailStatus }] });
+  }
   if (method === "GET" && url.endsWith("/connections")) {
     return json({ connectors: [serverView], read_only: true });
   }
@@ -304,6 +308,29 @@ async function main() {
   assert.ok(cardByName(sectionByTitle(c6, "Connected"), "Gmail"));
   await act(async () => { root6.unmount(); });
   console.log("ok - Google outage retry restores both cards without OAuth");
+
+  serverView = googleView({
+    status: "connected", connected: true, usable: true, has_gmail_scope: true,
+    gmail_connected: true, gmail_status: "not_selected",
+    capabilities: { bots: { gmail_bot: { capabilities: ["gmail.read"] } } },
+  });
+  const c7 = makeDiv();
+  const root7 = await renderHub(c7);
+  const gmail7 = cardByName(sectionByTitle(c7, "Connected"), "Gmail");
+  assert.match(gmail7.textContent, /outside the current email search scope/);
+  assert.doesNotMatch(gmail7.textContent, /Gmail read is enabled/);
+  const before = opened.length;
+  checkedGmailStatus = "expired";
+  await act(async () => { buttonByText(gmail7, "Check connection").click(); });
+  assert.equal(calls.at(-1).url, "/api/connections?check_gmail=true");
+  assert.match(gmail7.textContent, /Expired - reconnect required/);
+  assert.equal(opened.length, before, "A live check never starts an authorization flow.");
+  assert.match(cardByName(sectionByTitle(c7, "Connected"), "Google Calendar").textContent, /Connected/);
+  checkedGmailStatus = "connected";
+  await act(async () => { buttonByText(gmail7, "Check connection").click(); });
+  assert.match(gmail7.textContent, /Gmail read access verified/);
+  await act(async () => { root7.unmount(); });
+  c7.remove();
 
   c1.remove(); c2.remove(); c3.remove(); c4.remove(); c5.remove(); c6.remove();
   console.log("connectionsHub.test.mjs — all assertions passed");
