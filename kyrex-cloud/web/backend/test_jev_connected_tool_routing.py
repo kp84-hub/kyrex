@@ -7,6 +7,8 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 _HERE = Path(__file__).resolve().parent
 _CLOUD = _HERE.parents[1]
 _REPO = _HERE.parents[2]
@@ -178,9 +180,11 @@ def test_routed_gmail_submits_distinct_model_chosen_searches(monkeypatch):
     ]
 
 
-def test_routed_selected_email_calendar_handoff_uses_shared_executor_without_rift():
+@pytest.mark.parametrize("use_previous_answer", [False, True])
+def test_routed_selected_email_calendar_handoff_uses_shared_executor_without_rift(use_previous_answer):
     target = _target()
     store = FakeStore()
+    store.list_delegations = lambda **_query: []
     submitted = []
     facts = {
         "title": "4th Grade Field Trip",
@@ -193,6 +197,21 @@ def test_routed_selected_email_calendar_handoff_uses_shared_executor_without_rif
         "ambiguous": [],
     }
     conv = {"gmail_selected": {"id": "m1", "facts": facts}}
+    expected = {"title": "4th Grade Field Trip", "start": "2026-10-02T08:30:00",
+                "end": "2026-10-02T14:00:00", "all_day": False}
+    if use_previous_answer:
+        conv["gmail_selected"] = {"id": "m1", "subject": "October Class Trips", "facts":
+            email_event.extract_event_facts(subject="October Class Trips", body=(
+                "The fourth grade trip is October 2, 2026. "
+                "The fifth grade trip is October 9, 2026."))}
+        conv["messages"] = [
+            {"role": "assistant", "id": "prior", "content": (
+                "The 4th Grade Field Trip is October 2, 2026, "
+                "from 8:30 am to 2:00 pm at Science Museum.\n\n"
+                'Source: "October Class Trips".')},
+            {"role": "user", "id": "followup", "content": "Add that to my calendar"},
+        ]
+        expected["location"] = "Science Museum"
     delegation = SimpleNamespace(public_view=lambda rec: dict(rec))
     chat_service = SimpleNamespace(
         bots=FakeBots({"calendar": target}),
@@ -222,6 +241,7 @@ def test_routed_selected_email_calendar_handoff_uses_shared_executor_without_rif
         "owner": "alice",
         "bot": {"id": "chief"},
         "conversation_id": "c1",
+        "parent_task_id": "followup",
     })
     frame = {
         "target_bot_id": "calendar",
@@ -239,12 +259,7 @@ def test_routed_selected_email_calendar_handoff_uses_shared_executor_without_rif
     assert result["delegation_id"] == "d1"
     assert store.created[0]["executor_prefix"] == "email_calendar"
     assert submitted[0]["bot"] == "calendar"
-    assert submitted[0]["intent"] == {
-        "title": "4th Grade Field Trip",
-        "start": "2026-10-02T08:30:00",
-        "end": "2026-10-02T14:00:00",
-        "all_day": False,
-    }
+    assert submitted[0]["intent"] == expected
     # The specialist's missing Rift is irrelevant to this owner-scoped path.
     assert target["rift"] == ""
 

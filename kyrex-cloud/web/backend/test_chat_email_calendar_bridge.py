@@ -649,3 +649,56 @@ def test_missing_write_scope_asks_and_creates_nothing(rig):
     frames, _ = _run(rig, "add that to my calendar", cid=cid)
     assert rig["store"].submissions == []
     assert "write" in _terminal(frames)["content"].lower()
+
+
+@pytest.mark.parametrize("changes, expected_review", [
+    ('', True), ('deny review', True), ('different source', False), ('unverified date', False),
+    ('intervening reply', False), ('second event in lead', False),
+])
+def test_calendar_handoff_uses_the_event_just_answered_from_a_multi_event_email(
+        rig, changes, expected_review):
+    _mail_bot(rig["tmp"])
+    cid = chat_service.create_conversation(OWNER, bot_id=BOT)["conversation_id"]
+    conv = chat_service.get_conversation(OWNER, cid)
+    subject = '4th and 5th Grade Winter Concerts'
+    chat_service._remember_selected_email(conv, _read_message(
+        'm1', subject=subject, sender='school@example.org',
+        date='Wed, 25 Nov 2026 12:00:00 +0000',
+        body='4th Grade Winter Concert: Dec 2 at 8:30–9:00 am.\n'
+             '5th Grade Winter Concert: Dec 9 at 8:30–9:00 am.'))
+    assert conv['gmail_selected']['facts']['date_ambiguous']
+    chat_service._append_message(OWNER, conv, 'user', 'Find the concert for 4th grade')
+    lead = ('The 4th grade winter concert is tomorrow, Wednesday, December 2, 2026, '
+            'from 8:30 to 9:00 am in the A-Auditorium (100 School Dr, Raleigh). '
+            'Students should arrive no later than 7:45 am.')
+    if changes == 'unverified date':
+        lead = lead.replace('December 2', 'December 3')
+    if changes == 'second event in lead':
+        lead += ' The fifth grade concert is December 9, 2026.'
+    source = 'Another search result' if changes == 'different source' else subject
+    chat_service._append_message(OWNER, conv, 'assistant',
+        f'{lead}\n\nSources: school email "{source}". '
+        'The 5th grade concert is December 9, 2026, at the same location.')
+    if changes == 'intervening reply':
+        chat_service._append_message(OWNER, conv, 'user', 'Which room is rehearsal in?')
+        chat_service._append_message(OWNER, conv, 'assistant', 'Room B.')
+    chat_service._write(OWNER, conv)
+
+    send, sent = _auto_send(BOT, approve=changes != 'deny review')
+    frames, _ = _run(rig, 'Add this to my calendar', cid=cid, send=send)
+
+    if not expected_review:
+        assert rig['store'].submissions == []
+        assert rig['fake']._writer.events == []
+        assert 'which date' in _terminal(frames)['content']
+        return
+    assert len(rig['store'].submissions) == 1
+    assert rig['store'].submissions[0]['executor_prefix'] == 'email_calendar'
+    assert json.loads(rig['store'].submissions[0]['task_text']) == {
+        'title': '4th grade winter concert', 'start': '2026-12-02T08:30:00',
+        'end': '2026-12-02T09:00:00', 'all_day': False,
+        'location': 'A-Auditorium (100 School Dr, Raleigh)',
+    }
+    assert any('T1:' in msg['text'] for msg in sent)
+    assert len(rig['fake']._writer.events) == (0 if changes == 'deny review' else 1)
+    assert _terminal(frames)['status'] == ('error' if changes == 'deny review' else 'complete')

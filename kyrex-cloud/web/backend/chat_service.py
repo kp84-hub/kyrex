@@ -3444,6 +3444,9 @@ def _remember_selected_email(conv, selected) -> None:
             "snippet": str(selected.get("snippet") or ""),
             "facts": facts,
         }
+        if facts.get("date_ambiguous"):
+            conv["gmail_selected"]["event_dates"] = email_event.source_event_dates(
+                selected.get("body"), headers.get("Date"))
     except Exception:
         pass
 
@@ -5851,9 +5854,9 @@ async def stream_chat(
             gmail_route = False
             gmail_unsupported = False
         # Email -> Calendar HANDOFF: a bounded PRONOUN request ("add that to my
-        # calendar") on ANY running Bot the owner owns. It resolves "that" to
-        # the conversation's SELECTED email, extracts the event facts
-        # DETERMINISTICALLY, asks only for genuinely missing/conflicting
+        # calendar") on ANY running Bot the owner owns. It uses either the
+        # event resolved in the last answer or the selected email's event facts,
+        # asks only for genuinely missing/conflicting
         # details, and -- when complete -- submits through the OWNER's existing
         # Calendar create path. This is an owner-scoped connected tool: NO
         # special Calendar Bot / Calendar Writer role grant is required, and it
@@ -6255,8 +6258,8 @@ async def stream_chat(
         return
 
     if route == "email_calendar":
-        # Email -> Calendar handoff: resolve "that" to the conversation's
-        # SELECTED email, extract the event facts DETERMINISTICALLY, ask ONLY
+        # Email -> Calendar handoff: check whether the last answer resolved an
+        # event in the selected email before using the message-level facts. Ask
         # for genuinely missing/conflicting details, and -- when complete --
         # submit through the OWNER's existing Calendar create path (whose own
         # confirmation gate still runs). An owner-scoped connected tool: NO
@@ -6271,7 +6274,9 @@ async def stream_chat(
             _write(user, conv)
             yield {"type": "status", "status": "complete", "content": content}
             return
-        facts = selected.get("facts")
+        answer_event = email_event.previous_event_facts(
+            selected, conv["messages"], turn_anchor["id"])
+        facts = answer_event or selected.get("facts")
         if not isinstance(facts, dict) or not facts:
             facts = email_event.extract_event_facts(
                 subject=selected.get("subject"), sender=selected.get("from"),
@@ -6313,6 +6318,8 @@ async def stream_chat(
         try:
             intent = cal_writer.build_intent(
                 title, date, start, end, all_day=all_day)
+            if answer_event and answer_event["location"]:
+                intent = cal_writer.validate_intent({**intent, "location": answer_event["location"]})
         except cal_writer.CalendarWriterError as exc:
             content = sanitize_assistant_text(str(exc)) or str(exc)
             _append_message(user, conv, "assistant", content,
