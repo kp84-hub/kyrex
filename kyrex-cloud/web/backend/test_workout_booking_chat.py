@@ -1571,7 +1571,10 @@ def test_unclear_mode_answer_never_becomes_booking_approval(rig, monkeypatch):
     assert choice.pending(chat.get_conversation('alice', rig[0]))
 
 
-@pytest.mark.parametrize('reply', ['Studio signup', 'Level6', 'Gym registration', '“Studio signup.”'])
+@pytest.mark.parametrize('reply', [
+    'Studio signup', 'Level6', 'Gym registration', '“Studio signup.”',
+    'Through level 6', 'book a place through Level 6,', 'Via Glofox, please!',
+])
 def test_explicit_pending_studio_choice_advances_even_when_model_keeps_clarifying(rig, monkeypatch, reply):
     from test_chat_bot_policy import _bot
     browser = bots.get_bot('browser-bot')
@@ -1601,7 +1604,8 @@ def test_explicit_pending_studio_choice_advances_even_when_model_keeps_clarifyin
 
 
 @pytest.mark.parametrize('reply', ['yes', 'Not studio signup', 'Studio signup and calendar',
-                                 'Cancel', 'For example: Studio signup'])
+                                 'Cancel', 'For example: Studio signup',
+                                 'Don’t book a place through Level 6'])
 def test_non_selection_does_not_use_the_short_destination_path(rig, monkeypatch, reply):
     seen = []
     async def ambiguous(user, conv, text, cancel):
@@ -1716,11 +1720,8 @@ def test_real_mode_classifier_uses_current_reply_and_preserves_original_request(
     assert rig[1]['calls'][-1]['details']['time'] == '08:30'
 
 
-@pytest.mark.parametrize('text', [
-    'Book a class at L6 training today at 8:30am',
-    'Reserve a Level 6 class tomorrow at 8:30am',
-])
-def test_direct_studio_booking_prepares_exact_review_without_calendar_question(rig, monkeypatch, text):
+def test_direct_studio_booking_prepares_exact_review_without_calendar_question(rig, monkeypatch):
+    text = 'Reserve a Level 6 class tomorrow at 8:30am'
     monkeypatch.setattr(choice, 'classify', _REAL_CLASSIFY)
     original_provider = chat.get_provider
     seen = []
@@ -1744,13 +1745,38 @@ def test_direct_studio_booking_prepares_exact_review_without_calendar_question(r
     answer = turn(rig, text, 'direct-studio')[-1]['content']
     assert 'Reply **yes**' in answer and 'calendar' not in answer.lower()
     assert len(seen) == 1 and seen[0]['current_reply'] == text
-    day = datetime.now(ZoneInfo('America/New_York')).date().isoformat() if 'today' in text else DAY
-    assert rig[1]['calls'][-1]['details']['date'] == day
+    assert rig[1]['calls'][-1]['details']['date'] == DAY
     assert rig[1]['calls'][-1]['details']['time'] == '08:30'
     assert not rig[1]['posts'] and not choice.pending(chat.get_conversation('alice', rig[0]))
     before = rig[1]['model'], len(rig[1]['calls'])
     assert turn(rig, text, 'direct-studio')[-1]['content'] == answer
     assert (rig[1]['model'], len(rig[1]['calls'])) == before and len(seen) == 1
+
+
+@pytest.mark.parametrize('text,day', [
+    ('Book me a class at l6 today at 8:30am', datetime.now(ZoneInfo('America/New_York')).date().isoformat()),
+    ('Book a class at L6 training tomorrow at 8:30am', DAY),
+])
+def test_complete_studio_request_prepares_even_if_classifier_is_down(rig, monkeypatch, text, day):
+    from test_chat_bot_policy import _bot
+    browser = bots.get_bot('browser-bot')
+    _bot('chief', owner='alice', model='openai:test-model', rift=browser['rift'],
+         policy=serve.coordinator_preset_policy())
+    conv = chat.get_conversation('alice', rig[0])
+    conv['bot_id'] = 'chief'
+    chat._write('alice', conv)
+
+    async def unavailable(*args):
+        pytest.fail('A complete studio booking should not reach the destination classifier.')
+
+    monkeypatch.setattr(choice, 'classify', unavailable)
+    answer = turn(rig, text, 'explicit-studio')[-1]['content']
+    assert 'Reply **yes**' in answer
+    assert 'calendar' not in answer.lower()
+    assert rig[1]['calls'][-1]['details']['date'] == day
+    assert rig[1]['calls'][-1]['details']['time'] == '08:30'
+    assert not rig[1]['posts']
+    assert not choice.pending(chat.get_conversation('alice', rig[0]))
 
 
 @pytest.fixture
