@@ -373,6 +373,8 @@ def gmail_search(request: Request, q: str = "", max_results: int = 10,
         raise HTTPException(status_code=400, detail=str(exc))
     return {"messages": page["messages"],
             "next_page_token": page.get("next_page_token") or "",
+            **({"unavailable_mailboxes": page["unavailable_mailboxes"]}
+               if page.get("unavailable_mailboxes") else {}),
             "read_only": True}
 
 
