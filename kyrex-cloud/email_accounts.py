@@ -345,6 +345,42 @@ class EmailAccounts:
             return self._legacy_available(owner, legacy_store)
         return self._record(owner, scope)['status'] == 'connected'
 
+    def gmail_connection_status(self, owner, legacy_store, legacy_view, *, live=False):
+        """Project only the Gmail accounts in the Chat reader's search scope."""
+        scope = self.selection(owner)
+        has_legacy = legacy_view['has_gmail_scope'] and legacy_view['connected']
+        has_saved = has_legacy or any(row['provider'] == 'gmail' and row['status'] == 'connected'
+                                     for row in self._rows(owner))
+        if not has_saved:
+            return 'disconnected'
+
+        def legacy_status():
+            # The shared Google view already attempted an access-token refresh.
+            if legacy_view.get('temporarily_unavailable'):
+                return 'unavailable'
+            if legacy_view['expired']:
+                return 'expired'
+            return legacy_store.gmail(owner, legacy=True).connection_status(live=live)
+
+        if scope == 'legacy':
+            return legacy_status() if has_legacy else 'not_selected'
+        if not self.available(owner, legacy_store):
+            return 'not_selected'
+        try:
+            reader = self.reader(owner, legacy_store=legacy_store)
+            status = 'not_selected'
+            for key, row in reader.rows.items():
+                if row['provider'] != 'gmail':
+                    continue
+                status = (legacy_status() if key == 'legacy' else
+                          reader._reader(key).connection_status(live=live))
+                if status != 'connected':
+                    break  # Combined searches also stop at the first failure.
+            reader._check()
+            return status
+        except core.ConnectorError:
+            return 'unavailable'
+
     def _legacy_available(self, owner, legacy_store):
         view = agent_inbox.default_store().view(owner)
         return bool(view['active'] or (view['source'] == 'gmail' and legacy_store.scope_granted(owner, core.GOOGLE_GMAIL_READ_SCOPE)))
@@ -432,6 +468,11 @@ class MailboxRead:
             row = self.rows[account]
             provider = {'gmail': 'Gmail', 'zoho': 'Zoho', 'agentmail': 'AgentMail'}.get(row['provider'], 'Email')
             reason = core.redact_text(str(exc))[:400]
+            if row['provider'] == 'gmail':
+                if isinstance(exc, core.ConnectorReconnectRequired) or getattr(exc, 'http_status', None) == 401:
+                    reason = 'Google rejected this Gmail authorization. Reconnect this mailbox.'
+                elif isinstance(exc, core.ConnectorRefreshTemporaryUnavailable):
+                    reason = 'Gmail authorization could not be checked right now. Try again shortly.'
             raise core.ConnectorUnavailable(
                 f"{provider} mailbox ({row['address']}) failed: {reason} "
                 'This failure does not establish the status of other mailboxes.') from None

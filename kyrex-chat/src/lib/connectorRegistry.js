@@ -42,7 +42,7 @@ export const WRITE_UPGRADE_NOTICE =
 export const SAFE_VIEW_FIELDS = Object.freeze([
   'provider', 'status', 'connected', 'expired', 'usable', 'configured',
   'connected_at', 'expires_at', 'read_only', 'has_write_scope', 'temporarily_unavailable',
-  'has_gmail_scope', 'gmail_connected', 'paired', 'synced_at', 'send_enabled',
+  'has_gmail_scope', 'gmail_connected', 'gmail_status', 'paired', 'synced_at', 'send_enabled',
 ]);
 
 // Secret-shaped keys are dropped even when a hostile or buggy backend sends
@@ -236,9 +236,12 @@ export function connectorCard(connector, view) {
   // is granted, even when the shared provider is connected for the other
   // connector. Until then it reads as disconnected (so it stays under
   // "Available" with a live Connect control) — never as the other's grant.
-  const status = (connectable && scopeField && !scopeGranted)
+  const gmailStatus = connectable && connector.id === 'gmail'
+    && ['connected', 'disconnected', 'expired', 'unavailable', 'not_selected'].includes(safe.gmail_status)
+    ? safe.gmail_status : null;
+  const status = gmailStatus ?? ((connectable && scopeField && !scopeGranted)
     ? 'disconnected'
-    : providerStatus;
+    : providerStatus);
   const connected = connectable && (
     scopeField
       ? status === 'connected'
@@ -286,9 +289,9 @@ export function buildHubModel(views, query = '') {
   const cards = searchConnectors(query).map((connector) =>
     connectorCard(connector, liveViewFor(connector, views))
   );
-  const connected = cards.filter((c) => c.connected || c.status === 'expired' || c.status === 'unavailable');
+  const connected = cards.filter((c) => c.connected || ['expired', 'unavailable', 'not_selected'].includes(c.status));
   const available = cards.filter(
-    (c) => !(c.connected || c.status === 'expired' || c.status === 'unavailable')
+    (c) => !(c.connected || ['expired', 'unavailable', 'not_selected'].includes(c.status))
   );
   return {
     query: String(query == null ? '' : query),

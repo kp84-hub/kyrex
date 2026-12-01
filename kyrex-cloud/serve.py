@@ -2776,10 +2776,10 @@ def _run_gmail_read_task(ctx, chat_id, task_text, task_id, send,
                 raise _connectors.ConnectorUnavailable('Email account settings changed after this read was queued. Search again.')
         legacy_job = legacy_binding or not contract.get('mailbox_binding')
         query = email_accounts.selected_query(owner, query, legacy=legacy_job)
+        if not legacy_job:
+            mail_source = 'mailboxes'
         gmail = (_connectors.default_store().gmail(owner, legacy=True) if legacy_job
                  else _connectors.default_store().gmail(owner))
-        if contract.get('mailbox_binding') and not legacy_binding:
-            mail_source = 'mailboxes'
         if mode == "message":
             message = gmail.message(message_id)
             bound = _render_gmail_message(message)
@@ -2874,12 +2874,17 @@ def _run_gmail_read_task(ctx, chat_id, task_text, task_id, send,
             "Email connection encryption or provider settings are not configured on this host", chat_id, send)
         return
     except _connectors.ConnectorUnavailable as exc:
-        hint = ("Enable Gmail read and grant the gmail readonly scope in "
-                "Settings, then try again.")
-        if mail_source != 'gmail':
-            hint = _connectors.redact_text(str(exc))[:400] + ' Check Email inbox in Connections. Personal Gmail was not used.'
+        reason = _connectors.redact_text(str(exc))[:400].rstrip('.')
         if mail_source == 'mailboxes':
-            hint = _connectors.redact_text(str(exc))[:400] + ' Check Email accounts in Connections; no different search scope was substituted.'
+            hint = reason + '. Check the selected inbox in Connections → Email accounts.'
+        elif mail_source != 'gmail':
+            hint = reason + '. Check Email inbox in Connections. Personal Gmail was not used.'
+        elif isinstance(exc, _connectors.ConnectorReconnectRequired) or getattr(exc, 'http_status', None) == 401:
+            hint = 'Google rejected the authorization for the existing Gmail reader. Reconnect its shared Google grant in Connections → Google Calendar.'
+        elif isinstance(exc, _connectors.ConnectorRefreshTemporaryUnavailable):
+            hint = 'Gmail authorization could not be checked right now. Try again shortly.'
+        else:
+            hint = reason + '. Use Check connection under Gmail in Connections.'
         label = 'Gmail' if mail_source == 'gmail' else 'Email inbox'
         try:
             audit.log(bot_id=ctx.bot_id, operation="mail.read", tier="tier0",

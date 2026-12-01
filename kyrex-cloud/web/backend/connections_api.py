@@ -151,7 +151,7 @@ def _configured_redirect_uri() -> str:
     return str(_store().client_config()["redirect_uri"])
 
 
-def _connection_view(owner: str, provider: str = "google") -> dict:
+def _connection_view(owner: str, provider: str = "google", *, check_gmail=False) -> dict:
     core = _connectors()
     store = _store()
     view = _expiry_fields(store.status(owner, provider))
@@ -184,25 +184,25 @@ def _connection_view(owner: str, provider: str = "google") -> dict:
     view["has_gmail_scope"] = not view["personal_gmail_blocked"] and core.GOOGLE_GMAIL_READ_SCOPE in (view.get("scopes") or [])
     import email_accounts
     try:
-        connected_gmail = any(row['provider'] == 'gmail' and row['status'] == 'connected'
-                              for row in email_accounts.default_store()._rows(owner))
+        gmail_status = email_accounts.default_store().gmail_connection_status(
+            owner, store, view, live=check_gmail)
     except Exception:
-        # The accounts panel reports its own storage failure; an unavailable
-        # optional registry must not hide the existing Calendar connection.
-        connected_gmail = False
+        # Optional email settings must not hide the Calendar connection.
+        gmail_status = 'unavailable'
         view['email_accounts_unavailable'] = True
-    view['gmail_connected'] = connected_gmail or (view['has_gmail_scope'] and view.get('connected', False))
-    view['has_gmail_scope'] = view['has_gmail_scope'] or connected_gmail
+    view['gmail_status'] = gmail_status
+    view['gmail_connected'] = gmail_status == 'connected'
+    view['has_gmail_scope'] = view['has_gmail_scope'] or gmail_status in ('connected', 'expired', 'not_selected')
     return view
 
 
 # ── Routes ──────────────────────────────────────────────────────────────
 
 @router.get("/api/connections")
-def list_connections(request: Request):
+def list_connections(request: Request, check_gmail: bool = False):
     owner = _require_user(request)
     import device_messages
-    return {"connectors": [_connection_view(owner), device_messages.connection_view(owner), _github().view(owner), _fitness().view(owner), _fitness().view(owner, 'samsung_health')], "read_only": True}
+    return {"connectors": [_connection_view(owner, check_gmail=check_gmail), device_messages.connection_view(owner), _github().view(owner), _fitness().view(owner), _fitness().view(owner, 'samsung_health')], "read_only": True}
 
 
 @router.get("/api/connections/google/account")

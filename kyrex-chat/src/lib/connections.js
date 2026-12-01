@@ -52,6 +52,7 @@ export function statusLabelOf(status) {
   switch (status) {
     case "connected": return "Connected";
     case "disconnected": return "Not connected";
+    case "not_selected": return "Gmail is outside the current email search scope";
     case "expired": return "Expired - reconnect required";
     case "unavailable": return "Temporarily unavailable - try again";
     default: return "Status unknown";

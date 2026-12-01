@@ -93,6 +93,69 @@ def test_two_gmail_accounts_preserve_calendar_and_dedicated_inbox(setup):
     assert s.registry._record('alice', second)['status'] == 'connected'
 
 
+def test_connections_status_uses_chat_mailbox_scope_and_checks_only_it(setup, monkeypatch):
+    import connections_api
+
+    s = setup
+    added_id = s.connect('added')
+    started = s.google.begin_oauth('alice', scopes=[core.GOOGLE_GMAIL_READ_SCOPE], now=1)
+    s.google.complete_oauth('alice', started['state'], 'legacy', now=2, exchange=lambda *_: {
+        'access_token': 'old-test-access', 'refresh_token': 'old-test-refresh',
+        'expires_in': 1, 'scope': core.GOOGLE_GMAIL_READ_SCOPE,
+    })
+
+    def revoked(*args):
+        raise core.ConnectorReconnectRequired('Google rejected the legacy test grant.')
+
+    monkeypatch.setattr(s.google, '_default_refresh', revoked)
+    monkeypatch.setattr(connections_api, '_DEFAULT_STORE', s.google)
+    monkeypatch.setattr(connections_api, '_require_user', lambda request: 'alice')
+    app = FastAPI()
+    app.include_router(connections_api.router)
+    client = TestClient(app)
+
+    def view(*, check=False):
+        response = client.get('/api/connections', params={'check_gmail': str(check).lower()})
+        assert response.status_code == 200
+        result = response.json()['connectors'][0]
+        assert not any(value in response.text for value in ('old-test-access', 'old-test-refresh', 'access-for-'))
+        return result
+
+    s.calls.clear()
+    assert view()['gmail_status'] == 'expired'
+    assert not view()['gmail_connected']
+    assert view(check=True)['gmail_status'] == 'expired'
+    assert not s.calls, 'The saved additional mailbox is not part of the legacy search scope.'
+
+    s.registry.select('alice', added_id)
+    failing_status = None
+
+    def transport(method, url, token):
+        result = s.transport(method, url, token)
+        if failing_status:
+            error = core.ConnectorUnavailable('Gmail rejected the test request.')
+            error.http_status = failing_status
+            raise error
+        return result
+
+    monkeypatch.setattr(core, 'default_transport', transport)
+    result = view()
+    assert result['expired'] and result['gmail_status'] == 'connected'
+    assert not s.calls, 'Passive status does not make a Gmail API request.'
+    assert view(check=True)['gmail_status'] == 'connected'
+    assert [(account, url.rsplit('/', 1)[-1]) for account, url, _ in s.calls] == [('added', 'profile')]
+    failing_status = 503
+    assert view(check=True)['gmail_status'] == 'unavailable'
+    failing_status = 401
+    assert view(check=True)['gmail_status'] == 'expired'
+    assert s.registry.selection('alice') == added_id
+
+    s.registry.select('alice', 'none')
+    s.calls.clear()
+    assert view(check=True)['gmail_status'] == 'not_selected'
+    assert not s.calls
+
+
 def test_new_gmail_oauth_is_read_only_pkce_owner_bound_and_single_use(setup):
     s = setup
     start = s.registry.begin_gmail('alice', redirect_uri=REDIRECT)
@@ -253,18 +316,23 @@ def test_provider_name_must_resolve_to_one_selected_mailbox(setup, monkeypatch):
     assert {name for name, _, _ in s.calls} == {'first'}
 
 
-def test_combined_failure_identifies_only_failed_mailbox(setup):
+@pytest.mark.parametrize('failure,reason', [
+    (core.ConnectorReconnectRequired, 'Reconnect this mailbox.'),
+    (core.ConnectorRefreshTemporaryUnavailable, 'Try again shortly.'),
+])
+def test_combined_failure_identifies_only_failed_mailbox(setup, failure, reason):
     s = setup
     s.connect('first'); s.connect('second')
     s.registry.select('alice', 'all')
     calls = []
     def revoked(method, url, token, params=None):
         calls.append(token)
-        raise core.ConnectorUnavailable('Google authorization was revoked or expired')
+        raise failure('OAuth failure fixture')
     with pytest.raises(core.ConnectorUnavailable) as caught:
         s.google.gmail('alice', transport=revoked).search()
     assert calls == ['access-for-first']
     assert 'Gmail mailbox (first@example.com) failed:' in str(caught.value)
+    assert reason in str(caught.value)
     assert 'does not establish the status of other mailboxes' in str(caught.value)
 
 
