@@ -539,6 +539,14 @@ export async function fetchDelegations(conversationId) {
   };
 }
 
+export async function replyToDelegatedTask(conversationId, delegationId, taskId, requestId, text) {
+  return handle(await fetch(`${BASE}/delegations/${encodeURIComponent(delegationId)}/reply`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ conversation_id: conversationId, task_id: taskId, request_id: requestId, text }),
+  }));
+}
+
 // Cancels an in-flight generation server-side (idempotent when unknown).
 export async function cancelChat(requestId) {
   return handle(

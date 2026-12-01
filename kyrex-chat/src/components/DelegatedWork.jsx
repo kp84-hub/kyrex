@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import WorkResult from './WorkResult.jsx';
 import { progressUpdates } from '../lib/progress.js';
 import {
@@ -9,6 +9,7 @@ import {
   writeDismissedDelegations,
   withDismissedDelegation,
   visibleDelegations,
+  taskReplyPending,
 } from '../lib/delegations.js';
 
 const STATUS_LABEL = {
@@ -25,6 +26,54 @@ function targetName(delegation) {
   return delegation.target_bot_id || 'target Bot';
 }
 
+function TaskReplies({ task, onReply }) {
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const attempt = useRef(null);
+  const replies = task.task_replies || [];
+  const pending = replies.some(taskReplyPending);
+  const submit = async event => {
+    event.preventDefault();
+    const message = text.trim();
+    if (!message || busy || pending || !onReply) return;
+    if (attempt.current?.text !== message) {
+      attempt.current = { text: message, id: crypto.randomUUID().replaceAll('-', '') };
+    }
+    setBusy(true); setError('');
+    try {
+      await onReply(task.delegation_id, task.task_id, attempt.current.id, message);
+      attempt.current = null;
+      setText(''); setOpen(false);
+    } catch (failure) {
+      setError(failure.message || 'Could not save the reply.');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return <div className="delegated-task-replies">
+    {replies.map(reply => <div key={reply.id} className="delegated-work-summary">
+      <strong>You:</strong> {reply.text}
+      {taskReplyPending(reply)
+        ? <p role="status">{task.status === 'done' ? 'Preparing reply…' : 'Waiting for the selected research to finish…'}</p>
+        : <p>{reply.answer || 'This reply could not finish.'}</p>}
+    </div>)}
+    {task.can_reply_to_task && onReply && !pending && !open &&
+      <button type="button" className="approval-btn" onClick={() => setOpen(true)}>Reply to task</button>}
+    {open && <form className="email-automation-form" onSubmit={submit}>
+      <label>Reply to this research<textarea value={text} maxLength={2000} disabled={busy}
+        onChange={event => setText(event.target.value)} /></label>
+      <div className="approval-actions">
+        <button type="submit" className="approval-btn" disabled={!text.trim() || busy || pending || !task.can_reply_to_task}>
+          {busy ? 'Saving reply…' : 'Send reply'}</button>
+        <button type="button" className="approval-btn" disabled={busy} onClick={() => setOpen(false)}>Cancel</button>
+      </div>
+      {error && <p role="alert">{error}</p>}
+    </form>}
+  </div>;
+}
+
 export default function DelegatedWork({
   delegations,
   conversationId,
@@ -32,6 +81,7 @@ export default function DelegatedWork({
   onApproveDelegated,
   onCancelTask,
   onTakeOver,
+  onReply,
   onOpenConversation,
 }) {
   const rows = Array.isArray(delegations) ? delegations : [];
@@ -264,6 +314,8 @@ export default function DelegatedWork({
           ? <div className="delegated-work-summary">{['developer', 'repo'].includes(d.executor_prefix)
             ? <WorkResult text={d.result_summary} /> : d.result_summary}</div>
           : null}
+        {(d.can_reply_to_task || d.task_replies?.length > 0) &&
+          <TaskReplies key={d.task_id} task={d} onReply={onReply} />}
         {(status === 'rejected' || status === 'failed' || status === 'cancelled')
           && d.error
           ? <div className="delegated-work-error">{d.error}</div>

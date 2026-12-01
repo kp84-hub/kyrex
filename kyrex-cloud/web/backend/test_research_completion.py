@@ -45,7 +45,7 @@ def journey(tmp_path):
     chat = SimpleNamespace(
         get_conversation=lambda owner, cid: copy.deepcopy(conv) if (owner, cid) == ('alice', 'c1') else None,
         resolve_bot_for_user=lambda owner, bid: bot,
-        bots=SimpleNamespace(load_bots=lambda: {'browser': target}),
+        bots=SimpleNamespace(load_bots=lambda: {'browser': target}, is_running=production.bots.is_running),
         serve=serve, overwatcher_workflow=production.overwatcher_workflow,
         _task_store=lambda: tasks, _safe_result_summary=production._safe_result_summary,
         bot_provider=SimpleNamespace(resolve_bot_provider=lambda owner, b: dict(
@@ -108,6 +108,72 @@ def test_pending_then_restart_publishes_once(journey):
     assert len(conv['messages']) == 2
     assert conv['messages'][-1]['id'] == 'research-' + j.identity + '-answer'
     assert not reopened.answers('bob', 'c1') and not reopened.answers('alice', 'c2')
+
+
+def test_task_reply_waits_for_exact_read_and_survives_new_chat_turn(journey, monkeypatch):
+    j = journey
+    j.target['policy'] = serve.BROWSER_PRESET
+    j.chat.bots.load_bots = lambda: {'chief': j.bot, 'browser': j.target}
+    reply_store = completion.CompletionStore(j.outbox.path.parent / 'task-reply.sqlite3')
+    monkeypatch.setattr(completion, 'default_store', lambda: reply_store)
+    with j.tasks._lock:
+        j.tasks._conn.execute('UPDATE delegations SET reply_context=? WHERE delegation_id=?',
+                              (json.dumps({'user_message': j.anchor['id']}), j.did))
+        j.tasks._conn.commit()
+    args = (j.chat, 'alice', 'c1', j.did, j.tid, 'a'*32, 'Only Friday availability')
+    submitted = completion.submit_task_reply(*args)
+    assert submitted['state'] == 'waiting'
+    assert completion.submit_task_reply(*args) == submitted
+    with pytest.raises(ValueError, match='different details'):
+        completion.submit_task_reply(*args[:-1], 'Different reply')
+    with pytest.raises(ValueError, match='in progress'):
+        completion.submit_task_reply(*args[:5], 'b'*32, 'Another reply')
+    with pytest.raises(LookupError):
+        completion.submit_task_reply(j.chat, 'bob', *args[2:])
+    with pytest.raises(LookupError):
+        completion.submit_task_reply(*args[:2], 'c2', *args[3:])
+    with pytest.raises(LookupError):
+        completion.submit_task_reply(*args[:4], 'unrelated-task', *args[5:])
+
+    completion.process_once(j.chat, reply_store)
+    assert not j.calls
+    j.conv['messages'].append({'id': 'u2', 'role': 'user', 'content': 'Private unrelated question'})
+    finish(j)
+    reopened = completion.CompletionStore(reply_store.path)
+    completion.process_once(j.chat, reopened)
+    assert len(j.calls) == 1 and j.calls[0]['tools'] is None
+    evidence = json.loads(j.calls[0]['messages'][-1]['content'])
+    assert evidence['original_request'] == j.anchor['content']
+    assert evidence['follow_up'] == 'Only Friday availability'
+    assert 'Local festival' in str(evidence['research_evidence'])
+    assert 'Private unrelated question' not in str(j.calls)
+    assert 'PRIVATE' not in str(evidence)
+    assert len(j.tasks.list_tasks()) == 1
+    answer = reopened.task_replies('alice', 'c1')[j.tid][0]
+    assert answer['id'] == submitted['id'] and answer['state'] == 'done'
+    assert 'Local festival' in answer['answer']
+    assert reopened.task_replies('bob', 'c1') == {}
+    assert not reopened.answers('alice', 'c1'), 'task replies stay on the task card'
+
+    completion.submit_task_reply(*args[:5], 'b'*32, 'Prefer afternoons')
+    completion.process_once(j.chat, reopened)
+    second = json.loads(j.calls[1]['messages'][-1]['content'])
+    assert second['previous_follow_ups'] == ['Only Friday availability']
+    assert second['follow_up'] == 'Prefer afternoons'
+
+
+def test_task_reply_discards_evidence_if_the_link_changes(journey, monkeypatch):
+    j = journey
+    j.target['policy'] = serve.BROWSER_PRESET
+    j.chat.bots.load_bots = lambda: {'chief': j.bot, 'browser': j.target}
+    reply_store = completion.CompletionStore(j.outbox.path.parent / 'task-reply.sqlite3')
+    monkeypatch.setattr(completion, 'default_store', lambda: reply_store)
+    completion.submit_task_reply(j.chat, 'alice', 'c1', j.did, j.tid, 'a'*32, 'Summarize')
+    finish(j)
+    j.target['owner'] = 'bob'
+    completion.process_once(j.chat, reply_store)
+    assert not j.calls
+    assert 'no longer available' in reply_store.task_replies('alice', 'c1')[j.tid][0]['answer']
 
 
 def test_browser_return_keeps_the_coordinator_persona_and_conversation(journey):

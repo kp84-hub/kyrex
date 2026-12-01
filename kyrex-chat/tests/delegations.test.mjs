@@ -34,6 +34,8 @@ import {
   assert.ok(delegationsNeedPolling([{ status: "awaiting_approval" }]));
   assert.ok(delegationsNeedPolling([{ status: 'done', reply_pending: true }]));
   assert.ok(!delegationsNeedPolling([{ status: 'done', reply_pending: false }]));
+  assert.ok(delegationsNeedPolling([{ status: 'done', task_replies: [{ state: 'waiting' }] }]));
+  assert.ok(!delegationsNeedPolling([{ status: 'done', task_replies: [{ state: 'done' }] }]));
   // One finished row must not stop polling while another still runs.
   assert.ok(delegationsNeedPolling([
     { status: "done" },

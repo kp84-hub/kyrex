@@ -48,10 +48,12 @@ import asyncio
 import json
 import uuid
 import re
+import sqlite3
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse, Response
+from pydantic import BaseModel, ConfigDict, Field
 
 import chat_service
 import chat_privacy
@@ -803,6 +805,31 @@ def list_delegations(request: Request, conversation_id: Optional[str] = None):
     synced = chat_service.sync_delegated_work(user, conv)
     return {"delegations": synced.get("delegations") or [],
             "relayed": synced.get("relayed") or []}
+
+
+class DelegatedResearchReply(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    conversation_id: str = Field(pattern=r'^[a-f0-9]{32}$')
+    task_id: str = Field(min_length=1, max_length=160)
+    request_id: str = Field(pattern=r'^[a-f0-9]{32}$')
+    text: str = Field(min_length=1, max_length=chat_service.research_completion.MAX_TASK_REPLY)
+
+
+@router.post("/api/delegations/{delegation_id}/reply")
+def reply_to_delegated_task(delegation_id: str, request: Request, body: DelegatedResearchReply):
+    user = _require_user(request)
+    text = body.text.strip()
+    if not text:
+        raise HTTPException(400, 'Write a reply for this task.')
+    try:
+        return chat_service.research_completion.submit_task_reply(
+            chat_service, user, body.conversation_id, delegation_id, body.task_id, body.request_id, text)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+    except (OSError, sqlite3.Error):
+        raise HTTPException(503, 'Task replies are temporarily unavailable. Try again.') from None
 
 
 @router.post("/api/task/{task_id}/approve")
