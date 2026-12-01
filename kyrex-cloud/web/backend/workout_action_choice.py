@@ -9,6 +9,7 @@ QUESTION = ("Do you want me to book a place through Level 6, or add the class "
             "to your calendar? I’ll keep the date and time you already gave me.")
 KEY = 'workout_action_choice'
 TTL = 30 * 60
+LEVEL6 = r'(?:level[ -]?(?:6|six)|l6|glofox)'
 
 
 def pending(conv):
@@ -31,13 +32,27 @@ def destination_reply(text):
     requests, corrections and negations still use the intent interpreter.
     """
     from workout_booking_intent import booking_text
-    answer = ' '.join(booking_text(text).casefold().split()).rstrip('.!')
-    if re.fullmatch(r'(?:please )?(?:the )?(?:studio|gym|level[ -]?(?:6|six)|l6|glofox)'
+    answer = ' '.join(booking_text(text).casefold().split()).rstrip('.,!').rstrip()
+    if re.fullmatch(r'(?:please )?(?:(?:book (?:me )?a (?:place|spot) )?'
+                    r'(?:through|via|with) )?(?:the )?'
+                    rf'(?:studio|gym|{LEVEL6})'
                     r'(?: (?:sign[ -]?up|registration|booking))?(?:,? please)?', answer):
         return 'booking'
     if re.fullmatch(r'(?:please )?(?:the |my )?(?:google )?calendar(?: event)?(?:,? please)?', answer):
         return 'calendar'
     return None
+
+
+def _direct_studio_booking(text):
+    # This form supplies a studio, date and time in one command. More complex
+    # requests still go to the intent interpreter and normal evidence checks.
+    import workout_booking_chat as flow
+    normalized = ' '.join(flow.booking_text(text).split()).rstrip('.,!')
+    return re.fullmatch(
+        rf'(?:please )?(?:book|reserve) (?:me )?(?:a |the )?class '
+        rf'(?:at|through|with) {LEVEL6}(?: training| gym| fitness)? '
+        rf'(?:on )?{flow.DATE.pattern} (?:at )?{flow.TIME.pattern}',
+        normalized, re.I) is not None
 
 
 def candidate(text, conv):
@@ -148,10 +163,11 @@ async def resolve(user, conv, text, cancel, workspace_id):
     import workout_schedule_chat
     references = workout_schedule_chat.class_references(conv)
     destination = destination_reply(text) if prior else None
+    if not prior and _direct_studio_booking(text):
+        destination = 'booking'
     if destination:
-        # The owner answered the saved destination question. Do not ask a
-        # model to reinterpret that selection. Known owner details are carried
-        # into the ordinary preparation flow; missing ones are collected there.
+        # The owner's explicit destination goes to the existing review flow.
+        # Date/time still come from owner messages and are verified there.
         result = {'action': destination, 'evidence': text}
     else:
         try:
