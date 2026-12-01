@@ -380,15 +380,15 @@ export function useChat() {
     }
   }, [activeId]);
 
-  // Check immediately after a lost stream; the existing visible-page poll
-  // and focus/online boundaries then follow the SAME task without resending.
-  const interruptedTasksKey = messages.filter(needsTaskRecovery)
-    .map(m => m.task?.taskId).join(',');
+  // Check immediately after a lost stream, then use the existing poll and
+  // focus/online refreshes to follow the same turn or task without resending.
+  const interruptedKey = messages.filter(m => needsTaskRecovery(m) || m.reply_recovery)
+    .map(m => m.id).join(',');
   useEffect(() => {
-    if (!isGenerating && messagesRef.current.some(needsTaskRecovery)) {
+    if (!isGenerating && interruptedKey) {
       refreshMessages(activeId);
     }
-  }, [activeId, isGenerating, refreshMessages, interruptedTasksKey]);
+  }, [activeId, isGenerating, refreshMessages, interruptedKey]);
 
   // Completed research can publish a final answer while this page is idle.
   // Re-fetch the active transcript without replacing an in-flight stream.
@@ -836,6 +836,14 @@ export function useChat() {
             task: null,
             approval: null,
           });
+        } else if (terminal.kind === 'interrupted') {
+          if (durableTaskId) recoverTask(full);
+          else if (bookingTurn) recoverBooking();
+          else updateAssistant({
+            content: sanitizeAssistantText(full),
+            streaming: false,
+            reply_recovery: terminal.message,
+          });
         } else if (terminal.kind === 'error') {
           smoother.cancel();
           if (durableTaskId && terminal.task_id === durableTaskId && terminal.task_status === 'failed') {
@@ -939,7 +947,7 @@ export function useChat() {
     const lastAssistant = [...messages].reverse().find(
       (m) => m.role === 'assistant'
     );
-    if (needsTaskRecovery(lastAssistant)) {
+    if (needsTaskRecovery(lastAssistant) || lastAssistant?.reply_recovery) {
       return refreshMessages(activeId);
     }
     if (!lastUser || !lastAssistant || !lastAssistant.error) return;

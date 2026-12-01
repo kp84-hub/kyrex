@@ -271,9 +271,12 @@ export default function Message({ message, conversationId, onRetry, isLastAssist
         {message.task_recovery && !message.connection_interrupted && <div className="message-cancelled" role="status">
           Checking the existing task’s saved result; no new task will be started.
         </div>}
-        {(message.error || message.connection_interrupted || message.task_recovery) && isLastAssistant && !message.streaming && onRetry && (
+        {message.reply_recovery && <div className="message-cancelled" role="status">{message.reply_recovery}</div>}
+        {(message.error || message.connection_interrupted || message.task_recovery || message.reply_recovery)
+            && isLastAssistant && !message.streaming && onRetry && (
           <button type="button" className="retry-btn" onClick={onRetry}>
-            {message.connection_interrupted || message.task_recovery ? 'Check status' : 'Retry'}
+            {message.reply_recovery ? 'Check for reply'
+              : message.connection_interrupted || message.task_recovery ? 'Check status' : 'Retry'}
           </button>
         )}
         {message.streaming && !message.content && !message.developer_result && (

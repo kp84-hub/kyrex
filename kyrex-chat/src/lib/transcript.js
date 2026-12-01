@@ -5,11 +5,20 @@ export const needsTaskRecovery = message => Boolean(message?.connection_interrup
 // messages already visible in the same conversation.
 export function reconcileTranscript(current, incoming) {
   const byId = new Map(incoming.map(message => [message.id, message]));
+  // Recover by exact request ID even when an older optimistic message blocks
+  // a full transcript refresh. Another turn's reply cannot resolve this one.
+  if (current.some(message => message.reply_recovery)) {
+    current = current.map(message => {
+      if (!message.reply_recovery) return message;
+      const stored = byId.get(message.id);
+      return stored?.role === 'assistant' ? stored : message;
+    });
+  }
   const visibleIds = new Map();
   const pending = [];
   for (const message of current) {
     let stored = byId.get(message.persisted_id || message.id) || byId.get(message.id);
-    if (!stored && message.role === 'assistant' && message.turn_user_id && !needsTaskRecovery(message)) {
+    if (!stored && message.role === 'assistant' && message.turn_user_id && !needsTaskRecovery(message) && !message.reply_recovery) {
       // Bot tasks and specialized connector replies can persist under a
       // task/result id instead of the ordinary turn-assistant id. Match only
       // inside this request's turn, never against another identical reply.
@@ -21,10 +30,9 @@ export function reconcileTranscript(current, incoming) {
       }
     }
     if (!stored) {
-      // A disconnected viewer still owns a durable task. Keep its bubble
-      // until that task's saved result arrives, while allowing other results
-      // to refresh around it. Never mistake a user-only snapshot for failure.
-      if (needsTaskRecovery(message)) {
+      // Keep the interrupted bubble while its reply is missing from the
+      // transcript, and allow other saved replies to refresh around it.
+      if (needsTaskRecovery(message) || message.reply_recovery) {
         pending.push(message);
         continue;
       }
