@@ -165,11 +165,16 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg, prevKeyTime time.Time) (Model, tea.C
 		return m, tea.Quit, true
 	}
 
+	if m._manualPasteActive {
+		m.handleManualPasteKey(msg)
+		return m, nil, true
+	}
+
 	// Strip mouse tracking escape codes that may leak through as KeyMsg events.
 	// Bubble Tea can tear an SGR 1006 report (ESC[<b;x;yM) into arbitrary
 	// fragments, so any run that looks like mouse data -- complete or partial,
 	// concatenated or ESC-less -- is dropped before it reaches the composer.
-	if msg.Type == tea.KeyRunes && len(msg.Runes) > 0 {
+	if !msg.Paste && msg.Type == tea.KeyRunes && len(msg.Runes) > 0 {
 		if isSGRMouseFragment(string(msg.Runes)) {
 			return m, nil, true
 		}
@@ -211,10 +216,10 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg, prevKeyTime time.Time) (Model, tea.C
 	}
 
 	// --- COMMAND PICKER: intercept keys while open or activate on "/" ---
-	if m._cmdPickerActive {
+	if m._cmdPickerActive && !msg.Paste && msg.Type != tea.KeyCtrlG {
 		return m.handleCommandPickerKey(msg)
 	}
-	if msg.Type == tea.KeyRunes && len(msg.Runes) > 0 {
+	if !msg.Paste && msg.Type == tea.KeyRunes && len(msg.Runes) > 0 {
 		value := m.Textarea.Value()
 		s := string(msg.Runes)
 		if value == "" && s == "/" {
@@ -361,7 +366,17 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg, prevKeyTime time.Time) (Model, tea.C
 		return m.handleSweepKey(msg)
 	}
 
+	if msg.Paste {
+		m.closeCommandPicker()
+		m.insertComposerPaste(string(msg.Runes))
+		return m, nil, true
+	}
+
 	switch msg.Type {
+	case tea.KeyCtrlG:
+		m.closeCommandPicker()
+		m._manualPasteActive = true
+		return m, nil, true
 	case tea.KeyCtrlD:
 		// Dump render metrics to file
 		if m._metrics != nil {
@@ -1281,36 +1296,17 @@ func (m Model) handleSetupSaveKey(msg tea.KeyMsg) (Model, tea.Cmd, bool) {
 }
 
 func (m Model) handleSubmit(msg tea.KeyMsg, prevKeyTime time.Time) (Model, tea.Cmd, bool) {
-	// Bubble Tea delivers bracketed paste content as one KeyRunes message.
-	// A separate KeyEnter is always a deliberate submit, regardless of timing.
-
-	// Use the real input buffer if present (paste-collapse feature).
-	// If the user pasted a large block, the textarea shows a placeholder
-	// like "[Pasted ~14 lines]". Reconstruct the actual message by
-	// replacing the placeholder with the accumulated real content.
-	var input string
-	if m._realInputBuffer != "" {
-		visible := m.Textarea.Value()
-		prefix := visible
-		suffix := ""
-		if idx := strings.Index(visible, "[Pasted ~"); idx >= 0 {
-			prefix = visible[:idx]
-			if endIdx := strings.Index(visible[idx:], "]"); endIdx >= 0 {
-				suffix = visible[idx+endIdx+1:]
-			}
-		}
-		input = strings.TrimSpace(prefix + m._realInputBuffer + suffix)
-		m._realInputBuffer = ""
-	} else {
-		input = strings.TrimSpace(m.Textarea.Value())
-	}
-	// Backstop for any ingestion path: raw \r in History reaches the terminal
-	// via the viewport and overprints the sidebar (cursor jumps to column 0).
-	input = strings.ReplaceAll(input, "\r\n", "\n")
-	input = strings.ReplaceAll(input, "\r", "\n")
+	prompt := m.composerText()
+	input := strings.TrimSpace(prompt)
 	if input == "" {
 		return m, nil, true
 	}
+	if m._interruptPending && m.IsThinking {
+		m.Toast = "Waiting for engine to cancel..."
+		m.ToastEnd = time.Now().Add(2 * time.Second)
+		return m, nil, true
+	}
+	m._composerPastes = nil
 
 	// ── Race Wizard: intercept submissions while wizard is active ──
 	if m._raceWizardStep > 0 {
@@ -1839,29 +1835,25 @@ func (m Model) handleSubmit(msg tea.KeyMsg, prevKeyTime time.Time) (Model, tea.C
 	// Re-enable engine messages for the new request
 	m._suppressEngine = false
 	if m._interruptPending {
-		if !m.IsThinking {
-			// Engine already done — safe to clear
-			m.IsSending = false
-			m._interruptPending = false
-		} else {
-			m.Toast = "Waiting for engine to cancel..."
-			m.ToastEnd = time.Now().Add(2 * time.Second)
-			return m, nil, true
-		}
+		m.IsSending = false
+		m._interruptPending = false
+	}
+	msgType := "chat"
+	content := prompt
+	if strings.HasPrefix(input, "/") {
+		msgType = "command"
+		content = input
 	}
 	if m.SendFunc != nil {
-		msgType := "chat"
-		if strings.HasPrefix(input, "/") {
-			msgType = "command"
-		}
 		m.SendFunc(map[string]string{
 			"type":    msgType,
-			"content": input,
+			"content": content,
 		})
 	}
+
 	// Flag this as a real first chat message (not a slash command) — the
 	// splash screen exits on this flag, not on len(m.History) > 0.
-	if !strings.HasPrefix(input, "/") {
+	if msgType == "chat" {
 		m.HasSentFirstMessage = true
 		if m.Width >= 110 {
 			m.ShowSidebar = true
@@ -1870,7 +1862,7 @@ func (m Model) handleSubmit(msg tea.KeyMsg, prevKeyTime time.Time) (Model, tea.C
 	}
 	m.IsSending = true
 	m._sendingTick = 0
-	m.History = append(m.History, "> "+input)
+	m.History = append(m.History, "> "+content)
 	m.resetTurnState()
 	m._viewportDirty = true
 	m.Viewport.SetContent(m.FullViewportContent(m.Viewport.Width))

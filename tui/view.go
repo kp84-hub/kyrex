@@ -89,11 +89,11 @@ func formatWithCommas(n int) string {
 func normalFooterHint(width int) string {
 	switch {
 	case width < 60:
-		return "Ctrl+B sidebar • Ctrl+T density • / commands"
+		return "Ctrl+B sidebar • Ctrl+T density • Ctrl+G paste • / commands"
 	case width < 90:
-		return "Ctrl+B sidebar • Ctrl+Y copy • Ctrl+T density • / commands"
+		return "Ctrl+B sidebar • Ctrl+Y copy • Ctrl+T density • Ctrl+G paste • / commands"
 	default:
-		return "Ctrl+B sidebar • Ctrl+Y copy • Esc interrupt • Ctrl+T density • / commands"
+		return "Ctrl+B sidebar • Ctrl+Y copy • Esc interrupt • Ctrl+T density • Ctrl+G paste • / commands"
 	}
 }
 
@@ -520,7 +520,7 @@ func (m *Model) RenderFullScreenSplash() string {
 	// Dim hotkey hints beneath the input box — real commands/keybindings only.
 	hintLine := lipgloss.NewStyle().
 		Foreground(darkgrey).
-		Render("Type / for commands — /setup /model /race /consult")
+		Render("Type / for commands • Ctrl+G paste")
 	block = append(block, "", hintLine)
 
 	contentBlock := lipgloss.JoinVertical(lipgloss.Center, block...)
@@ -714,6 +714,10 @@ func (m Model) View() string {
 	}
 	if m.isEditApproval() {
 		return m.renderEditApproval()
+	}
+	if m._manualPasteActive && m.ConfirmID == "" {
+		return lipgloss.NewStyle().Width(m.Width).Render(
+			fmt.Sprintf("Paste mode · %d bytes\n%s", len(m._manualPasteText), manualPasteHint))
 	}
 
 	// ── Full-screen landing page when no conversation history exists ──

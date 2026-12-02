@@ -142,8 +142,8 @@ func (m Model) handleTextareaMouse(msg tea.MouseMsg) (Model, tea.Cmd, bool) {
 				m._textareaDrag = false
 				// Try to get selected text from textarea
 				// (textarea selection is handled by the component internally)
-				val := strings.TrimSpace(m.Textarea.Value())
-				if val != "" {
+				val := m.composerText()
+				if strings.TrimSpace(val) != "" {
 					clipboard.WriteAll(val)
 					m.Toast = "Input copied to clipboard"
 					m.ToastEnd = time.Now().Add(2 * time.Second)

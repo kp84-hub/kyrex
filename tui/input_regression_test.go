@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -103,8 +104,8 @@ func TestBracketedPasteThenSeparateEnterSubmits(t *testing.T) {
 	if len(*calls) != 1 {
 		t.Fatalf("separate Enter after paste did not submit: calls=%d", len(*calls))
 	}
-	if len(m.History) == 0 || m._realInputBuffer != "" {
-		t.Fatalf("paste buffer was not submitted and cleared: history=%q buffer=%q", m.History, m._realInputBuffer)
+	if len(m.History) == 0 || len(m._composerPastes) != 0 {
+		t.Fatalf("paste buffer was not submitted and cleared: history=%q pastes=%v", m.History, m._composerPastes)
 	}
 }
 
@@ -149,4 +150,89 @@ func TestPhysicalEnterIsDistinctFromPastedNewline(t *testing.T) {
 	if payload["content"] != text {
 		t.Fatalf("physical Enter changed pasted newline content: got %#v", payload["content"])
 	}
+}
+
+func TestPlainInputPreservesLongChunksAndSpacesInOrder(t *testing.T) {
+	m, calls := inputTestModel()
+	first := "uninterrupted-long-input-chunk"
+	last := "another-uninterrupted-long-input-chunk"
+	spaces := strings.Repeat(" ", 100)
+	m = composerKey(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(first)})
+	for range spaces {
+		m = composerKey(m, tea.KeyMsg{Type: tea.KeySpace, Runes: []rune{' '}})
+	}
+	m = composerKey(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(last)})
+	m = composerKey(m, tea.KeyMsg{Type: tea.KeyEnter})
+	assertComposerSubmission(t, *calls, first+spaces+last)
+}
+
+func TestBracketedPastesPreserveWhitespaceAtTheirInsertionPoints(t *testing.T) {
+	m, calls := inputTestModel()
+	code := strings.Repeat(" ", 100) + "while ready:\r\n\twork()\r\n  "
+	short := "\tlast\n"
+
+	m = composerKey(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("after")})
+	m = composerKey(m, tea.KeyMsg{Type: tea.KeyHome})
+	m = composerKey(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(code), Paste: true})
+	m = composerKey(m, tea.KeyMsg{Type: tea.KeyEnd})
+	m = composerKey(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(short), Paste: true})
+	if len(*calls) != 0 {
+		t.Fatal("pasting submitted the prompt")
+	}
+	m = composerKey(m, tea.KeyMsg{Type: tea.KeyEnter})
+	assertComposerSubmission(t, *calls, normalizeComposerText(code)+"after"+short)
+	if got := m.composerText(); got != "" {
+		t.Fatalf("draft after sending = %q; want empty", got)
+	}
+}
+
+func TestManualPasteNewlinesWaitForExplicitSubmit(t *testing.T) {
+	m, calls := inputTestModel()
+	m = composerKey(m, tea.KeyMsg{Type: tea.KeyCtrlG})
+	m = composerKey(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("example")})
+	m = composerKey(m, tea.KeyMsg{Type: tea.KeyEnter})
+	m = composerKey(m, tea.KeyMsg{Type: tea.KeyCtrlJ})
+	m = composerKey(m, tea.KeyMsg{Type: tea.KeyTab})
+	m = composerKey(m, tea.KeyMsg{Type: tea.KeySpace})
+	m = composerKey(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("body")})
+	m = composerKey(m, tea.KeyMsg{Type: tea.KeyEnter})
+	m = composerKey(m, tea.KeyMsg{Type: tea.KeyCtrlG})
+	if m._manualPasteActive || len(*calls) != 0 {
+		t.Fatal("ending manual paste must return to the draft without sending")
+	}
+	if got := m.composerText(); got != "example\n\t body\n" {
+		t.Fatalf("captured clipboard = %q", got)
+	}
+	m = composerKey(m, tea.KeyMsg{Type: tea.KeyEnter})
+	assertComposerSubmission(t, *calls, "example\n\t body\n")
+}
+
+func composerKey(m Model, key tea.KeyMsg) Model {
+	next, _ := m.Update(key)
+	return next.(Model)
+}
+
+func assertComposerSubmission(t *testing.T, calls []interface{}, want string) {
+	t.Helper()
+	if len(calls) != 1 {
+		t.Fatalf("expected one submission, got %d", len(calls))
+	}
+	payload, ok := calls[0].(map[string]string)
+	if !ok || payload["type"] != "chat" || payload["content"] != want {
+		t.Fatalf("submission = %#v, want chat with %q", calls[0], want)
+	}
+}
+
+func TestCancelManualPasteKeepsExistingDraft(t *testing.T) {
+	m, calls := inputTestModel()
+	for _, key := range []tea.KeyMsg{
+		{Type: tea.KeyRunes, Runes: []rune("original draft")},
+		{Type: tea.KeyCtrlG},
+		{Type: tea.KeyRunes, Runes: []rune("discard this")},
+		{Type: tea.KeyEsc},
+		{Type: tea.KeyEnter},
+	} {
+		m = composerKey(m, key)
+	}
+	assertComposerSubmission(t, *calls, "original draft")
 }
