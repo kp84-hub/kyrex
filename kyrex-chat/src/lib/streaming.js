@@ -19,6 +19,13 @@
 
 import { sanitizeAssistantText } from './sanitize.js';
 
+export class ChatTransportError extends Error {}
+
+const interrupted = {
+  kind: 'interrupted',
+  message: 'Chat lost the connection before the reply completed.',
+};
+
 function readableError(err) {
   // Human-readable, no stack traces.
   if (err instanceof Error) return err.message || 'Request failed';
@@ -28,7 +35,7 @@ function readableError(err) {
 // Consumes an SSE stream (async iterator of parsed events) and drives the
 // provided callbacks. Resolves with { full, terminal } where terminal is one
 // of: {kind:'done', content, conversationId} | {kind:'cancelled', content} |
-// {kind:'error', message} | {kind:'aborted', content} (local transport abort).
+// {kind:'error', message} | {kind:'interrupted', message} | {kind:'aborted', content}.
 export async function consumeStream(stream, handlers = {}) {
   let full = '';
   let terminal = null;
@@ -107,15 +114,14 @@ export async function consumeStream(stream, handlers = {}) {
     if (err && err.name === 'AbortError') {
       // Local transport abort (browser-side cancel fallback): keep partial.
       terminal = { kind: 'aborted', content: sanitizeAssistantText(full) };
+    } else if (err instanceof ChatTransportError) {
+      terminal = interrupted;
     } else {
       terminal = { kind: 'error', message: readableError(err) };
     }
   }
 
-  if (!terminal) terminal = {
-    kind: 'error',
-    message: 'Chat connection ended before the reply completed. Any partial reply is preserved. Check this conversation before retrying an action.',
-  };
+  if (!terminal) terminal = interrupted;
   if (terminal.kind === 'done' && !terminal.content.trim() && !hasResultCard && !terminal.email_draft?.id && !terminal.workout_report?.sessions?.length && !terminal.sleep_report?.sources?.length) {
     terminal = { kind: 'error', message: 'Chat finished without a reply. Check this conversation before retrying an action.' };
   }

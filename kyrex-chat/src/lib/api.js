@@ -1,5 +1,7 @@
 // api.js — Kyrex Chat backend client.
 
+import { ChatTransportError } from './streaming.js';
+
 const BASE = '/api';
 
 export async function webSearchRequest(method = 'GET', body) {
@@ -590,13 +592,22 @@ export function streamChat(conversationId, message, requestId, workspaceId, imag
     payload.workspace_id = workspaceId;
   }
 
+  async function readTransport(operation) {
+    try {
+      return await operation;
+    } catch (err) {
+      controller.signal.throwIfAborted();
+      throw new ChatTransportError('Chat connection interrupted.', { cause: err });
+    }
+  }
+
   async function* stream() {
-    const resp = await fetch(`${BASE}/chat`, {
+    const resp = await readTransport(fetch(`${BASE}/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
       signal: controller.signal,
-    });
+    }));
 
     if (!resp.ok) {
       let detail = resp.statusText;
@@ -616,7 +627,7 @@ export function streamChat(conversationId, message, requestId, workspaceId, imag
     let buffer = '';
 
     while (true) {
-      const { done, value } = await reader.read();
+      const { done, value } = await readTransport(reader.read());
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
 
