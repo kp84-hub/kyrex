@@ -522,6 +522,12 @@ func (m *Model) RenderFullScreenSplash() string {
 		Foreground(darkgrey).
 		Render("Type / for commands • Ctrl+G paste")
 	block = append(block, "", hintLine)
+	if status := m.attachmentStatus(); status != "" {
+		block = append(block, lipgloss.NewStyle().Foreground(accent).Render(status))
+	}
+	if m.Toast != "" {
+		block = append(block, toastStyle.MaxWidth(inputWidth).Render(m.Toast))
+	}
 
 	contentBlock := lipgloss.JoinVertical(lipgloss.Center, block...)
 
@@ -781,11 +787,12 @@ func (m Model) View() string {
 			mainContent = lipgloss.NewStyle().Padding(1, 2).Render(overlay)
 		}
 
-		var toast string
-		if m.Toast != "" {
-			toast = toastStyle.Render(m.Toast)
+		notice := m.Toast
+		if notice == "" {
+			notice = m.attachmentStatus()
 		}
-		if toast != "" {
+		toast := toastStyle.MaxWidth(m.Width).Render(notice)
+		if notice != "" {
 			return lipgloss.JoinVertical(lipgloss.Left, mainContent, toast, textareaFocusedStyle.Width(m.Width).Render(m.Textarea.View()))
 		}
 		return lipgloss.JoinVertical(lipgloss.Left, mainContent, textareaFocusedStyle.Width(m.Width).Render(m.Textarea.View()))
@@ -1085,7 +1092,8 @@ func (m Model) View() string {
 		toast = toastStyle.Render(m.Toast)
 	}
 
-	footerKey := fmt.Sprintf("%s|%s|%d|%d|%v|%v|%d|%s|%v", m.Phase, m.LLMInfo, m.Width, m.Height, m.IsThinking, m._timerActive, m.Timer, m.Toast, m.AutoApprove)
+	attachmentStatus := m.attachmentStatus()
+	footerKey := fmt.Sprintf("%s|%s|%d|%d|%v|%v|%d|%s|%v|%s", m.Phase, m.LLMInfo, m.Width, m.Height, m.IsThinking, m._timerActive, m.Timer, m.Toast, m.AutoApprove, attachmentStatus)
 	var footer string
 	if footerKey != m._cachedFooterKey {
 		phase := ""
@@ -1125,7 +1133,7 @@ func (m Model) View() string {
 		// lipgloss v1.1.0 applies Padding on top of Width, so Width(m.Width)
 		// would yield a final line of m.Width+2.
 		footerContent := fitMetaLine(
-			[]string{phase, brand, modelInfo, liveWarning, dims, sending, timerDisplay, hint},
+			[]string{phase, brand, attachmentStatus, modelInfo, liveWarning, dims, sending, timerDisplay, hint},
 			" ",
 			m.Width-2,
 		)

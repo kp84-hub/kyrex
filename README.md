@@ -141,6 +141,15 @@ A keyboard-driven text interface optimized for terminal use:
 - Paste burst detection (large pastes show "[Pasted ~N lines]" placeholder)
 - Mouse support (toggleable)
 
+Use `/attach notes.txt` to queue a UTF-8 text file for your next chat
+message. Use `/attach "notes for Kyrex.txt"` for a path with spaces. Relative
+paths start in the project folder where you launched `kx`. Absolute paths and
+`~/` paths can point to files elsewhere on the machine running the TUI.
+
+Repeat `/attach` to queue more files, up to 128 KiB total. Run `/attach` without a
+path to list the queued files, or `/detach` to clear them. Sending the next chat
+message gives the text to the configured model as part of that message.
+
 ### Kyrex IDE (Tauri + React)
 
 A full desktop application built with Tauri, React, TypeScript, and Monaco Editor:
