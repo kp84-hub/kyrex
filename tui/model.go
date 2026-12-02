@@ -473,6 +473,7 @@ type Model struct {
 
 	_lastKeyTime time.Time
 
+	_textAttachments   []textAttachment
 	_composerPastes    []composerPaste
 	_manualPasteActive bool
 	_manualPasteText   []byte

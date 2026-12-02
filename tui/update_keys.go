@@ -50,7 +50,7 @@ func isSGRMouseFragment(s string) bool {
 var availableCommands = []string{
 	"/new", "/branch", "/checkout", "/tree", "/undo", "/bookmark",
 	"/export", "/skill", "/spawn", "/mcp", "/mcp-browse", "/model", "/help", "/setup", "/autoapprove", "/race", "/consult",
-	"/quiet", "/verbose",
+	"/quiet", "/verbose", "/attach", "/detach",
 }
 
 // filterCommands returns commands that start with the given input (case-insensitive).
@@ -1306,7 +1306,11 @@ func (m Model) handleSubmit(msg tea.KeyMsg, prevKeyTime time.Time) (Model, tea.C
 		m.ToastEnd = time.Now().Add(2 * time.Second)
 		return m, nil, true
 	}
+	draft, pastes := m.Textarea.Value(), m._composerPastes
 	m._composerPastes = nil
+	if m._raceWizardStep == 0 && m._consultWizardStep == 0 && m.handleAttachments(input) {
+		return m, nil, true
+	}
 
 	// ── Race Wizard: intercept submissions while wizard is active ──
 	if m._raceWizardStep > 0 {
@@ -1572,6 +1576,7 @@ func (m Model) handleSubmit(msg tea.KeyMsg, prevKeyTime time.Time) (Model, tea.C
 
 	// Handle /new locally — clear conversation history and reset state
 	if input == "/new" {
+		m._textAttachments = nil
 		// Notify the Python engine to actually reset its session file
 		if m.SendFunc != nil {
 			m.SendFunc(map[string]string{
@@ -1844,11 +1849,30 @@ func (m Model) handleSubmit(msg tea.KeyMsg, prevKeyTime time.Time) (Model, tea.C
 		msgType = "command"
 		content = input
 	}
+	historyContent := content
+	withAttachments := msgType == "chat" && len(m._textAttachments) > 0
+	if withAttachments {
+		content = m.promptWithTextAttachments(prompt)
+		historyContent += "\n[Attached: " + m.attachmentNames() + "]"
+	}
 	if m.SendFunc != nil {
-		m.SendFunc(map[string]string{
+		err := m.SendFunc(map[string]string{
 			"type":    msgType,
 			"content": content,
 		})
+		if withAttachments && err != nil {
+			m._composerPastes = pastes
+			m.Textarea.SetValue(draft)
+			m.applyLayout(m.recalculateLayout())
+			m.attachmentNotice("Could not send message. The draft and attachments are still here.")
+			return m, nil, true
+		}
+		if err == nil {
+			command, _, _ := strings.Cut(input, " ")
+			if withAttachments || command == "/clear" || command == "/checkout" || command == "/branch" {
+				m._textAttachments = nil
+			}
+		}
 	}
 
 	// Flag this as a real first chat message (not a slash command) — the
@@ -1862,7 +1886,7 @@ func (m Model) handleSubmit(msg tea.KeyMsg, prevKeyTime time.Time) (Model, tea.C
 	}
 	m.IsSending = true
 	m._sendingTick = 0
-	m.History = append(m.History, "> "+content)
+	m.History = append(m.History, "> "+historyContent)
 	m.resetTurnState()
 	m._viewportDirty = true
 	m.Viewport.SetContent(m.FullViewportContent(m.Viewport.Width))
