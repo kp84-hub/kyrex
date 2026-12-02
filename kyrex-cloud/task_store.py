@@ -649,28 +649,32 @@ class CloudTaskStore:
             return self._calendar_create_locked(owner, conversation_id, identity)
 
     def latest_active_task_for_conversation(
-        self, conversation_id: str
+        self, conversation_id: str, chat_id: Optional[str] = None, *,
+        include_delegated: bool = True,
     ) -> Optional[dict]:
         """Newest NON-TERMINAL task linked to *conversation_id*, or ``None``.
 
-        Durable-only: reads the ``tasks`` table and nothing else. The Chat
-        sidebar uses it to advertise a conversation's active work (queued /
-        running / awaiting_approval) for exactly as long as the store says so
-        — a terminal (or absent) task is never active work, so the line can
-        clear without any synthesized state.
+        The Chat sidebar excludes incoming delegations here because it shows
+        them in the conversation that requested the work.
         """
         cid = str(conversation_id or "").strip()
         if not cid:
             return None
         placeholders = ", ".join("?" for _ in NONTERMINAL_STATUSES)
+        predicates = ["conversation_id = ?", f"status IN ({placeholders})"]
+        params = [cid, *NONTERMINAL_STATUSES]
+        if chat_id is not None:
+            predicates.append("chat_id = ?")
+            params.append(chat_id)
+        if not include_delegated:
+            predicates.append("(parent_delegation_id IS NULL OR parent_delegation_id = '')")
         with self._lock:
-            rows = self._conn.execute(
-                f"{_TASK_SELECT} WHERE conversation_id = ? "
-                f"AND status IN ({placeholders}) "
+            row = self._conn.execute(
+                f"{_TASK_SELECT} WHERE {' AND '.join(predicates)} "
                 "ORDER BY created_at DESC, rowid DESC LIMIT 1",
-                (cid, *NONTERMINAL_STATUSES),
-            ).fetchall()
-        return self._row_to_task(rows[0]) if rows else None
+                params,
+            ).fetchone()
+        return self._row_to_task(row) if row is not None else None
 
     def tasks_for_conversation(
         self, conversation_id: str, chat_id: str

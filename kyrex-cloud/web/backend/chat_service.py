@@ -2587,9 +2587,10 @@ def _conversation_activity(user: str, conversation_id: str) -> Optional[dict]:
     except Exception:
         pass
 
-    # 2. An ordinary Bot task running in the conversation.
+    # 2. Direct work in this Bot chat. Incoming delegations have an activity
+    # line in the coordinator's chat.
     try:
-        task = store.latest_active_task_for_conversation(cid)
+        task = store.latest_active_task_for_conversation(cid, user, include_delegated=False)
     except Exception:
         task = None
     if task is not None and str(task.get("status") or "") in _ACTIVE_STATUSES:

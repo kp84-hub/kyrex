@@ -215,6 +215,42 @@ def test_actual_chat_and_sidebar_project_alerts_without_a_new_owner_turn(f, monk
     assert json.loads(f.chat._conv_path('alice', f.coordinator).read_text())['messages'] == []
 
 
+def test_sidebar_shows_delegated_activity_only_in_coordinator(f, monkeypatch):
+    import chat_service
+
+    target = 'a' * 32
+    f.chat._conv_path('alice', target).write_text(json.dumps({
+        'conversation_id': target, 'bot_id': 'bot-a', 'messages': [],
+    }))
+    monkeypatch.setattr(chat_service, '_conv_path', f.chat._conv_path)
+    monkeypatch.setattr(chat_service, '_user_dir', lambda owner: f.chat._conv_path(owner, target).parent)
+    monkeypatch.setattr(chat_service, '_task_store', lambda: f.tasks)
+
+    direct_task = f.task(text='A direct request to the specialist')
+    delegation = f.tasks.create_delegation(
+        owner='alice', coordinator_bot_id='coordinator', target_bot_id='bot-a',
+        task_text='Check the calendar', parent_conversation_id=f.coordinator, status='queued',
+    )
+    delegated_task = f.tasks.submit(
+        'alice-session', 'Check the calendar', chat_id='alice', bot_id='bot-a',
+        conversation_id=target, parent_delegation_id=delegation, resolve_bot=False,
+    )
+    f.tasks.set_delegation_status(delegation, 'running', task_id=delegated_task)
+    f.tasks.set_status(delegated_task, 'running')
+
+    def sidebar_activity():
+        return {row['conversation_id']: row['activity']
+                for row in chat_service.list_conversations('alice')}
+
+    assert sidebar_activity()[target]['task_id'] == direct_task
+    f.tasks.set_status(direct_task, 'cancelled')
+    activity = sidebar_activity()
+    assert activity[target] is None
+    assert activity[f.coordinator]['task_id'] == delegated_task
+    assert activity[f.coordinator]['kind'] == 'delegation'
+    assert f.tasks.latest_active_task_for_conversation(target)['task_id'] == delegated_task
+
+
 def test_notification_settings_explain_destination_and_ambiguity_without_foreign_metadata(f, monkeypatch):
     monkeypatch.setattr(relay.bots, 'load_bots', lambda: f.registry)
     f.registry['foreign'] = {**f.registry['coordinator'], 'id': 'foreign', 'owner': 'bob', 'name': 'PRIVATE FOREIGN BOT'}
