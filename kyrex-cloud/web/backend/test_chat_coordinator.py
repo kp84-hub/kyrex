@@ -630,6 +630,60 @@ def test_old_delegation_frames_cannot_turn_an_empty_model_answer_into_success(mo
     assert [m['role'] for m in saved['messages']] == ['user']
 
 
+@pytest.mark.parametrize('request_text, message, error', [
+    ('Hi', 'Hey! What can I help with?', None),
+    ('I just check it thanks', 'You’re welcome.', 'network error'),
+])
+def test_short_coordinator_turn_has_a_saved_reply_when_model_returns_nothing(
+        monkeypatch, request_text, message, error):
+    _bot('chief', owner='alice', policy=chat_service.serve.COORDINATOR_PRESET)
+    conv = chat_service.create_conversation('alice', bot_id='chief')
+
+    class EmptyEngine(_StubSession):
+        def run_turn(self, text, on_token, cancel_check=None):
+            return '', error
+
+    monkeypatch.setattr(chat_service, 'EngineSession', EmptyEngine)
+    cid = conv['conversation_id']
+    frames = asyncio.run(_frames(chat_service.stream_chat('alice', cid, request_text)))
+    assert _terminal(frames)['status'] == 'complete'
+    assert _terminal(frames)['content'] == message
+    assert chat_service.get_conversation('alice', cid)['messages'][-1]['content'] == message
+
+
+def test_empty_coordinator_reply_delivers_only_this_turns_saved_calendar_result(monkeypatch):
+    _bot('chief', owner='alice', policy=chat_service.serve.COORDINATOR_PRESET)
+    cid = chat_service.create_conversation('alice', bot_id='chief')['conversation_id']
+    store = chat_service._task_store()
+    request_text = 'What time is dance over today'
+    saved_tasks = []
+
+    class EmptyEngine(_StubSession):
+        def run_turn(self, text, on_token, cancel_check=None):
+            for turn, end in [('previous', '6:00 PM'), ('turn-ask-user', '7:30 PM'),
+                              ('turn-ask-user', '7:30 PM')]:
+                did = store.create_delegation(owner='alice', coordinator_bot_id='chief',
+                    target_bot_id='calendar-bot', parent_conversation_id=cid, parent_task_id=turn,
+                    executor_prefix='calendar', task_text='calendar: today', status='queued')
+                tid = store.submit('calendar-bot', 'calendar: today', executor_prefix='calendar',
+                    bot_id='calendar-bot', chat_id='alice', conversation_id=cid, parent_delegation_id=did)
+                store.set_delegation_status(did, 'queued', task_id=tid)
+                store.complete(tid, {'status': 'no_changes', 'mode': 'calendar', 'window': 'today',
+                    'count': 1, 'final_response': f'**Today** · 1 event\n\n- 6:45 PM–{end} — Dance'})
+                if turn == 'turn-ask-user':
+                    saved_tasks.append(did)
+            return '', None
+
+    monkeypatch.setattr(chat_service, 'EngineSession', EmptyEngine)
+    frames = asyncio.run(_frames(chat_service.stream_chat('alice', cid, request_text, request_id='ask')))
+    assert _terminal(frames)['status'] == 'complete'
+    assert _terminal(frames)['content'] == 'Dance ends at 7:30 PM.'
+    assert all(store.get_delegation(did)['relayed_at'] for did in saved_tasks)
+    chat_service.sync_delegated_work('alice', cid)
+    messages = chat_service.get_conversation('alice', cid)['messages']
+    assert [m['content'] for m in messages].count('Dance ends at 7:30 PM.') == 1
+
+
 @pytest.mark.parametrize('status', ['queued', 'done', 'failed'])
 def test_empty_coordinator_reply_reports_this_turns_email_status(monkeypatch, status):
     _bot('chief', owner='alice', policy=chat_service.serve.COORDINATOR_PRESET)
