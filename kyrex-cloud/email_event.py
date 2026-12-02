@@ -696,6 +696,78 @@ def event_intent_args(facts: dict):
     return (title, event_date, start, end, False)
 
 
+_ANSWER_TITLE_RE = re.compile(
+    r"^(?:the\s+)?(?P<title>.+?)\s+(?:is scheduled|is|will be held|will be|"
+    r"will take place|takes place)\s+", re.I)
+_ANSWER_TIME = r"\d{1,2}(?::\d{2})?"
+_ANSWER_MERIDIEM = r"[ap]\.?\s*m\.?"
+_ANSWER_RANGE_RE = re.compile(
+    rf"\b(?P<start>{_ANSWER_TIME})\s*(?P<start_mer>{_ANSWER_MERIDIEM})?"
+    rf"\s*(?:-|–|—|to)\s*(?P<end>{_ANSWER_TIME})\s*"
+    rf"(?P<end_mer>{_ANSWER_MERIDIEM})?(?!\w|:)", re.I)
+_ANSWER_LOCATION_RE = re.compile(
+    r"^\s*(?:in|at)\s+(?:the\s+)?(?P<location>[^\n;!?]+?)(?:\.(?:\s|$)|$)", re.I)
+_ANSWER_OTHER_ZONE_RE = re.compile(
+    r"\b(?:[PCM][SD]?T|UTC|GMT)\b|\b(?:Pacific|Central|Mountain) Time\b", re.I)
+
+
+def source_event_dates(body, date_header):
+    """Keep only bounded date evidence for a later answer-to-event handoff."""
+    dates, _ = _collect_dates(str(body or ""), _year_from_date_header(date_header))
+    return sorted(dates)[:32]
+
+
+def previous_event_facts(selected, messages, turn_id):
+    """Recover one timed event from the immediately preceding email answer.
+
+    The answer must cite the selected email and lead with one event whose date
+    occurs in that email. Later paragraphs can discuss other events or sources.
+    These facts prepare a review and do not authorize any Calendar write.
+    """
+    facts = selected.get("facts") or {}
+    subject = _clean(selected.get("subject"))
+    if not isinstance(facts, dict) or not facts.get("date_ambiguous") or not subject:
+        return None
+    for index in range(len(messages) - 1, 0, -1):
+        message = messages[index]
+        if message.get("role") == "user" and message.get("id") == turn_id:
+            previous = messages[index - 1]
+            break
+    else:
+        return None
+    if previous.get("role") != "assistant":
+        return None
+    answer = str(previous.get("content") or "").strip().replace("**", "").replace("__", "")
+    lead, separator, sources = answer.partition("\n\n")
+    if not separator or len(lead) > 1400 or subject.casefold() not in _clean(sources).casefold():
+        return None
+    dates, _ = _collect_dates(lead, None)
+    email_dates = selected.get("event_dates") or source_event_dates(facts.get("text"), selected.get("date"))
+    title = _ANSWER_TITLE_RE.match(lead)
+    if not title or len(dates) != 1 or not dates.issubset(email_dates):
+        return None
+    if _ANSWER_OTHER_ZONE_RE.search(lead):
+        return None
+    ranges = [match for match in _ANSWER_RANGE_RE.finditer(lead, title.end())
+              if match["start_mer"] or match["end_mer"]]
+    if len(ranges) != 1:
+        return None
+    times = ranges[0]
+    start_mer = times["start_mer"] or times["end_mer"]
+    end_mer = times["end_mer"] or times["start_mer"]
+    start, _ = _parse_time(f"{times['start']} {start_mer or ''}")
+    end, _ = _parse_time(f"{times['end']} {end_mer or ''}")
+    if not (start and end and start < end):
+        return None
+    place = _ANSWER_LOCATION_RE.match(lead[times.end():])
+    return {
+        "title": _bounded(title["title"], MAX_TITLE_CHARS),
+        "date": next(iter(dates)), "start": start, "end": end,
+        "location": _bounded(place["location"], MAX_LOCATION_CHARS) if place else None,
+        "all_day": False,
+    }
+
+
 def render_details(facts: dict) -> str:
     """A compact, readable rendering of the extracted facts (show-before-ask)."""
     facts = facts or {}

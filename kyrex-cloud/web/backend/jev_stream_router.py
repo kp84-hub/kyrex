@@ -507,9 +507,9 @@ def _submit_routed_email_calendar(chat_service, dev_bot, session, frame: dict,
     """Route the selected-email Calendar handoff through its existing safe path.
 
     Triggered ONLY by the existing bounded pronoun recognizer ("add that to my
-    calendar" etc.). The selected Gmail facts are read from the PARENT
-    conversation, reduced by the existing deterministic email_event helper,
-    validated by cal_writer, then submitted through ``email_calendar``. That
+    calendar" etc.). Resolve the event from the previous answer or the
+    selected email facts in the parent conversation, validate it with
+    cal_writer, and submit through ``email_calendar``. That
     executor still owns the mandatory exact-payload approval and the owner's
     Calendar-write connector scope. Bot role/Rift/provider are not permissions.
     """
@@ -550,7 +550,9 @@ def _submit_routed_email_calendar(chat_service, dev_bot, session, frame: dict,
         return False, {"error": (
             "I don't have a selected email to add. Read the email first, then "
             "ask me to add that to your calendar.")}
-    facts = selected.get("facts")
+    answer_event = email_event.previous_event_facts(
+        selected, conv.get("messages") or [], ctx.get("parent_task_id"))
+    facts = answer_event or selected.get("facts")
     if not isinstance(facts, dict) or not facts:
         return False, {"error": "The selected email has no validated event facts yet."}
     try:
@@ -574,6 +576,8 @@ def _submit_routed_email_calendar(chat_service, dev_bot, session, frame: dict,
         title, date, start, end, all_day = email_event.event_intent_args(facts)
         intent = cal_writer.build_intent(
             title, date, start, end, all_day=all_day)
+        if answer_event and answer_event["location"]:
+            intent = cal_writer.validate_intent({**intent, "location": answer_event["location"]})
     except Exception as exc:
         return False, {"error": str(exc)[:1000] or "The event could not be validated."}
 
