@@ -1,4 +1,4 @@
-"""Existing member bookings -> reviewed Calendar creates on CloudTaskStore.
+"""Existing member bookings and reviewed Calendar creates on CloudTaskStore.
 
 This module cannot prepare or submit a workout booking. Browser credentials
 stay in the enrolled profile; Calendar writes use the existing owner connector
@@ -93,7 +93,7 @@ def latest_selection(store, owner, conv):
         if (task.get('executor_prefix') == PREFIX and task.get('status') == 'done'
                 and latest.get('id') == 'task-' + task['task_id'] + '-result'):
             result = task.get('result') or {}
-            if result.get('verified_bookings') and result.get('bookings'):
+            if not result.get('morning_check') and result.get('verified_bookings') and result.get('bookings'):
                 return task
     return None
 
@@ -147,12 +147,22 @@ def request(text, conv, store, owner, *, now=None):
 
 
 def validate_task(value):
-    if (not isinstance(value, dict) or set(value) != {'operation', 'window', 'source_task'}
+    fields = {'operation', 'window', 'source_task'}
+    if isinstance(value, dict) and 'morning_time' in value:
+        fields.add('morning_time')
+    if (not isinstance(value, dict) or set(value) != fields
             or value['operation'] not in {'read', 'calendar'}
             or value['source_task'] is not None and not re.fullmatch(r'task-[\w-]{1,100}', str(value['source_task']))
             or value['operation'] == 'read' and value['source_task']):
         raise FlowError('Invalid member bookings task.')
     schema.parse(value['window'])
+    if 'morning_time' in value:
+        clock = value['morning_time']
+        first, last = (datetime.fromisoformat(value['window'][key]) for key in ('start', 'end'))
+        if (value['operation'] != 'read' or not isinstance(clock, str)
+                or not re.fullmatch(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]', clock)
+                or (last - first).days != 1):
+            raise FlowError('A morning booking check needs one class time on one day.')
     return value
 
 
@@ -164,15 +174,48 @@ def permitted(bot, operation):
         raise FlowError('This Bot restricts the requested connected operation.')
 
 
-def submit(user, bot, payload, store, conversation_id):
+def submit(user, bot, payload, store, conversation_id, *, task_id=None):
     import bots
+    from task_store import DuplicateTaskId
+
     validate_task(payload)
     if bot.get('owner') != user or not bots.is_running(bot):
         raise FlowError('Use one of your running Bots to read member bookings.')
     permitted(bot, 'browser:read')
-    return store.submit(session_key=bot['id'], bot_id=bot['id'], rift=bot.get('rift') or '',
-        chat_id=user, executor_prefix=PREFIX, task_text=json.dumps(payload),
-        conversation_id=conversation_id, resolve_bot=True)
+    if 'morning_time' in payload:
+        permitted(bot, 'glofox:read')
+    task_text = json.dumps(payload)
+    try:
+        return store.submit(session_key=bot['id'], bot_id=bot['id'], rift=bot.get('rift') or '',
+            chat_id=user, executor_prefix=PREFIX, task_text=task_text,
+            conversation_id=conversation_id, resolve_bot=True, task_id=task_id)
+    except DuplicateTaskId:
+        previous = store.get(task_id) or {}
+        if (previous.get('chat_id'), previous.get('bot_id'), previous.get('conversation_id'),
+                previous.get('executor_prefix'), previous.get('task_text')) != (
+                user, bot['id'], conversation_id, PREFIX, task_text):
+            raise FlowError('This request already belongs to a different booking check.') from None
+        return task_id
+
+
+def morning_result(rows, day, clock):
+    """Offer booking only for an upcoming available class and a complete member read."""
+    import glofox_api
+    import workout_class_reader
+
+    start = datetime.fromisoformat(f'{day}T{clock}').replace(tzinfo=schema.TZ)
+    label = f'{start:%-I:%M %p} Level 6 class'
+    booked = [row for row in rows if row['start'] == int(start.timestamp())]
+    if any(row['title'].casefold() == glofox_api.SCHEDULED_CLASS_NAME.casefold() for row in booked):
+        return f'Good morning! You’re already signed up for today’s {label}.', None
+    try:
+        slot = workout_class_reader.class_at(day, clock)
+    except glofox_api.GlofoxError:
+        return f'Good morning! I couldn’t verify an available {label} for today.', None
+    if any(row['event_id'] == slot['event_id'] for row in booked):
+        return f'Good morning! You’re already signed up for today’s {label}.', None
+    return (f'Good morning! I checked Glofox and you’re not signed up for today’s {label}. '
+            'Want me to prepare the booking?', {'date': day, 'time': clock})
 
 
 def read(owner, window, task_id, store, *, expected_binding=None):
@@ -270,7 +313,7 @@ def run_task(ctx, owner, text, task_id, conversation_id, send, *, on_progress=No
     write_attempted = False
     evidence = None
     payload = None
-    def reply(message, *, failed=False):
+    def reply(message, *, failed=False, morning_offer=None):
         count = len(created)
         if not failed and evidence is not None and payload['operation'] == 'read': count = len(evidence['bookings'])
         result = {'status': 'error' if failed else 'no_changes', 'mode': PREFIX,
@@ -278,6 +321,8 @@ def run_task(ctx, owner, text, task_id, conversation_id, send, *, on_progress=No
         if evidence is not None:
             result.update(verified_bookings=True, bookings=evidence['bookings'], window=evidence['window'],
                           identity=evidence['identity'], browser_binding=evidence['browser_binding'])
+        if payload and 'morning_time' in payload:
+            result.update(morning_check=True, morning_offer=morning_offer)
         if on_result: on_result(result)
         send(owner, message)
     try:
@@ -292,12 +337,19 @@ def run_task(ctx, owner, text, task_id, conversation_id, send, *, on_progress=No
                     or task.get('task_text') != text or task.get('status') != 'running' or task.get('cancel_requested')):
                 raise FlowError('The member-bookings task is unavailable or stopped.')
             permitted(live, 'browser:read')
+            if 'morning_time' in payload:
+                permitted(live, 'glofox:read')
             return live
         active()
         if on_progress: on_progress({'stage': 'member_bookings', 'message': 'Reading your confirmed Glofox bookings (no booking writes).'})
         evidence = read(owner, payload['window'], task_id, store)
         active()
         rows = evidence['bookings']
+        if 'morning_time' in payload:
+            message, offer = morning_result(rows, payload['window']['start'], payload['morning_time'])
+            active()
+            reply(message, morning_offer=offer)
+            return
         if payload['source_task']:
             source = store.get(payload['source_task']) or {}
             old = source.get('result') or {}
@@ -378,6 +430,9 @@ def run_task(ctx, owner, text, task_id, conversation_id, send, *, on_progress=No
         if payload and payload['operation'] == 'calendar':
             suffix = (f' Calendar events confirmed: {len(created)}. Check Calendar before trying again.'
                       if write_attempted else ' No calendar events were added.')
+        elif payload and 'morning_time' in payload:
+            detail = 'Good morning! I couldn’t verify your Level 6 signup. ' + detail
+            suffix = ''
         else:
             suffix = ' Your bookings were not changed.'
         reply(detail + suffix, failed=True)

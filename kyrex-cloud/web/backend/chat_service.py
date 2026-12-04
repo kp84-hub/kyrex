@@ -5109,6 +5109,44 @@ async def stream_chat(
         yield {"type": "status", "status": "complete", "content": answer}
         return
     import member_bookings
+    if (not fitness_read_only and selected_bot and selected_bot.get('owner') == user
+            and bots.is_running(selected_bot) and serve.coordinator_granted(selected_bot)
+            and workspace_id in (_WORKSPACE_UNSET, None, '') and not conv.get('workspace_id')):
+        import workout_morning_chat
+        if workout_morning_chat.greeting(user_content):
+            store = _task_store()
+            try:
+                morning = await asyncio.to_thread(workout_morning_chat.check_request,
+                    store, user, selected_bot, conversation_id, request_id)
+                if morning:
+                    payload, task_id = morning
+                    prior = next((m for m in conv['messages'] if turn_user_identity
+                                  and m.get('id') == turn_user_identity), None)
+                    if prior and prior.get('content') != user_content:
+                        raise ChatUnavailable('This request ID already belongs to another message.')
+                    if cancel_event is not None and cancel_event.is_set():
+                        yield {'type': 'status', 'status': 'cancelled', 'content': ''}
+                        return
+                    task_id = member_bookings.submit(
+                        user, selected_bot, payload, store, conversation_id, task_id=task_id)
+            except ValueError as exc:
+                raise ChatUnavailable(str(exc)) from None
+            if morning:
+                _append_message(user, conv, 'user', user_content, identity=turn_user_identity)
+                _write(user, conv)
+                async with contextlib.aclosing(_stream_existing_bot_task(
+                        user, conv, store, task_id, cancel_event)) as frames:
+                    async for frame in frames:
+                        yield frame
+                return
+        if workout_morning_chat.accepts(user_content):
+            offer = workout_morning_chat.booking_offer(_task_store(), user, selected_bot, conv)
+            if offer:
+                import workout_booking_chat
+                async for frame in workout_booking_chat.stream(user, conv, user_content, request_id,
+                        cancel_event, workspace_id, intent_sources=[user_content], intent_details=offer):
+                    yield frame
+                return
     try:
         bookings_request = (member_bookings.request(user_content, conv, _task_store(), user)
                             if member_bookings.candidate(user_content) else None)
