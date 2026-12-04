@@ -9,7 +9,6 @@ from contextlib import aclosing
 import chat_service as chat
 
 
-EXECUTOR = "coordinator_turn"
 WORKER_ID = f"chat-web-{uuid.uuid4().hex}"
 INTERRUPTED = "The Overwatcher reply was interrupted. Check this chat and its delegated work for any saved results."
 REPLY_CARDS = ('email_draft', 'workout_report', 'sleep_report', 'gmail_cleanup',
@@ -173,13 +172,11 @@ def project(owner, conv):
     if not conv.get('bot_id'):
         return conv
     try:
-        tasks = chat._task_store().tasks_for_conversation(conv['conversation_id'], owner)
+        tasks = chat._task_store().tasks_for_conversation(conv['conversation_id'], owner, coordinator_turns=True)
     except sqlite3.Error:
         return conv
     messages = list(conv.get('messages') or [])
     for task in tasks:
-        if task['executor_prefix'] != EXECUTOR:
-            continue
         request_id = task['run_id']
         aid, uid = f'turn-{request_id}-assistant', f'turn-{request_id}-user'
         result = task['result'] if isinstance(task['result'], dict) else {}

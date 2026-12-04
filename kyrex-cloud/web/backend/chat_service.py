@@ -2348,8 +2348,8 @@ def _recover_finished_bot_task_messages(user: str, conv: dict) -> dict:
 
     changed = False
     for task in tasks:
-        if task.get('executor_prefix') in ('chat_followup', 'coordinator_turn'):
-            continue  # These use their own same-thread presentation.
+        if task.get('executor_prefix') == 'chat_followup':
+            continue  # The due notice has its own same-thread projection.
         # Delegated outcomes have a separate one-time relay/summary path.
         # Recovering them here too creates both a raw task reply and a second
         # [Delegated] reply in the parent's transcript.
@@ -3996,7 +3996,7 @@ def _project_active_task_messages(user, conv):
         return conv
     messages = list(conv.get("messages") or [])
     for task in tasks:
-        if task.get("status") not in _ACTIVE_STATUSES or task.get('executor_prefix') == 'coordinator_turn':
+        if task.get("status") not in _ACTIVE_STATUSES:
             continue
         cleanup_ref = _gmail_cleanup_reference(user,conv,task)
         if cleanup_ref:
