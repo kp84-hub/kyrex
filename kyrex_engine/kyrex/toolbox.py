@@ -1555,7 +1555,7 @@ BUILTIN_TOOLS = {
         },
     },
     "chat_followup": {
-        "description": "Schedule, list, or cancel a one-time notice in this Overwatcher chat. Scheduling and cancellation require an explicit owner request. Await the saved receipt before confirming. Never use this for purchases or calendar changes.",
+        "description": "Schedule, list, or cancel a one-time notice in this Overwatcher chat. Resolve clear owner requests from their meaning and conversation context. Await the saved receipt before confirming. Purchases and calendar changes use separate tools.",
         "parameters": {
             "type": "object",
             "properties": {

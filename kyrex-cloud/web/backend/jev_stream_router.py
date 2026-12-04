@@ -1056,13 +1056,9 @@ def install(chat_service, dev_bot) -> None:
                              and developer_action(user_content, (conv or {}).get('messages', [])))
         import daily_reminder_chat
         fixed_reminder = not image_ids and daily_reminder_chat.requested(user_content, conv, request_id)
-        import chat_followups
-        fixed_followup = (bot is not None and bot.get('owner') == user and _is_coordinator(chat_service, bot)
-                          and not image_ids and not fitness_read_only
-                          and chat_followups.intent(user_content, (conv or {}).get('messages', [])))
         # Native specialist routes do not need a second routing decision.
         if bot is not None and not (fixed_fitness or fixed_vision or fixed_maps or fixed_development
-                                    or fixed_reminder or fixed_followup):
+                                    or fixed_reminder):
             from kyrex.conversation_policy import routing_dialogue
             # Only prior owner asks are needed for Bot/source routing. Full
             # assistant/tool results stay with the answering Bot. Private

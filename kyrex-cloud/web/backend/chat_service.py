@@ -5988,10 +5988,7 @@ async def stream_chat(
         prior = next((i for i, message in enumerate(local_history) if turn_user_identity
                       and message.get('id') == turn_user_identity), len(local_history))
         if prior == len(local_history) or local_history[prior].get('content') == user_content:
-            followup_history = local_history[:prior]
-            followup_intent = chat_followups.intent(user_content, followup_history)
-            followup_turn = {'intent': followup_intent, 'owner_urls': (
-                chat_followups.owner_urls(user_content, followup_history) if followup_intent == 'schedule' else set())}
+            followup_turn = chat_followups.turn_context(user_content, local_history[:prior])
     # A Firestore outage must not take ordinary chat, Gmail, or Bots down.
     try:
         saved_memory = (await asyncio.to_thread(chat_memory.context, user)
