@@ -95,7 +95,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: python -m pip install ./kyrex_engine pytest httpx fastapi uvicorn cryptography playwright google-api-python-client google-auth-oauthlib google-auth-httplib2 google-cloud-firestore
+      - run: python -m pip install -c kyrex-cloud/web-constraints.txt ./kyrex_engine pytest httpx fastapi uvicorn cryptography playwright google-api-python-client google-auth-oauthlib google-auth-httplib2 google-cloud-firestore
       - name: Check native grants and existing Health, auth and booking import
         run: >-
           python -m pytest -p offline_tests --confcutdir=kyrex-cloud/web/backend -q

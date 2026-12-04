@@ -1,0 +1,3 @@
+# FastAPI 0.165.1 calls the positional OpenTelemetry logger API removed in 1.46.
+# Remove this cap once FastAPI uses the new logger signature.
+opentelemetry-api<1.46

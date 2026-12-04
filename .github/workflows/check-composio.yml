@@ -23,7 +23,7 @@ jobs:
           python-version: '3.11'
       - name: Install pinned broker SDK and runtime test dependencies
         run: >-
-          python -m pip install ./kyrex_engine -r kyrex-cloud/composio-requirements.txt
+          python -m pip install -c kyrex-cloud/web-constraints.txt ./kyrex_engine -r kyrex-cloud/composio-requirements.txt
           pytest httpx fastapi uvicorn websockets cryptography playwright
           google-api-python-client google-auth-oauthlib google-auth-httplib2 google-cloud-firestore
       - name: Check app auth, encrypted grants and existing remote MCP mediation
