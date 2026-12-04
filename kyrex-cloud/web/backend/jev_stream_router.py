@@ -1057,7 +1057,8 @@ def install(chat_service, dev_bot) -> None:
         import daily_reminder_chat
         fixed_reminder = not image_ids and daily_reminder_chat.requested(user_content, conv, request_id)
         # Native specialist routes do not need a second routing decision.
-        if bot is not None and not (fixed_fitness or fixed_vision or fixed_maps or fixed_development or fixed_reminder):
+        if bot is not None and not (fixed_fitness or fixed_vision or fixed_maps or fixed_development
+                                    or fixed_reminder):
             from kyrex.conversation_policy import routing_dialogue
             # Only prior owner asks are needed for Bot/source routing. Full
             # assistant/tool results stay with the answering Bot. Private

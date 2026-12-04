@@ -266,6 +266,8 @@ class NotificationService:
         # do not invent one as a new requirement for observing an owned task.
         if conv.get('conversation_id') != cid or (conv.get('bot_id') is not None and conv.get('bot_id') != bot):
             return None
+        if task.get('executor_prefix') == 'chat_followup' and (conv.get('bot_id') != bot or conv.get('workspace_id')):
+            return None
         return user, cid, str((registry.get(bot) or {}).get('name') or 'Kyrex')[:60]
 
     def project(self, event):
@@ -277,6 +279,12 @@ class NotificationService:
         task = self.tasks.get(event['task_id']) or {}
         if task.get('status') != status:
             return None  # Superseded approval/old transition: no stale alarm.
+        if task.get('executor_prefix') == 'chat_followup' and status == 'done':
+            target = self.destination(task)
+            if target:
+                return {'owner': target[0], 'source': 'chat-followup:' + event['task_id'],
+                        'kind': 'reminder', 'title': target[2] + ' · Reminder', 'conversation': target[1]}
+            return None
         source = 'task:' + event['task_id'] + ':' + status
         kind = status
         task_reference = event['task_id']
@@ -403,6 +411,7 @@ class NotificationService:
                     self.store.resolve(owner, source=source)
 
     def tick(self):
+        self.tasks.finish_due_chat_followups()
         for event in self.tasks.notification_events(int(self.store.meta('task_cursor'))):
             self.store.advance(event['event_id'], self.project(event))
         try:

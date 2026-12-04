@@ -836,6 +836,26 @@ class ToolBox:
             return {'error': 'API web search did not return a result.', 'error_type': 'provider_unavailable'}
         return result if approved else {**result, 'error': result.get('error') or 'API web search unavailable.'}
 
+    def chat_followup(self, action, title="", due_at="", url="", reminder_id=""):
+        """Send a scoped one-time reminder request to the authenticated Chat host."""
+        allowed = {name.strip() for name in os.environ.get('KYREX_ALLOWED_TOOLS', '').split(',')}
+        if os.environ.get('KYREX_SURFACE') != 'Kyrex Chat' or 'chat_followup' not in allowed:
+            return {'error': 'One-time reminders require an authorized Overwatcher chat.'}
+        confirm_id = str(uuid.uuid4())
+        event = threading.Event()
+        _pending_confirmations[confirm_id] = event
+        sys.stdout.write(json.dumps({'type': 'confirm_request', 'id': confirm_id,
+            'value': 'chat_followup', 'action': action, 'title': title, 'due_at': due_at,
+            'url': url, 'reminder_id': reminder_id}) + '\n')
+        sys.stdout.flush()
+        resolved = event.wait(timeout=15)
+        _pending_confirmations.pop(confirm_id, None)
+        approved = _confirmation_results.pop(confirm_id, False)
+        result = _confirmation_payloads.pop(confirm_id, None)
+        if not resolved:
+            return {'error': 'The host timed out. List reminders to check whether one was saved.'}
+        return result if approved or result else {'error': 'The host refused the reminder request.'}
+
     def maps_route(self, destination, origin="", mode="driving"):
         """Ask the existing Chat host for a route; no API key or GPS enters this process."""
         if os.environ.get("KYREX_SURFACE") != "Kyrex Chat":
@@ -1532,6 +1552,20 @@ BUILTIN_TOOLS = {
                 "task": {"type": "string", "description": "A self-contained task in the target Bot's supported format. Resolve the owner's references from the conversation and include relevant known facts, dates, source and desired result. The target does not share your conversation. Never forward a casual reply verbatim or invent missing intent; answer or clarify with the owner first."},
             },
             "required": ["target_bot_id", "task"],
+        },
+    },
+    "chat_followup": {
+        "description": "Schedule, list, or cancel a one-time notice in this Overwatcher chat. Resolve clear owner requests from their meaning and conversation context. Await the saved receipt before confirming. Purchases and calendar changes use separate tools.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["schedule", "list", "cancel"]},
+                "title": {"type": "string", "description": "Short reminder title (schedule)."},
+                "due_at": {"type": "string", "description": "Exact ISO 8601 date and time with UTC offset (schedule)."},
+                "url": {"type": "string", "description": "Optional public HTTPS URL supplied by the owner or observed in a successful Browser Bot read."},
+                "reminder_id": {"type": "string", "description": "ID from list (cancel)."},
+            },
+            "required": ["action"],
         },
     },
     "delegation_status": {
