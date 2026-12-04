@@ -1,0 +1,185 @@
+import asyncio
+import json
+from types import SimpleNamespace
+
+import pytest
+import requests
+
+import bots
+import chat_service
+import home_assistant as ha
+import serve
+import task_store
+
+
+@pytest.fixture
+def pilot(tmp_path, monkeypatch):
+    values = {
+        'OWNER': 'alice', 'BOT': 'chief', 'SWITCH_NAME': 'Desk Lamp',
+        'ENTITY': 'switch.desk_lamp', 'URL': 'http://100.64.0.99:8123',
+        'PROXY': 'http://ha-bridge.railway.internal:1055', 'TOKEN': 'fixture-only-bearer-value',
+    }
+    for key, value in values.items():
+        monkeypatch.setenv(ha.ENV_PREFIX + key, value)
+    monkeypatch.setenv('KYREX_DATA_DIR', str(tmp_path))
+    monkeypatch.setattr(task_store, 'DATA_DIR', tmp_path)
+    chief = {'owner': 'alice', 'id': 'chief', 'status': 'running',
+             'rift': str(tmp_path), 'policy': serve.coordinator_preset_policy()}
+    monkeypatch.setattr(bots, 'load_bots', lambda: {'chief': chief})
+    store = task_store.CloudTaskStore()
+    monkeypatch.setattr(chat_service, '_task_store', lambda: store)
+    conv = chat_service.create_conversation('alice', 'Coordinator', chief['id'])
+    yield SimpleNamespace(values=values, chief=chief, store=store, conv=conv['conversation_id'])
+    store.close()
+
+
+class Response:
+    def __init__(self, state=None, status=200):
+        self.status_code = status
+        self.state = state
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+    def iter_content(self, **_):
+        yield json.dumps({'entity_id': 'switch.desk_lamp', 'state': self.state}).encode()
+
+
+class SwitchTransport:
+    def __init__(self, pilot, state='off', *, applies=True, timeout=False):
+        self.values = pilot.values
+        self.state = state
+        self.calls = []
+        self.applies = applies
+        self.timeout = timeout
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+    def request(self, method, url, *, json, timeout, allow_redirects, stream, proxies, headers):
+        assert not self.trust_env and not allow_redirects and stream
+        assert timeout == (3, 3)
+        assert proxies == {'http': self.values['PROXY']}
+        assert headers['Authorization'] == 'Bearer ' + self.values['TOKEN']
+        self.calls.append(method)
+        if method == 'GET':
+            assert url == self.values['URL'] + '/api/states/switch.desk_lamp'
+            assert json is None
+            return Response(self.state)
+        assert method == 'POST' and json == {'entity_id': self.values['ENTITY']}
+        assert url == self.values['URL'] + '/api/services/switch/turn_' + ('on' if self.state == 'off' else 'off')
+        if self.applies:
+            self.state = url.rsplit('_', 1)[1]
+        if self.timeout:
+            raise requests.Timeout('Provider response lost')
+        return Response()
+
+
+def test_chat_controls_and_verifies_one_switch_with_normal_worker(pilot, monkeypatch):
+    transport = SwitchTransport(pilot)
+    monkeypatch.setattr(ha.requests, 'Session', lambda: transport)
+
+    async def turn(text, identity):
+        return [frame async for frame in chat_service.stream_chat(
+            'alice', pilot.conv, text, request_id=identity)]
+
+    worker = task_store.TaskWorker(pilot.store, worker_id='home-assistant-test', idle_sleep=0.01)
+    worker.start()
+    try:
+        assert asyncio.run(turn('Is the desk lamp on?', 'r'))[-1]['content'] == 'Home Assistant reports Desk Lamp is off.'
+        first = asyncio.run(turn('Hey Kyrex, turn on the desk lamp.', 'a'))
+        repeated = asyncio.run(turn('Hey Kyrex, turn on the desk lamp.', 'a'))
+        assert first[-1]['content'] == repeated[-1]['content'] == 'Home Assistant confirms Desk Lamp is now on.'
+        assert asyncio.run(turn('Turn on the desk lamp.', 'b'))[-1]['content'] == 'Desk Lamp is already on.'
+        assert asyncio.run(turn('Switch the desk lamp off.', 'c'))[-1]['content'] == 'Home Assistant confirms Desk Lamp is now off.'
+    finally:
+        worker.stop()
+    assert transport.calls == ['GET', 'GET', 'POST', 'GET', 'GET', 'GET', 'POST', 'GET']
+    assert len(pilot.store.list_tasks()) == 4
+    transcript = chat_service.get_conversation('alice', pilot.conv)['messages']
+    assert sum(m.get('content') == 'Home Assistant confirms Desk Lamp is now on.' for m in transcript) == 1
+    assert pilot.values['TOKEN'] not in json.dumps(pilot.store.list_tasks()) + json.dumps(transcript)
+
+
+@pytest.mark.parametrize('text', [
+    'Do not turn on the desk lamp.', 'Turn on the desk lamp and email me.',
+    'Turn off the garage heater.', 'Toggle the desk lamp.',
+    'How do I turn off the desk lamp?', 'Turn off the desk lamp at 8.',
+])
+def test_only_explicit_single_switch_commands_route(text):
+    assert ha.requested(text, 'Desk Lamp') is None
+
+
+@pytest.mark.parametrize('key,value', [
+    ('URL', 'http://192.168.1.20:8123'), ('URL', 'http://100.64.0.99:8123/api/'),
+    ('PROXY', 'http://public.example:1055'), ('ENTITY', 'script.everything'),
+])
+def test_only_private_pinned_switch_configuration_is_accepted(pilot, monkeypatch, key, value):
+    monkeypatch.setenv(ha.ENV_PREFIX + key, value)
+    with pytest.raises(ha.HomeAssistantError, match='private Home Assistant connection'):
+        ha.submit('alice', pilot.chief, pilot.conv, 'Turn on the desk lamp', 'turn', pilot.store)
+    assert not pilot.store.list_tasks()
+
+
+def test_owner_bot_and_policy_checked_at_submission_and_at_execution(pilot, monkeypatch):
+    args = (pilot.conv, 'Turn on the desk lamp', 'turn', pilot.store)
+    with pytest.raises(ha.HomeAssistantError):
+        ha.submit('bob', pilot.chief, *args)
+    with pytest.raises(ha.HomeAssistantError):
+        ha.submit('alice', {**pilot.chief, 'id': 'other'}, *args)
+    task = ha.submit('alice', pilot.chief, *args)
+    pilot.chief['policy']['home:switch'] = 'deny'
+    with pytest.raises(ha.HomeAssistantError, match='policy blocks'):
+        ha.submit('alice', pilot.chief, *args)
+    monkeypatch.setattr(ha.requests, 'Session', lambda: pytest.fail('Unauthorized network request'))
+    worker = task_store.TaskWorker(pilot.store, worker_id='test')
+    assert worker.claim_and_execute_once()
+    result = pilot.store.get(task)
+    assert result['status'] == 'failed' and 'policy blocks' in result['result']['errors'][0]
+
+
+def test_changed_switch_invalidates_queued_action(pilot, monkeypatch):
+    task = ha.submit('alice', pilot.chief, pilot.conv, 'Turn on the desk lamp', 'turn', pilot.store)
+    monkeypatch.setenv(ha.ENV_PREFIX + 'ENTITY', 'switch.different_outlet')
+    monkeypatch.setattr(ha.requests, 'Session', lambda: pytest.fail('Stale task reached the network'))
+    assert task_store.TaskWorker(pilot.store, worker_id='test').claim_and_execute_once()
+    assert 'connection changed' in pilot.store.get(task)['result']['errors'][0]
+
+
+def test_job_cannot_arrive_through_generic_executor_prefix():
+    assert serve.resolve_executor('home_assistant: turn off') == (None, None, 'home_assistant')
+
+
+def test_policy_revoked_during_state_read_prevents_the_post(pilot, monkeypatch):
+    class RevokedTransport(SwitchTransport):
+        def request(self, method, *args, **kwargs):
+            response = super().request(method, *args, **kwargs)
+            pilot.chief['policy']['home:switch'] = 'deny'
+            return response
+
+    transport = RevokedTransport(pilot)
+    monkeypatch.setattr(ha.requests, 'Session', lambda: transport)
+    task = ha.submit('alice', pilot.chief, pilot.conv, 'Turn on the desk lamp', 'turn', pilot.store)
+    assert task_store.TaskWorker(pilot.store, worker_id='test').claim_and_execute_once()
+    assert transport.calls == ['GET']
+    assert 'policy blocks' in pilot.store.get(task)['result']['errors'][0]
+
+
+@pytest.mark.parametrize('applies', [True, False])
+def test_timed_out_action_is_never_retried_and_requires_a_state_read(pilot, monkeypatch, applies):
+    transport = SwitchTransport(pilot, applies=applies, timeout=True)
+    monkeypatch.setattr(ha.requests, 'Session', lambda: transport)
+    task = ha.submit('alice', pilot.chief, pilot.conv, 'Turn on the desk lamp', 'turn', pilot.store)
+    assert task_store.TaskWorker(pilot.store, worker_id='test').claim_and_execute_once()
+    result = pilot.store.get(task)
+    assert transport.calls.count('POST') == 1 and transport.calls[-1] == 'GET'
+    if applies:
+        assert result['status'] == 'done' and 'confirms' in result['result']['final_response']
+    else:
+        assert result['status'] == 'failed' and 'could not verify' in result['result']['errors'][0]
