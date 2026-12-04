@@ -845,3 +845,97 @@ def test_pending_event_duration_reply_still_uses_writer_after_conversation_routi
     assert _terminal(frames)['content'] == 'Event review ready'
     assert seen == [{'title': 'Meeting', 'start': '2026-11-09T09:00:00',
                      'end': '2026-11-09T09:30:00', 'all_day': False}]
+
+
+def test_overwatcher_http_turn_outlives_viewer_and_is_never_resubmitted(monkeypatch, tmp_path):
+    import chat_api
+    from task_store import CloudTaskStore
+
+    store = CloudTaskStore(tmp_path / 'tasks.db')
+    owner = 'owner'
+    conv = {'conversation_id': 'chat', 'bot_id': 'overwatcher', 'messages': []}
+    monkeypatch.setattr(chat_api, '_require_user', lambda request: request.owner)
+    monkeypatch.setattr(chat_service, '_task_store', lambda: store)
+    monkeypatch.setattr(chat_service, 'get_conversation',
+                        lambda user, cid: conv if (user, cid) == (owner, 'chat') else None)
+    monkeypatch.setattr(chat_service, 'get_conversation_timeline', chat_service.get_conversation)
+    monkeypatch.setattr(chat_service.bots, 'load_bots', lambda: {'overwatcher': {'owner': owner, 'status': 'running'}})
+    monkeypatch.setattr(chat_service.serve, 'coordinator_granted', lambda bot: True)
+    starts = []
+
+    class Request:
+        owner = 'owner'
+
+        def __init__(self, request_id):
+            self.request_id = request_id
+
+        async def json(self):
+            return {'conversation_id': 'chat', 'message': 'Check my inbox', 'request_id': self.request_id}
+
+    async def exercise():
+        release = asyncio.Event()
+
+        async def stream(user, cid, message, cancel, *, request_id, **kwargs):
+            starts.append(request_id)
+            chat_service._append_message(user, conv, 'user', message, identity=f'turn-{request_id}-user')
+            yield {'type': 'conversation', 'conversation_id': cid}
+            yield {'type': 'delta', 'content': 'Checking'}
+            if request_id == 'stop':
+                await cancel.wait()
+                yield {'type': 'status', 'status': 'cancelled'}
+                return
+            if request_id == 'error':
+                yield {'type': 'status', 'status': 'error', 'message': 'provider failure'}
+                return
+            await release.wait()
+            assert not cancel.is_set(), 'The SSE viewer must not cancel the reply.'
+            chat_service._append_message(user, conv, 'assistant', 'Inbox checked', identity='saved-specialist-summary')
+            yield {'type': 'status', 'status': 'complete', 'content': 'Inbox checked'}
+
+        monkeypatch.setattr(chat_service, 'stream_chat', stream)
+
+        async def accept(request):
+            viewer = (await chat_api.chat(request)).body_iterator
+            assert json.loads((await anext(viewer))[6:])['type'] == 'conversation'
+            accepted = json.loads((await anext(viewer))[6:])
+            assert accepted['type'] == 'coordinator_turn'
+            return viewer, accepted['task_id']
+
+        request = Request('leave')
+        view, job = await accept(request)
+        assert json.loads((await anext(view))[6:])['type'] == 'delta'
+        pending_read = asyncio.create_task(anext(view))
+        await asyncio.sleep(0)
+        pending_read.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending_read
+        assert store.status(job) == 'running'
+        assert chat_api.get_conversation('chat', request)['messages'][-1]['coordinator_status'] == 'running'
+        assert not chat_api.cancel_request('other-owner', 'leave')
+        duplicate, same_job = await accept(request)
+        assert same_job == job
+        assert [frame async for frame in duplicate] == []
+        release.set()
+        await asyncio.wait_for(chat_api.coordinator_turn._running[job][0], 2)
+        assert store.status(job) == 'done'
+        saved = chat_api.get_conversation('chat', request)['messages']
+        assert [m['content'] for m in saved] == ['Check my inbox', 'Inbox checked']
+        assert saved[-1]['coordinator_turn'] == job
+        assert saved[-1]['id'] == 'saved-specialist-summary'
+        assert starts == ['leave']
+
+        view, job = await accept(Request('stop'))
+        operation = chat_api.coordinator_turn._running[job][0]
+        assert chat_api.cancel_request(owner, 'stop')
+        terminal = [json.loads(frame[6:]) async for frame in view][-1]
+        await asyncio.wait_for(operation, 2)
+        assert terminal['type'] == store.status(job) == 'cancelled'
+        assert chat_api.get_conversation('chat', request)['messages'][-1]['cancelled']
+
+        view, job = await accept(Request('error'))
+        terminal = [json.loads(frame[6:]) async for frame in view][-1]
+        assert terminal['type'] == 'error'
+        assert store.status(job) == 'failed'
+        assert chat_api.get_conversation('chat', request)['messages'][-1]['error']
+
+    asyncio.run(exercise())

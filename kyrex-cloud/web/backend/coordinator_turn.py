@@ -1,0 +1,181 @@
+"""Record an accepted Overwatcher turn independently of its Chat viewer."""
+
+import asyncio
+import json
+import sqlite3
+import uuid
+from contextlib import aclosing
+
+import chat_service as chat
+
+
+EXECUTOR = "coordinator_turn"
+WORKER_ID = f"chat-web-{uuid.uuid4().hex}"
+INTERRUPTED = "The Overwatcher reply was interrupted. Check this chat and its delegated work for any saved results."
+_running = {}
+
+
+def task_id_for(owner, request_id):
+    return 'chat-' + uuid.uuid5(uuid.NAMESPACE_URL, json.dumps([owner, request_id])).hex
+
+
+def cancel(store, task_id):
+    requested = store.request_cancel(task_id)
+    if requested and task_id in _running:
+        _running[task_id][1].set()
+    return requested
+
+
+def _reply_index(messages, assistant_id, user_id, terminal):
+    exact = next((i for i, m in enumerate(messages) if m.get('id') == assistant_id), None)
+    if exact is not None:
+        return exact
+    start = next((i for i, m in enumerate(messages) if m.get('id') == user_id), None)
+    if start is None:
+        return None
+    content = chat.sanitize_assistant_text(terminal.get('content') or '')
+    for i in range(start + 1, len(messages)):
+        m = messages[i]
+        if m.get('role') == 'user':
+            break
+        if m.get('role') == 'assistant' and (m['id'] == terminal.get('message_id')
+                or (content and chat.sanitize_assistant_text(m.get('content') or '') == content)):
+            return i
+    return None
+
+
+def _save_reply(owner, cid, request_id, terminal):
+    """Link to the router's saved reply, or save its terminal reply once in Chat."""
+    conv = chat.get_conversation(owner, cid)
+    if not conv:
+        return None
+    aid, uid = f'turn-{request_id}-assistant', f'turn-{request_id}-user'
+    index = _reply_index(conv['messages'], aid, uid, terminal)
+    if index is not None:
+        return conv['messages'][index]['id']
+    cards = {key: terminal[key] for key in ('email_draft', 'workout_report',
+             'sleep_report', 'gmail_cleanup', 'maps_route', 'budget_worksheet') if terminal.get(key)}
+    content = terminal.get('content') or ''
+    if (content or cards) and terminal['type'] == 'done':
+        reply = chat._append_message(owner, conv, 'assistant', content, identity=aid)
+        reply.update(cards)
+        chat._write(owner, conv)
+        return aid
+    return None
+
+
+def start(store, task_id, owner, cid, request_id, cancel_event, frames):
+    """Keep draining the existing router even if its SSE response is closed."""
+    queue = asyncio.Queue(maxsize=128)
+    attached = True
+
+    def publish(frame):
+        nonlocal attached
+        if not attached:
+            return
+        if queue.full():
+            # A frozen mobile viewer must not backpressure the producer. End
+            # this stream so it can recover the saved answer instead.
+            attached = False
+            while not queue.empty():
+                queue.get_nowait()
+            queue.put_nowait(None)
+        else:
+            queue.put_nowait(frame)
+
+    async def heartbeat():
+        while True:
+            if store.is_cancel_requested(task_id):
+                cancel_event.set()
+            store.heartbeat_worker(WORKER_ID)
+            if not store.renew_task_lease(task_id, WORKER_ID):
+                cancel_event.set()
+                return
+            await asyncio.sleep(3)
+
+    async def run():
+        lease = asyncio.create_task(heartbeat())
+        terminal = {'type': 'error', 'message': INTERRUPTED}
+        try:
+            async with aclosing(frames):
+                async for frame in frames:
+                    event = json.loads(frame.removeprefix('data: '))
+                    if event['type'] == 'conversation' and event['conversation_id'] == cid:
+                        continue  # The accepting response already emitted this identity.
+                    if event['type'] in ('done', 'error', 'cancelled'):
+                        terminal = event
+                        break
+                    publish(frame)
+            if terminal['type'] == 'cancelled':
+                store.cancel_effective(task_id)
+            else:
+                reply_id = (_save_reply(owner, cid, request_id, terminal)
+                            if terminal['type'] == 'done' else None)
+                if terminal['type'] == 'done' and not reply_id:
+                    terminal = {'type': 'error', 'message': INTERRUPTED}
+                status = store.complete(task_id, {
+                    'status': 'error' if terminal['type'] == 'error' else 'done',
+                    'reply_id': reply_id,
+                })
+                if status == 'cancelled':
+                    terminal = {'type': 'cancelled', 'content': terminal.get('content', '')}
+        except Exception:
+            store.complete(task_id, {'status': 'error'})
+            terminal = {'type': 'error', 'message': INTERRUPTED}
+        finally:
+            lease.cancel()
+            await asyncio.gather(lease, return_exceptions=True)
+            _running.pop(task_id, None)
+            publish(f'data: {json.dumps(terminal)}\n\n')
+            publish(None)
+
+    _running[task_id] = (asyncio.create_task(run()), cancel_event)
+
+    async def view():
+        nonlocal attached
+        try:
+            while (frame := await queue.get()) is not None:
+                yield frame
+        finally:
+            attached = False
+
+    return view()
+
+
+def project(owner, conv):
+    """Expose status from the same accepted turn on a fresh Chat read."""
+    if not conv.get('bot_id'):
+        return conv
+    try:
+        tasks = chat._task_store().tasks_for_conversation(conv['conversation_id'], owner)
+    except sqlite3.Error:
+        return conv
+    messages = list(conv.get('messages') or [])
+    for task in tasks:
+        if task['executor_prefix'] != EXECUTOR:
+            continue
+        request_id = task['run_id']
+        aid, uid = f'turn-{request_id}-assistant', f'turn-{request_id}-user'
+        result = task['result'] if isinstance(task['result'], dict) else {}
+        saved_id = result.get('reply_id') or aid
+        index = next((i for i, m in enumerate(messages) if m.get('id') == saved_id), None)
+        status = task['status']
+        if index is None and status == 'done':
+            continue
+        reply = ({**messages[index]} if index is not None else {
+            'id': aid, 'role': 'assistant', 'content': '', 'created_at': task['created_at'],
+        })
+        reply.update(coordinator_turn=task['task_id'], turn_user_id=uid,
+                     coordinator_status=status)
+        if status == 'running':
+            reply['task'] = {'taskId': task['task_id'], 'status': status}
+        elif status == 'failed':
+            reply['error'] = INTERRUPTED
+        elif status == 'cancelled':
+            reply['cancelled'] = True
+        if index is not None:
+            messages[index] = reply
+        else:
+            after_user = next((i + 1 for i, m in enumerate(messages) if m.get('id') == uid), len(messages))
+            messages.insert(after_user, reply)
+    return {**conv, 'messages': messages}

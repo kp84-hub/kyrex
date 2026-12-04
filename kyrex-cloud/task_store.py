@@ -490,6 +490,32 @@ class CloudTaskStore:
 
     # ── Submission ──────────────────────────────────────────────────────
 
+    def reserve_coordinator_turn(self, task_id, owner, conversation_id, bot_id,
+                                 request_id, worker_id):
+        """Reserve a Chat turn already owned by its web process, outside the queue."""
+        now = _now_iso()
+        session = f"coordinator-turn:{conversation_id}"
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            previous = self._conn.execute(
+                "SELECT conversation_id FROM tasks WHERE task_id = ?", (task_id,),
+            ).fetchone()
+            if previous:
+                return "existing" if previous[0] == conversation_id else "conflict"
+            if self._conn.execute(
+                    "SELECT 1 FROM tasks WHERE chat_id = ? AND session_key = ? AND status = ?",
+                    (owner, session, STATUS_RUNNING)).fetchone():
+                return "busy"
+            self._conn.execute(
+                """INSERT INTO tasks (task_id, session_key, chat_id, conversation_id, bot_id,
+                   executor_prefix, task_text, status, run_id, claimed_by, claimed_at,
+                   started_at, heartbeat_at, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, 'coordinator_turn', 'Overwatcher reply', ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (task_id, session, owner, conversation_id, bot_id, STATUS_RUNNING,
+                 request_id, worker_id, now, now, now, now, now),
+            )
+            return "accepted"
+
     def submit(
         self,
         session_key: str,

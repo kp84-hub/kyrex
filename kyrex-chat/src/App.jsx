@@ -52,6 +52,7 @@ export default function App() {
     removeConversation,
     send,
     stop,
+    pendingCoordinator,
     retry,
     respondApproval,
     bootstrap,
@@ -488,7 +489,7 @@ export default function App() {
             onOpenBudgetWorksheet={openBudgetWorksheet}
             onReviewDeveloperChanges={reviewBot ? openWorkspaceReview : undefined}
           />}
-          <Composer compact={kbotMode} conversationId={activeId} onSend={send} onStop={stop} isGenerating={isGenerating} isConversationReady={isConversationReady} providers={providers} activeProvider={activeProvider} activeModel={activeModel} activeBotId={activeBotId} onChangeProvider={changeProvider} workspaces={workspaces} activeWorkspaceId={activeWorkspaceId} onAttachWorkspace={attachWorkspace} voiceAnchorRef={setVoiceAnchor} />
+          <Composer compact={kbotMode} conversationId={activeId} onSend={send} onStop={stop} isGenerating={isGenerating || pendingCoordinator} isConversationReady={isConversationReady} providers={providers} activeProvider={activeProvider} activeModel={activeModel} activeBotId={activeBotId} onChangeProvider={changeProvider} workspaces={workspaces} activeWorkspaceId={activeWorkspaceId} onAttachWorkspace={attachWorkspace} voiceAnchorRef={setVoiceAnchor} />
           {reviewBot && workspaceReview?.botId === reviewBot.id && workspaceReview.conversationId === activeId &&
             <DeveloperChanges botId={reviewBot.id} report={workspaceReview.report}
               onClose={() => setWorkspaceReview(null)} onRepositorySettings={() => {

@@ -18,6 +18,7 @@ import {
   streamChat,
   uploadChatImage,
   cancelChat,
+  cancelTask,
   listChatProviders,
   updateConversationSettings,
   newRequestId,
@@ -30,7 +31,7 @@ import {
 import { consumeStream } from '../lib/streaming';
 import { createTextStreamSmoother } from '../lib/smoothStreaming';
 import { sanitizeAssistantText, sanitizeConversation } from '../lib/sanitize';
-import { needsTaskRecovery, reconcileTranscript } from '../lib/transcript';
+import { hasPendingCoordinator, needsTaskRecovery, reconcileTranscript } from '../lib/transcript';
 import { locationForMessage } from '../lib/location';
 
 const ACTIVE_KEY = 'kyrex-chat.activeConversationId';
@@ -371,8 +372,10 @@ export function useChat() {
             : m);
         return incoming ? reconcileTranscript(updated, incoming) : updated;
       });
-      if (incoming?.some(m => (m.workout_booking || m.workout_pending)
-          && messagesRef.current.some(old => old.id === m.id && (old.connection_interrupted || old.workout_pending)))) {
+      if (incoming?.some(m => messagesRef.current.some(old =>
+        ((m.workout_booking || m.workout_pending) && old.id === m.id
+          && (old.connection_interrupted || old.workout_pending))
+        || (m.coordinator_turn && m.turn_user_id === old.turn_user_id && old.error)))) {
         setError(null);
       }
     } catch {
@@ -384,20 +387,30 @@ export function useChat() {
   // and focus/online boundaries then follow the SAME task without resending.
   const interruptedTasksKey = messages.filter(needsTaskRecovery)
     .map(m => m.task?.taskId).join(',');
+  const pendingCoordinator = messages.find(hasPendingCoordinator);
+  const pendingCoordinatorId = pendingCoordinator?.coordinator_turn;
   useEffect(() => {
     if (!isGenerating && messagesRef.current.some(needsTaskRecovery)) {
       refreshMessages(activeId);
     }
   }, [activeId, isGenerating, refreshMessages, interruptedTasksKey]);
+  useEffect(() => {
+    if (!activeId || !pendingCoordinatorId || isGenerating) return;
+    refreshMessages(activeId);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') refreshMessages(activeId);
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [activeId, pendingCoordinatorId, isGenerating, refreshMessages]);
 
   // Completed research can publish a final answer while this page is idle.
   // Re-fetch the active transcript without replacing an in-flight stream.
   useEffect(() => {
     if (!activeId) return;
     let hidden = document.visibilityState !== 'visible';
-    const detachBooking = viewer => {
+    const detach = (viewer, recover) => {
       if (streamRef.current !== viewer || activeIdRef.current !== activeId) return;
-      viewer.recoverBooking();
+      recover();
       viewer.cancelSmoother?.();
       viewer.cancel();
       streamRef.current = null;
@@ -408,15 +421,17 @@ export function useChat() {
       if (document.visibilityState !== 'visible') { hidden = true; return; }
       const viewer = streamRef.current;
       if (viewer && (hidden || event?.type === 'online')) {
-        // Release a frozen mobile fetch, without POSTing Stop or another
-        // booking. The server producer owns this operation and saves its reply.
-        if (viewer.booking) detachBooking(viewer);
+        // Release a frozen mobile fetch once its server producer is known.
+        if (viewer.coordinatorTurn) detach(viewer, () => viewer.recoverCoordinator(viewer.coordinatorTurn));
+        else if (viewer.booking) detach(viewer, viewer.recoverBooking);
         else {
           // Sleep can happen before even the first progress frame arrives.
           // Verify the saved turn identity before detaching that viewer.
           getConversation(activeId).then(conv => {
+            const reply = conv.messages?.find(m => m.coordinator_turn && m.turn_user_id === viewer.userId);
+            if (reply) detach(viewer, () => viewer.recoverCoordinator(reply.coordinator_turn));
             if (conv.messages?.some(m => m.id === viewer.assistantId
-                && (m.workout_pending || m.workout_booking))) detachBooking(viewer);
+                && (m.workout_pending || m.workout_booking))) detach(viewer, viewer.recoverBooking);
           }).catch(() => {});
         }
       }
@@ -560,7 +575,7 @@ export function useChat() {
     async (text, files = [], imageRefs = [], explicitLocation = null, expectedConversationId = null) => {
       if (expectedConversationId && expectedConversationId !== activeIdRef.current) return false;
       const trimmed = (text || '').trim() || (files.length ? 'Describe this image and read any relevant visible text.' : '');
-      if (!trimmed || isGenerating) return;
+      if (!trimmed || isGenerating || messagesRef.current.some(hasPendingCoordinator)) return;
       const binding = conversationBindingRef.current;
       if (activeIdRef.current && (binding.id !== activeIdRef.current || binding.botId === undefined)) {
         setError('Wait for this conversation to load, or reopen it before sending.');
@@ -642,6 +657,7 @@ export function useChat() {
           prev.map((m) => (m.id === assistantMsg.id ? { ...m, ...patch } : m))
         );
       let durableTaskId = null;
+      let coordinatorId = null;
       let bookingTurn = false;
       let bookingDetached = false;
       const isSavedBooking = async () => {
@@ -668,6 +684,19 @@ export function useChat() {
         connection_interrupted: true,
         task: { taskId: durableTaskId, status: 'unknown' },
       });
+      const recoverCoordinator = (id) => {
+        coordinatorId = id;
+        updateAssistant({ streaming: false, cancelled: false, error: null, approval: null,
+          coordinator_turn: id, coordinator_status: 'running', task: { taskId: id, status: 'running' } });
+        if (activeIdRef.current === targetId) setError(null);
+      };
+      const findCoordinator = async () => {
+        if (coordinatorId) return coordinatorId;
+        try {
+          const conv = await getConversation(targetId);
+          return conv.messages?.find(m => m.coordinator_turn && m.turn_user_id === userMsg.id)?.coordinator_turn;
+        } catch { return null; }
+      };
 
       const smoother = createTextStreamSmoother((content) => {
         updateAssistant({ content });
@@ -691,9 +720,9 @@ export function useChat() {
       const { stream, cancel, requestId } = streamChat(
         targetId, trimmed, turnRequestId, wsForTurn || undefined, userMsg.images?.map(image => image.id), deviceLocation);
       streamRef.current = {
-        cancel, requestId, assistantId: assistantMsg.id,
+        cancel, requestId, assistantId: assistantMsg.id, userId: userMsg.id,
         cancelSmoother: () => smoother.cancel(),
-        recoverBooking,
+        recoverBooking, recoverCoordinator,
       };
 
       try {
@@ -748,6 +777,10 @@ export function useChat() {
           },
           onMessageSend: (event) => { updateAssistant({ message_send: { id: event.send_id } }); },
           onEmailDraft: (event) => { updateAssistant({ email_draft: { id: event.draft_id } }); },
+          onCoordinatorTurn: (id) => {
+            coordinatorId = id;
+            if (streamRef.current?.requestId === requestId) streamRef.current.coordinatorTurn = id;
+          },
           onTask: (t) => {
             durableTaskId = t.task_id || durableTaskId;
             updateAssistant({
@@ -828,7 +861,8 @@ export function useChat() {
         // Local transport abort fallback (e.g. cancel POST raced the stream):
         // preserve the partial text exactly like a server-side cancellation.
         if (terminal.kind === 'aborted' || terminal.kind === 'cancelled') {
-          if (bookingDetached) recoverBooking();
+          if (terminal.kind === 'aborted' && coordinatorId) recoverCoordinator(coordinatorId);
+          else if (bookingDetached) recoverBooking();
           else updateAssistant({
             content: terminal.content || sanitizeAssistantText(full),
             streaming: false,
@@ -838,7 +872,9 @@ export function useChat() {
           });
         } else if (terminal.kind === 'error') {
           smoother.cancel();
-          if (durableTaskId && terminal.task_id === durableTaskId && terminal.task_status === 'failed') {
+          const accepted = terminal.transport && await findCoordinator();
+          if (accepted) recoverCoordinator(accepted);
+          else if (durableTaskId && terminal.task_id === durableTaskId && terminal.task_status === 'failed') {
             // An executor failure is authoritative, unlike a broken viewer.
             // Fetch the saved result without submitting another repository task.
             updateAssistant({ content: full, streaming: false, approval: null,
@@ -852,6 +888,7 @@ export function useChat() {
             updateAssistant({
               content: full,
               streaming: false,
+              ...(coordinatorId ? { coordinator_turn: coordinatorId, coordinator_status: 'failed' } : {}),
               error: terminal.message || 'Stream error',
             });
             setError(terminal.message || 'Stream error');
@@ -859,7 +896,9 @@ export function useChat() {
         }
       } catch (err) {
         smoother.cancel();
-        if (await isSavedBooking()) recoverBooking();
+        const accepted = await findCoordinator();
+        if (accepted) recoverCoordinator(accepted);
+        else if (await isSavedBooking()) recoverBooking();
         else if (durableTaskId) recoverTask();
         else {
           updateAssistant({
@@ -897,7 +936,11 @@ export function useChat() {
 
   const stop = useCallback(async () => {
     const s = streamRef.current;
-    if (!s) return;
+    if (!s) {
+      const pending = messagesRef.current.find(hasPendingCoordinator);
+      if (pending) await cancelTask(pending.coordinator_turn).catch(err => setError(err.message));
+      return;
+    }
     streamRef.current = null;
     // Ask the server to cancel the in-flight generation by request_id.
     // The stream then emits its `cancelled` terminal frame carrying the
@@ -939,7 +982,7 @@ export function useChat() {
     const lastAssistant = [...messages].reverse().find(
       (m) => m.role === 'assistant'
     );
-    if (needsTaskRecovery(lastAssistant)) {
+    if (lastAssistant?.coordinator_turn || needsTaskRecovery(lastAssistant)) {
       return refreshMessages(activeId);
     }
     if (!lastUser || !lastAssistant || !lastAssistant.error) return;
@@ -977,6 +1020,7 @@ export function useChat() {
     removeConversation,
     send,
     stop,
+    pendingCoordinator: Boolean(pendingCoordinator),
     retry,
     respondApproval,
     refreshList,

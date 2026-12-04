@@ -224,7 +224,8 @@ export default function Message({ message, conversationId, onRetry, isLastAssist
         {message.task && !message.developer_result && (
           <div className="message-task">
             <span className={`task-dot task-${message.task.status}`} aria-hidden="true" />
-            <span>{message.task.status === 'unknown' ? 'Task status unavailable' : `Task ${message.task.status}`}</span>
+            <span>{message.coordinator_status === 'running' ? 'The Overwatcher is still working'
+              : message.task.status === 'unknown' ? 'Task status unavailable' : `Task ${message.task.status}`}</span>
           </div>
         )}
         {events?.length > 0 && (
@@ -273,7 +274,7 @@ export default function Message({ message, conversationId, onRetry, isLastAssist
         </div>}
         {(message.error || message.connection_interrupted || message.task_recovery) && isLastAssistant && !message.streaming && onRetry && (
           <button type="button" className="retry-btn" onClick={onRetry}>
-            {message.connection_interrupted || message.task_recovery ? 'Check status' : 'Retry'}
+            {message.coordinator_turn || message.connection_interrupted || message.task_recovery ? 'Check status' : 'Retry'}
           </button>
         )}
         {message.streaming && !message.content && !message.developer_result && (
