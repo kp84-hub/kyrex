@@ -253,6 +253,96 @@ def test_read_does_not_create_or_call_workout_submission(rig, monkeypatch):
     assert '2 booked' in task['result']['final_response']
 
 
+@pytest.mark.parametrize('state, expected', [
+    ('booked', 'already signed up'),
+    ('available', 'Want me to prepare the booking?'),
+    ('unavailable', 'couldn’t verify an available'),
+    ('unverified', 'couldn’t verify your Level 6 signup'),
+])
+def test_morning_greeting_uses_saved_routine_and_checks_membership(rig, monkeypatch, state, expected):
+    import workout_morning_chat as morning
+    from glofox_api import GlofoxDataError
+    from workout_class_reader import api
+
+    current = datetime.combine(DAY, datetime.min.time(), schema.TZ).replace(hour=7)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return current.astimezone(tz)
+
+    monkeypatch.setattr(morning, 'datetime', Clock)
+    monkeypatch.setattr(morning.chat_memory, 'configured', lambda: True)
+    monkeypatch.setattr(morning.chat_memory, 'list_memories', lambda owner: [
+        {'text': 'I go to class every day at 830am at Level 6.'}] if owner == 'alice' else [])
+    rig['bookings'] = [ROWS[0]] if state == 'booked' else []
+    if state == 'unverified':
+        def no_session(*args, **kwargs):
+            raise flow.FlowError(schema.FAILURES['session_unverified'])
+        monkeypatch.setattr(flow, 'read', no_session)
+
+    public_checks = []
+    def slot(day, clock):
+        public_checks.append((day, clock))
+        if state == 'unavailable':
+            raise GlofoxDataError('Class is full.')
+        assert state == 'available'
+        return {'event_id': 'c' * 24, 'class_name': api.SCHEDULED_CLASS_NAME}
+    monkeypatch.setattr('workout_class_reader.class_at', slot)
+
+    review_requests = []
+    async def review(user, conv, text, request_id, cancel, workspace_id, *, intent_sources, intent_details):
+        review_requests.append(intent_details)
+        assert user == 'alice' and conv['conversation_id'] == rig['cid'] and intent_sources == [text]
+        yield {'type': 'status', 'status': 'complete', 'content': 'Review the exact class before booking.'}
+    monkeypatch.setattr(workout_booking_chat, 'stream', review)
+
+    async def send(text, request_id):
+        frames = []
+        async for frame in chat.stream_chat('alice', rig['cid'], text, request_id=request_id):
+            if frame['type'] == 'conversation' and rig['store'].list_tasks(status='queued'):
+                assert await asyncio.to_thread(TaskWorker(rig['store']).claim_and_execute_once)
+            frames.append(frame)
+        return frames[-1]
+
+    first = asyncio.run(send('Morning, Kyrex!', 'morning-turn'))
+    assert expected in (first.get('content') or first.get('message') or ''), first
+    assert not review_requests and not rig['reviews'] and not rig['created']
+    assert len(rig['store'].list_tasks()) == 1
+    if state != 'unverified':
+        assert asyncio.run(send('Morning, Kyrex!', 'morning-turn'))['content'] == first['content']
+        assert len(rig['reads']) == 1
+    assert public_checks == ([(DAY.isoformat(), '08:30')] if state in {'available', 'unavailable'} else [])
+    conv = chat.get_conversation('alice', rig['cid'])
+    offer = morning.booking_offer(rig['store'], 'alice', bots.get_bot('assistant'), conv)
+    assert bool(offer) == (state == 'available')
+    assert morning.booking_offer(rig['store'], 'bob', bots.get_bot('assistant'), conv) is None
+    if offer:
+        assert 'Review the exact class' in asyncio.run(send('Yep!', 'morning-review'))['content']
+        assert review_requests == [{'date': DAY.isoformat(), 'time': '08:30'}]
+
+
+def test_morning_read_respects_saved_memory_and_studio_time(rig, monkeypatch):
+    import workout_morning_chat as morning
+
+    bot = bots.get_bot('assistant')
+    now = datetime.combine(DAY, datetime.min.time(), schema.TZ).replace(hour=8)
+    facts = [{'text': 'My daughter takes the 8:30am class at Level 6 every day.'}]
+    monkeypatch.setattr(morning.chat_memory, 'configured', lambda: True)
+    monkeypatch.setattr(morning.chat_memory, 'list_memories', lambda _: facts)
+
+    def request(current=now):
+        return morning.check_request(rig['store'], 'alice', bot, rig['cid'], 'greeting', now=current)
+
+    assert request() is None
+    facts.append({'text': 'I take the 8:30 a.m. class at Level Six each day.'})
+    assert request()[0]['morning_time'] == '08:30'
+    assert request(now.replace(hour=9)) is None
+    morning.chat_privacy.save_settings('alice', {'share_saved_memory': False})
+    assert request() is None
+    assert not morning.greeting('Good morning, what time is my appointment?')
+
+
 def test_verified_read_followup_imports_exact_classes_and_repeated_import_skips(rig):
     source = rig['run']()
     result = rig['run']('calendar', source['task_id'])
