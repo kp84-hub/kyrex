@@ -76,6 +76,7 @@ def calendar_create_task_id(owner, conversation_id, task_text):
 
 # ── Lifecycle states ────────────────────────────────────────────────────────
 STATUS_QUEUED = "queued"
+STATUS_SCHEDULED = "scheduled"
 STATUS_RUNNING = "running"
 STATUS_AWAITING_APPROVAL = "awaiting_approval"
 STATUS_DONE = "done"
@@ -84,6 +85,7 @@ STATUS_CANCELLED = "cancelled"
 
 VALID_STATUSES = frozenset({
     STATUS_QUEUED,
+    STATUS_SCHEDULED,
     STATUS_RUNNING,
     STATUS_AWAITING_APPROVAL,
     STATUS_DONE,
@@ -270,7 +272,8 @@ class CloudTaskStore:
                     job_contract TEXT,
                     takeover_by TEXT,
                     takeover_conversation_id TEXT,
-                    takeover_parallel INTEGER NOT NULL DEFAULT 0
+                    takeover_parallel INTEGER NOT NULL DEFAULT 0,
+                    due_at TEXT
                 );
                 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
 
@@ -434,6 +437,12 @@ class CloudTaskStore:
                 "CREATE INDEX IF NOT EXISTS idx_tasks_conversation_owner "
                 "ON tasks(conversation_id, chat_id, created_at)"
             )
+            # The web processes can open the same database at startup.
+            self._conn.execute("BEGIN IMMEDIATE")
+            if 'due_at' not in {row[1] for row in self._conn.execute('PRAGMA table_info(tasks)')}:
+                self._conn.execute('ALTER TABLE tasks ADD COLUMN due_at TEXT')
+            self._conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_followup_due ON tasks(due_at) "
+                               "WHERE executor_prefix='chat_followup' AND status='scheduled'")
             self._conn.commit()
 
             # Delegation rows predating the result-relay marker get the column
@@ -671,6 +680,58 @@ class CloudTaskStore:
                 (cid, *NONTERMINAL_STATUSES),
             ).fetchall()
         return self._row_to_task(rows[0]) if rows else None
+
+    def save_chat_followup(self, owner, conversation_id, bot_id, task_id, due_at, payload):
+        """Commit a one-shot Chat notice; it is never claimed as executable work."""
+        now = _now_iso()
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            previous = self._conn.execute('''SELECT due_at, task_text, status FROM tasks
+                WHERE task_id=? AND chat_id=? AND conversation_id=? AND bot_id=?
+                AND executor_prefix='chat_followup' ''', (task_id, owner, conversation_id, bot_id)).fetchone()
+            if previous:
+                return {'due_at': previous[0], **json.loads(previous[1]), 'state': previous[2]}
+            if due_at <= now:
+                raise TaskStoreError('Choose a reminder time in the future.')
+            if self._conn.execute('''SELECT count(*) FROM tasks WHERE chat_id=?
+                AND executor_prefix='chat_followup' AND status='scheduled' ''', (owner,)).fetchone()[0] >= 50:
+                raise TaskStoreError('You have 50 scheduled reminders. Cancel one before adding another.')
+            self._conn.execute('''INSERT INTO tasks
+                (task_id, session_key, bot_id, chat_id, executor_prefix, task_text,
+                 status, created_at, updated_at, conversation_id, due_at)
+                VALUES (?, ?, ?, ?, 'chat_followup', ?, 'scheduled', ?, ?, ?, ?)''',
+                (task_id, bot_id, bot_id, owner, json.dumps(payload), now, now, conversation_id, due_at))
+        return {'due_at': due_at, **payload, 'state': 'scheduled'}
+
+    def chat_followups(self, owner, conversation_id, bot_id, state, limit):
+        with self._lock:
+            rows = self._conn.execute('''SELECT task_id, due_at, task_text, finished_at FROM tasks
+                WHERE chat_id=? AND conversation_id=? AND bot_id=?
+                AND executor_prefix='chat_followup' AND status=?
+                ORDER BY due_at DESC LIMIT ?''', (owner, conversation_id, bot_id, state, limit)).fetchall()
+        return [dict(id=identity, due_at=due, finished_at=finished, **json.loads(payload))
+                for identity, due, payload, finished in rows]
+
+    def cancel_chat_followup(self, owner, conversation_id, bot_id, task_id):
+        now = _now_iso()
+        with self._lock, self._conn:
+            return bool(self._conn.execute('''UPDATE tasks SET status='cancelled',finished_at=?,updated_at=?
+                WHERE task_id=? AND chat_id=? AND conversation_id=? AND bot_id=?
+                AND executor_prefix='chat_followup' AND status IN ('scheduled','cancelled')''',
+                (now, now, task_id, owner, conversation_id, bot_id)).rowcount)
+
+    def finish_due_chat_followups(self):
+        """Make due reminders visible and emit their notification events atomically."""
+        now = _now_iso()
+        with self._lock, self._conn:
+            self._conn.execute('BEGIN IMMEDIATE')
+            rows = self._conn.execute('''SELECT task_id FROM tasks WHERE
+                executor_prefix='chat_followup' AND status='scheduled' AND due_at<=?
+                ORDER BY due_at LIMIT 100''', (now,)).fetchall()
+            self._conn.executemany('UPDATE tasks SET status=?,finished_at=?,updated_at=? WHERE task_id=?',
+                                   [(STATUS_DONE, now, now, row[0]) for row in rows])
+            self._conn.executemany('''INSERT INTO task_events (task_id, type, payload, created_at)
+                VALUES (?, 'status', ?, ?)''', [(row[0], '{"status":"done"}', now) for row in rows])
 
     def tasks_for_conversation(
         self, conversation_id: str, chat_id: str
@@ -1086,7 +1147,7 @@ class CloudTaskStore:
                 return False
             if already:
                 return True
-            if status == STATUS_QUEUED:
+            if status in (STATUS_QUEUED, STATUS_SCHEDULED):
                 # Immediately cancellable.
                 now = _now_iso()
                 self._conn.execute(

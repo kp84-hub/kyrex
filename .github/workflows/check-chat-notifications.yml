@@ -5,11 +5,13 @@ on:
       - 'kyrex-cloud/chat_notifications.py'
       - 'kyrex-cloud/task_store.py'
       - 'kyrex-cloud/web/backend/notification_api.py'
+      - 'kyrex-cloud/web/backend/chat_followups.py'
       - 'kyrex-cloud/web/backend/coordinator_notifications.py'
       - 'kyrex-cloud/web/backend/native_review_notifications.py'
       - 'kyrex-cloud/web/backend/chat_service.py'
       - 'kyrex-cloud/web/backend/main.py'
       - 'kyrex-cloud/web/backend/test_notifications.py'
+      - 'kyrex-cloud/web/backend/test_chat_followups.py'
       - 'kyrex-cloud/web/backend/test_coordinator_notifications.py'
       - 'kyrex-chat/src/components/NotificationCenter.jsx'
       - 'kyrex-chat/src/Notifications.css'
@@ -38,6 +40,7 @@ jobs:
         run: >-
           python -m pytest -p offline_tests --confcutdir=kyrex-cloud/web/backend -q
           kyrex-cloud/web/backend/test_notifications.py
+          kyrex-cloud/web/backend/test_chat_followups.py
           kyrex-cloud/web/backend/test_coordinator_notifications.py
           kyrex-cloud/web/backend/test_web_sessions.py
       - name: Check existing durable task lifecycle and Flux replay

@@ -106,6 +106,7 @@ import account_store
 # directory; fail-closed when the Bot's configuration is missing or invalid.
 import bot_provider  # noqa: E402
 import email_automation_chat  # noqa: E402 — exact-sender rule setup from The Overwatcher
+import chat_followups
 import email_identity  # noqa: E402 — current dedicated mailbox, never credentials
 import email_send
 import email_chat
@@ -1502,6 +1503,19 @@ class EngineSession:
         except Exception as exc:  # never leak a traceback to the model
             return False, {"error": f"delegation failed: {type(exc).__name__}: {exc}"}
 
+    def _handle_chat_followup(self, frame, cancel_check):
+        turn = getattr(self, '_followup_turn', None)
+        if (turn is None or not self.delegation_ctx or 'chat_followup' not in self.allowed_tools
+                or getattr(self, '_fitness_read_only', False)):
+            return False, {'error': 'One-time reminders are unavailable in this turn.'}
+        try:
+            return True, chat_followups.handle(sys.modules[__name__], self.delegation_ctx,
+                                              turn, frame, cancel_check or (lambda: False))
+        except (ValueError, chat_followups.TaskStoreError) as exc:
+            return False, {'error': str(exc)}
+        except Exception:
+            return False, {'error': 'Reminder storage is unavailable. Check your reminders before retrying.'}
+
     def _handle_delegation_status(self, frame: dict) -> tuple[bool, dict]:
         """Answer a coordinator's ``delegation_status`` request (host-side).
 
@@ -1646,6 +1660,10 @@ class EngineSession:
                     _confirm_value = str(frame.get("value"))
                     if _confirm_value == 'web_search':
                         approved, result = self._handle_web_search(frame, cancel_check)
+                        self._send({'type': 'confirm_response', 'id': frame.get('id'),
+                                    'approved': approved, 'result': result})
+                    elif _confirm_value == 'chat_followup':
+                        approved, result = self._handle_chat_followup(frame, cancel_check)
                         self._send({'type': 'confirm_response', 'id': frame.get('id'),
                                     'approved': approved, 'result': result})
                     elif _confirm_value == "maps_route":
@@ -2330,6 +2348,8 @@ def _recover_finished_bot_task_messages(user: str, conv: dict) -> dict:
 
     changed = False
     for task in tasks:
+        if task.get('executor_prefix') == 'chat_followup':
+            continue  # The due notice has its own same-thread projection.
         # Delegated outcomes have a separate one-time relay/summary path.
         # Recovering them here too creates both a raw task reply and a second
         # [Delegated] reply in the parent's transcript.
@@ -2426,9 +2446,13 @@ def get_conversation(user: str, conversation_id: str) -> Optional[dict]:
 def _project_coordinator_notifications(user, conv):
     try:
         from coordinator_notifications import project_alerts
-        return project_alerts(user, conv)
+        conv = project_alerts(user, conv)
     except Exception:
-        return conv  # Notification storage must never block ordinary Chat.
+        pass  # Notification storage must never block ordinary Chat.
+    try:
+        return chat_followups.project(_task_store(), user, conv) if conv.get('bot_id') else conv
+    except Exception:
+        return conv
 
 
 def _bot_timeline_sources(user, conv):
@@ -2965,6 +2989,7 @@ def build_coordinator_context(owner: str, coordinator_bot: dict) -> str:
         "ONE LEVEL ONLY: a delegated Bot cannot delegate further, and you may "
         "not delegate across owners.\n\n"
         "You translate the owner's conversation into work for specialists. "
+        + chat_followups.GUIDANCE +
         "Understand the current reply against the latest relevant exchange before choosing a Bot. "
         "Answer from an already available result when that is sufficient; casual interest, "
         "acknowledgment or a question about an alert is not a request to create an event. "
@@ -5956,6 +5981,17 @@ async def stream_chat(
 
     history = (bot_dialogue(user, conv) if bot_binding and not fitness_read_only else conv).get("messages", [])
     email_rule_history = list(history)
+    followup_turn = None
+    if (route == 'engine' and coordinator_ctx is not None and not image_ids and not fitness_read_only
+            and 'chat_followup' in bot_cfg['allowed_tools']):
+        local_history = conv.get('messages', [])
+        prior = next((i for i, message in enumerate(local_history) if turn_user_identity
+                      and message.get('id') == turn_user_identity), len(local_history))
+        if prior == len(local_history) or local_history[prior].get('content') == user_content:
+            followup_history = local_history[:prior]
+            followup_intent = chat_followups.intent(user_content, followup_history)
+            followup_turn = {'intent': followup_intent, 'owner_urls': (
+                chat_followups.owner_urls(user_content, followup_history) if followup_intent == 'schedule' else set())}
     # A Firestore outage must not take ordinary chat, Gmail, or Bots down.
     try:
         saved_memory = (await asyncio.to_thread(chat_memory.context, user)
@@ -5984,6 +6020,8 @@ async def stream_chat(
     # request carrying the same request_id (or a replayed turn) is a no-op.
     turn_anchor = _append_message(user, conv, "user", user_content,
                                   identity=turn_user_identity)
+    if followup_turn is not None:
+        followup_turn['message_id'] = turn_anchor['id']
     _write(user, conv)
 
     cancel = cancel_event if cancel_event is not None else asyncio.Event()
@@ -6417,6 +6455,7 @@ async def stream_chat(
                 engine_session._email_request_key = f'{conversation_id}:{request_id or uuid.uuid4().hex}:email'
                 engine_session._email_assistant_identity = turn_assistant_identity or uuid.uuid4().hex
                 engine_session._email_request_text = user_content
+                engine_session._followup_turn = followup_turn
                 engine_session._fitness_read_only = fitness_read_only
                 engine_session._maps_request = user_content if maps_request else ''
                 engine_session._maps_location = turn_location
@@ -6517,6 +6556,7 @@ async def stream_chat(
                 engine_session._sleep_callback = None
                 engine_session._email_callback = None
                 engine_session._email_cancel_check = lambda: True
+                engine_session._followup_turn = None
                 engine_session._fitness_read_only = False
                 engine_session._maps_location = None
                 engine_session._maps_request = ''
@@ -6763,6 +6803,14 @@ async def stream_chat(
         # touched (a real failure stays visible). Task-completion semantics
         # live in the engine and are unaffected by this sanitization.
         final_text = sanitize_assistant_text(final_text)
+        if followup_turn and outcome is _SENTINEL:
+            receipt = followup_turn.get('receipt')
+            if receipt:
+                confirmation = receipt['confirmation']
+                if confirmation not in final_text:
+                    final_text = '\n\n'.join(filter(None, [final_text, confirmation]))
+                if receipt.get('url') and receipt['url'] not in final_text:
+                    final_text += f"\n\n<{receipt['url']}>"
         if email_draft_id and outcome is _SENTINEL:
             # Report the host's actual submission state, never a model claim
             # that preparing a review card sent mail or booked an appointment.
