@@ -79,7 +79,7 @@ Dockerfiles and different ports, so one never forces a re-deploy of the other.
 cd kyrex-cloud/web
 
 # Install dependencies
-pip install fastapi uvicorn openai anthropic requests
+pip install -c ../web-constraints.txt fastapi uvicorn openai anthropic requests
 
 # Set env vars (copy from .env or export)
 export GITHUB_CLIENT_ID=...

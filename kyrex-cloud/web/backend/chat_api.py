@@ -31,13 +31,17 @@ enforces without inventing a new system.
 
 SSE event protocol (explicit and stable):
   * ``conversation`` — {type, conversation_id}        (once, first frame)
+  * ``coordinator_turn`` — {type, task_id}             (accepted Overwatcher turn)
   * ``delta``        — {type, content}                (0..N incremental tokens)
   * ``done``         — {type, content, conversation_id} (terminal, success)
   * ``error``        — {type, message}                (terminal, provider/engine failure)
   * ``cancelled``    — {type, content}                (terminal, user/client cancelled)
 
-Exactly one terminal frame (``done`` | ``error`` | ``cancelled``) is emitted
-per request. ``conversation`` always precedes the first ``delta``. Client
+Each new stream emits one terminal frame (``done`` | ``error`` | ``cancelled``)
+if connected at completion. A repeated Overwatcher request returns its saved
+result when available. If the turn is still running, the viewer follows it
+through the conversation.
+``conversation`` always precedes the first ``delta``. Client
 request bodies may carry a ``request_id``; if omitted one is generated so the
 ``/api/chat/cancel`` endpoint can target the active generation.
 """
@@ -49,6 +53,7 @@ import json
 import uuid
 import re
 import sqlite3
+from contextlib import aclosing
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Request
@@ -57,6 +62,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 import chat_service
 import chat_privacy
+import coordinator_turn
 import dev_bot
 import serve as kyrex_serve  # host tier table + coordinator preset/gate
 import provider_profiles
@@ -264,20 +270,64 @@ async def chat(request: Request):
             detail=f"unknown or unavailable workspace '{ws_value}'")
 
     cancel_event = asyncio.Event()
+
+    async def chat_frames():
+        gen = chat_service.stream_chat(
+            user, conversation_id, message, cancel_event,
+            workspace_id=(chat_service._WORKSPACE_UNSET if "workspace_id" not in body else ws_value),
+            request_id=request_id,
+            **({'device_location': device_location} if chat_maps.requested(message) else {}),
+            **({'image_ids': image_ids} if image_ids else {}))
+        async with aclosing(gen), aclosing(_drive_stream(gen, request_id, conversation_id)) as frames:
+            async for frame in frames:
+                yield frame
+
+    if conversation_id and not account_store.isolated(user):
+        conv = chat_service.get_conversation(user, conversation_id)
+        if conv and conv.get('bot_id') and not conv.get('workspace_id') and not ws_value:
+            store = chat_service._task_store()
+            task_id = coordinator_turn.task_id_for(user, request_id)
+            bot = chat_service.bots.load_bots().get(conv['bot_id']) or {}
+            previous = store.get(task_id)
+            if previous or (bot.get('owner') == user and kyrex_serve.coordinator_granted(bot)
+                            and chat_service.bots.is_running(bot)):
+                store.register_worker(coordinator_turn.WORKER_ID)
+                reserved = store.reserve_coordinator_turn(task_id, user, conversation_id,
+                                                          conv['bot_id'], request_id, coordinator_turn.WORKER_ID)
+                if reserved == 'busy':
+                    raise HTTPException(409, 'The Overwatcher is still working on your previous message.')
+                if reserved == 'conflict':
+                    raise HTTPException(409, 'This request belongs to another conversation.')
+                viewer = None
+                if reserved == 'accepted':
+                    viewer = coordinator_turn.start(store, task_id, user, conversation_id,
+                                                    request_id, cancel_event, chat_frames())
+                else:
+                    user_id = f'turn-{request_id}-user'
+                    previous_user = next((m for m in conv['messages'] if m.get('id') == user_id), None)
+                    if previous_user and previous_user.get('content') != message:
+                        raise HTTPException(409, 'This request identity already belongs to another message.')
+
+                async def accepted_stream():
+                    yield _sse_frame({'type': 'conversation', 'conversation_id': conversation_id})
+                    yield _sse_frame({'type': 'coordinator_turn', 'task_id': task_id})
+                    if viewer:
+                        async with aclosing(viewer), aclosing(_with_chat_keepalive(viewer)) as stream:
+                            async for frame in stream:
+                                yield frame
+                    else:
+                        saved = coordinator_turn.replay(user, conversation_id, store.get(task_id))
+                        async for frame in _drive_stream(saved, request_id, conversation_id):
+                            yield frame
+
+                return StreamingResponse(accepted_stream(), media_type='text/event-stream',
+                    headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})
+
     _active_streams[request_id] = {"user": user, "event": cancel_event}
 
     async def event_stream():
         try:
-            gen = chat_service.stream_chat(
-                user, conversation_id, message, cancel_event,
-                workspace_id=(
-                    chat_service._WORKSPACE_UNSET
-                    if "workspace_id" not in body else ws_value),
-                request_id=request_id,
-                **({'device_location': device_location} if chat_maps.requested(message) else {}),
-                **({'image_ids': image_ids} if image_ids else {}))
-            async for frame in _with_chat_keepalive(
-                    _drive_stream(gen, request_id, conversation_id)):
+            async for frame in _with_chat_keepalive(chat_frames()):
                 yield frame
         except chat_service.ChatUnavailable as exc:
             yield _sse_frame({"type": "error", "message": str(exc)})
@@ -2169,6 +2219,9 @@ async def migrate_legacy_calendar_bots(request: Request):
 def cancel_request(user, request_id):
     """Shared owner-bound cancellation for Chat and authenticated voice clients."""
     import workout_booking_chat
+    task_id = coordinator_turn.task_id_for(user, request_id)
+    if coordinator_turn.cancel(chat_service._task_store(), task_id):
+        return True
     if workout_booking_chat.cancel_running(user, request_id):
         return True
     entry = _active_streams.get(request_id)
@@ -2237,7 +2290,8 @@ def open_bot_conversation(bot_id: str, request: Request):
     user = _require_user(request)
     try:
         conv = chat_service.open_bot_conversation(user,bot_id)
-        return chat_service.sanitize_conversation(chat_service.conversation_timeline(user, conv))
+        timeline = chat_service.conversation_timeline(user, conv)
+        return chat_service.sanitize_conversation(coordinator_turn.project(user, timeline))
     except chat_service.BotUnavailable as exc:
         raise HTTPException(status_code=400,detail=str(exc)) from None
     except chat_service.BotRegistryError as exc:
@@ -2254,7 +2308,7 @@ def get_conversation(conversation_id: str, request: Request):
     # existed (or written by any other path) must still render without
     # internal control markers. The stored record is not mutated — only the
     # response copy is cleaned.
-    return chat_service.sanitize_conversation(conv)
+    return chat_service.sanitize_conversation(coordinator_turn.project(user, conv))
 
 
 @router.post("/api/conversations/{conversation_id}/messages/{message_id}/prepare-send")

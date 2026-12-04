@@ -490,6 +490,32 @@ class CloudTaskStore:
 
     # ── Submission ──────────────────────────────────────────────────────
 
+    def reserve_coordinator_turn(self, task_id, owner, conversation_id, bot_id,
+                                 request_id, worker_id):
+        """Reserve a Chat turn already owned by its web process, outside the queue."""
+        now = _now_iso()
+        session = f"coordinator-turn:{conversation_id}"
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            previous = self._conn.execute(
+                "SELECT conversation_id FROM tasks WHERE task_id = ?", (task_id,),
+            ).fetchone()
+            if previous:
+                return "existing" if previous[0] == conversation_id else "conflict"
+            if self._conn.execute(
+                    "SELECT 1 FROM tasks WHERE chat_id = ? AND session_key = ? AND status = ?",
+                    (owner, session, STATUS_RUNNING)).fetchone():
+                return "busy"
+            self._conn.execute(
+                """INSERT INTO tasks (task_id, session_key, chat_id, conversation_id, bot_id,
+                   executor_prefix, task_text, status, run_id, claimed_by, claimed_at,
+                   started_at, heartbeat_at, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, 'coordinator_turn', 'Overwatcher reply', ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (task_id, session, owner, conversation_id, bot_id, STATUS_RUNNING,
+                 request_id, worker_id, now, now, now, now, now),
+            )
+            return "accepted"
+
     def submit(
         self,
         session_key: str,
@@ -734,13 +760,14 @@ class CloudTaskStore:
                 VALUES (?, 'status', ?, ?)''', [(row[0], '{"status":"done"}', now) for row in rows])
 
     def tasks_for_conversation(
-        self, conversation_id: str, chat_id: str
+        self, conversation_id: str, chat_id: str, *, coordinator_turns: bool = False
     ) -> list[dict]:
         """Return tasks linked to one owner-owned Chat conversation.
 
         The explicit ``chat_id`` predicate keeps conversation recovery scoped
         to the authenticated owner even if a caller supplies another
-        conversation id.
+        conversation id. Chat recovery requests its web-owned turn records
+        separately so connector callers still see only their execution tasks.
         """
         cid = str(conversation_id or "").strip()
         owner = str(chat_id or "").strip()
@@ -749,8 +776,9 @@ class CloudTaskStore:
         with self._lock:
             rows = self._conn.execute(
                 f"{_TASK_SELECT} WHERE conversation_id = ? AND chat_id = ? "
+                "AND (executor_prefix = 'coordinator_turn') = ? "
                 "ORDER BY created_at ASC, rowid ASC",
-                (cid, owner),
+                (cid, owner, coordinator_turns),
             ).fetchall()
         return [self._row_to_task(row) for row in rows]
 

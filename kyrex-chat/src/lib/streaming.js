@@ -39,6 +39,8 @@ export async function consumeStream(stream, handlers = {}) {
       const t = event && event.type;
       if (t === 'conversation') {
         handlers.onConversation?.(event.conversation_id);
+      } else if (t === 'coordinator_turn') {
+        handlers.onCoordinatorTurn?.(event.task_id);
       } else if (t === 'delta' && typeof event.content === 'string') {
         full += event.content;
         handlers.onDelta?.(event.content);
@@ -108,12 +110,13 @@ export async function consumeStream(stream, handlers = {}) {
       // Local transport abort (browser-side cancel fallback): keep partial.
       terminal = { kind: 'aborted', content: sanitizeAssistantText(full) };
     } else {
-      terminal = { kind: 'error', message: readableError(err) };
+      terminal = { kind: 'error', message: readableError(err), transport: true };
     }
   }
 
   if (!terminal) terminal = {
     kind: 'error',
+    transport: true,
     message: 'Chat connection ended before the reply completed. Any partial reply is preserved. Check this conversation before retrying an action.',
   };
   if (terminal.kind === 'done' && !terminal.content.trim() && !hasResultCard && !terminal.email_draft?.id && !terminal.workout_report?.sessions?.length && !terminal.sleep_report?.sources?.length) {
