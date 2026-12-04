@@ -922,6 +922,11 @@ def test_overwatcher_http_turn_outlives_viewer_and_is_never_resubmitted(monkeypa
         assert [m['content'] for m in saved] == ['Check my inbox', 'Inbox checked']
         assert saved[-1]['coordinator_turn'] == job
         assert saved[-1]['id'] == 'saved-specialist-summary'
+        replay, replay_job = await accept(request)
+        assert replay_job == job
+        assert [json.loads(frame[6:]) async for frame in replay] == [
+            {'type': 'done', 'content': 'Inbox checked', 'conversation_id': 'chat'},
+        ]
         assert starts == ['leave']
 
         view, job = await accept(Request('stop'))

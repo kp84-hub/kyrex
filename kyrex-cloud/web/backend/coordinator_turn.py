@@ -12,6 +12,8 @@ import chat_service as chat
 EXECUTOR = "coordinator_turn"
 WORKER_ID = f"chat-web-{uuid.uuid4().hex}"
 INTERRUPTED = "The Overwatcher reply was interrupted. Check this chat and its delegated work for any saved results."
+REPLY_CARDS = ('email_draft', 'workout_report', 'sleep_report', 'gmail_cleanup',
+               'maps_route', 'budget_worksheet')
 _running = {}
 
 
@@ -53,8 +55,7 @@ def _save_reply(owner, cid, request_id, terminal):
     index = _reply_index(conv['messages'], aid, uid, terminal)
     if index is not None:
         return conv['messages'][index]['id']
-    cards = {key: terminal[key] for key in ('email_draft', 'workout_report',
-             'sleep_report', 'gmail_cleanup', 'maps_route', 'budget_worksheet') if terminal.get(key)}
+    cards = {key: terminal[key] for key in REPLY_CARDS if terminal.get(key)}
     content = terminal.get('content') or ''
     if (content or cards) and terminal['type'] == 'done':
         reply = chat._append_message(owner, conv, 'assistant', content, identity=aid)
@@ -62,6 +63,31 @@ def _save_reply(owner, cid, request_id, terminal):
         chat._write(owner, conv)
         return aid
     return None
+
+
+async def replay(owner, cid, task):
+    """Return a finished turn's saved reply without starting the router again."""
+    if task['status'] == 'cancelled':
+        yield {'type': 'status', 'status': 'cancelled'}
+    elif task['status'] == 'failed':
+        yield {'type': 'status', 'status': 'error', 'message': INTERRUPTED}
+    elif task['status'] == 'done':
+        conv = chat.get_conversation(owner, cid) or {}
+        result = task['result'] if isinstance(task['result'], dict) else {}
+        reply_id = result.get('reply_id')
+        reply = next((m for m in conv.get('messages', []) if reply_id and m.get('id') == reply_id), None)
+        if not reply:
+            yield {'type': 'status', 'status': 'error', 'message': INTERRUPTED}
+            return
+        if reply.get('maps_route'):
+            import chat_maps
+            chat.resolve_bot_for_user(owner, conv['bot_id'])
+            if not chat_maps.bot_allowed(owner, conv['bot_id']):
+                raise chat.ChatUnavailable('Maps reads are not available for this Bot or conversation.')
+        yield {'type': 'status', 'status': 'complete', 'content': reply['content'],
+               **{key: reply[key] for key in REPLY_CARDS if reply.get(key)},
+               **({'message_draft': reply['message_draft'], 'message_id': reply_id}
+                  if reply.get('message_draft') else {})}
 
 
 def start(store, task_id, owner, cid, request_id, cancel_event, frames):

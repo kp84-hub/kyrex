@@ -38,8 +38,9 @@ SSE event protocol (explicit and stable):
   * ``cancelled``    — {type, content}                (terminal, user/client cancelled)
 
 Each new stream emits one terminal frame (``done`` | ``error`` | ``cancelled``)
-if connected at completion. A repeated Overwatcher request acknowledges the
-same turn and the viewer reads its status and result from the conversation.
+if connected at completion. A repeated Overwatcher request returns its saved
+result when available. If the turn is still running, the viewer follows it
+through the conversation.
 ``conversation`` always precedes the first ``delta``. Client
 request bodies may carry a ``request_id``; if omitted one is generated so the
 ``/api/chat/cancel`` endpoint can target the active generation.
@@ -301,6 +302,11 @@ async def chat(request: Request):
                 if reserved == 'accepted':
                     viewer = coordinator_turn.start(store, task_id, user, conversation_id,
                                                     request_id, cancel_event, chat_frames())
+                else:
+                    user_id = f'turn-{request_id}-user'
+                    previous_user = next((m for m in conv['messages'] if m.get('id') == user_id), None)
+                    if previous_user and previous_user.get('content') != message:
+                        raise HTTPException(409, 'This request identity already belongs to another message.')
 
                 async def accepted_stream():
                     yield _sse_frame({'type': 'conversation', 'conversation_id': conversation_id})
@@ -309,6 +315,10 @@ async def chat(request: Request):
                         async with aclosing(viewer), aclosing(_with_chat_keepalive(viewer)) as stream:
                             async for frame in stream:
                                 yield frame
+                    else:
+                        saved = coordinator_turn.replay(user, conversation_id, store.get(task_id))
+                        async for frame in _drive_stream(saved, request_id, conversation_id):
+                            yield frame
 
                 return StreamingResponse(accepted_stream(), media_type='text/event-stream',
                     headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})
