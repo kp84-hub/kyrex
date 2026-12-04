@@ -5076,6 +5076,10 @@ def run_task(chat_id, repo_url, task_text, executor_prefix="repo",
             edit(chat_id, status_msg_id, f"⏳ Working: {task_text}\n{body}")
 
     try:
+        if executor_prefix == 'home_assistant':
+            from home_assistant import run_task as run_home_assistant
+            run_home_assistant(ctx, str(chat_id), task_text, task_id, conversation_id, on_result)
+            return
         if executor_prefix == 'rift_sandbox':
             from rift_sandbox import run_task as run_sandbox_test
             run_sandbox_test(ctx, str(chat_id), task_text, task_id, conversation_id,
@@ -5408,9 +5412,9 @@ def run_task(chat_id, repo_url, task_text, executor_prefix="repo",
         # the correct owner-scoped encrypted connector. Never derive this from
         # task text or chat input.
         bound_bot = bool(str(getattr(ctx, "bot_owner", "") or "").strip())
-        # Bank credentials belong only to the host adapter, including for an
-        # unbound/operator subprocess that previously inherited the full env.
-        host_only = ('KYREX_PLAID_', 'KYREX_RIFT_SANDBOX_')
+        # Connector credentials belong to their host adapter, including when
+        # an unbound/operator subprocess would otherwise inherit the full env.
+        host_only = ('KYREX_PLAID_', 'KYREX_RIFT_SANDBOX_', 'KYREX_HOME_ASSISTANT_')
         proc_env = ({k: v for k, v in os.environ.items() if not k.startswith(host_only)}
                     if any(k.startswith(host_only) for k in os.environ) else None)
         if ctx.rift_path is not None or read_only_repo or bound_bot:

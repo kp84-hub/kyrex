@@ -949,7 +949,7 @@ class EngineSession:
 
         env = os.environ.copy()
         for name in tuple(env):
-            if name.startswith(('KYREX_PLAID_', 'KYREX_RIFT_SANDBOX_')): env.pop(name)
+            if name.startswith(('KYREX_PLAID_', 'KYREX_RIFT_SANDBOX_', 'KYREX_HOME_ASSISTANT_')): env.pop(name)
         env.pop('GOOGLE_MAPS_API_KEY', None)  # Maps calls belong to the host, never the engine.
         env["KYREX_SURFACE"] = "Kyrex Chat"
         env["KYREX_READ_ONLY_REPO"] = "1"
@@ -2621,8 +2621,10 @@ def _conversation_activity(user: str, conversation_id: str) -> Optional[dict]:
             "kind": "task",
             "status": str(task.get("status")),
             "task_id": task.get("task_id"),
-            "text": ('Review email cleanup' if task.get('executor_prefix')=='gmail_cleanup'
-                     else str(task.get("task_text") or "")[:_ACTIVITY_TEXT_LIMIT]),
+            "text": {
+                'gmail_cleanup': 'Review email cleanup',
+                'home_assistant': 'Check the Home Assistant switch',
+            }.get(task.get('executor_prefix'), str(task.get('task_text') or '')[:_ACTIVITY_TEXT_LIMIT]),
         }
     return None
 
@@ -4963,6 +4965,12 @@ async def stream_chat(
         if not conv.get('bot_id') or not is_read_request(user_content):
             raise ChatUnavailable("Fitness delegation only serves a bound Bot's read request.")
     selected_bot = bots.load_bots().get(conv.get('bot_id')) if conv.get('bot_id') else None
+    import home_assistant_chat
+    if not fitness_read_only and not image_ids and home_assistant_chat.requested(user, user_content):
+        async for frame in home_assistant_chat.stream(
+                sys.modules[__name__], user, conv, user_content, request_id, cancel_event, workspace_id):
+            yield frame
+        return
     takeover = _TAKEOVER_COMMAND.fullmatch(user_content.strip()) if not fitness_read_only and not image_ids else None
     if takeover and selected_bot and serve.coordinator_granted(selected_bot):
         if selected_bot.get("owner") != user or not bots.is_running(selected_bot):

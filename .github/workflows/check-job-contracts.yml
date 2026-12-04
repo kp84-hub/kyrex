@@ -141,6 +141,10 @@ jobs:
           kyrex-cloud/test_github_connection.py
           kyrex-cloud/test_github_app.py
           kyrex-cloud/web/backend/test_github_chat.py
+      - name: Check Home Assistant switch routing and private transport offline
+        run: >-
+          python -m pytest -p offline_tests --confcutdir=kyrex-cloud/web/backend -q
+          kyrex-cloud/web/backend/test_home_assistant.py
       - name: Check encrypted API search, owner isolation and host mediation
         run: >-
           python -m pytest --confcutdir=kyrex-cloud/web/backend -q
