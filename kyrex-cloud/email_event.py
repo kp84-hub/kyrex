@@ -21,6 +21,9 @@ email -- never to an arbitrary message.
 from __future__ import annotations
 
 import re
+from datetime import datetime, timedelta
+from email.utils import parsedate_to_datetime
+from zoneinfo import ZoneInfo
 
 #: Bounds on the derived strings (so an oversized message can never balloon a
 #: Chat response or a create intent).
@@ -41,6 +44,9 @@ _MONTHS = {
     "october": 10, "nov": 11, "november": 11, "dec": 12, "december": 12,
 }
 _MONTH_ALT = "|".join(sorted(_MONTHS, key=len, reverse=True))
+_ORDERED_WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+_THIS_WEEKDAY_RE = re.compile(r"\bthis\s+(" + "|".join(_ORDERED_WEEKDAYS) + r")\b", re.I)
+_CALENDAR_ZONE = ZoneInfo("America/New_York")
 
 _ISO_DATE_RE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
 _US_DATE_RE = re.compile(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b")
@@ -69,6 +75,11 @@ _LOCATION_LABEL_RE = re.compile(
     re.IGNORECASE | re.MULTILINE)
 
 _LEADING_REPLY_RE = re.compile(r"^(?:(?:re|fwd|fw)\s*:\s*)+", re.IGNORECASE)
+_LEADING_REMINDER_RE = re.compile(r"^reminder(?:\s*[:–—-]\s*|\s+)(?=\S)", re.I)
+_LUNCH_RE = re.compile(r"\b(?:lunch|luncheon)\b", re.I)
+_BARE_CLOCK_RANGE_RE = re.compile(
+    r"(?<![\w:])([0-2]?\d:[0-5]\d)\s*(?:[-–—]|to)\s*"
+    r"([0-2]?\d:[0-5]\d)(?![\w:]|[ \t]*[ap]\.?\s*m\b)", re.I)
 
 #: The bounded PRONOUN handoff: an "add/put/save/schedule" verb over an
 #: anaphor ("that"/"this"/"it"/"the email"/"the event") that names a calendar.
@@ -80,6 +91,10 @@ _CAL_ADD_ANAPHOR_RE = re.compile(
     r"(?:(?!\b(?:calendar|schedule)\b).)*\b(?:calendar|schedule)\b"
     r"(?:\s*,?\s+please)?[.!?]*\s*$",
     re.IGNORECASE)
+_CAL_SOURCE_REPLY_RE = re.compile(
+    r"(?:it(?:['’]s|s| is)(?: all)? in (?:the|that) e-?mail"
+    r"|(?:the )?(?:details|date and time) (?:are|is) in (?:the|that) e-?mail"
+    r"|(?:please )?(?:check|use) (?:the|that) e-?mail)[.!?]*", re.I)
 
 
 class EmailEventError(Exception):
@@ -147,6 +162,27 @@ def _collect_dates(text: str, default_year):
     return found, yearless
 
 
+def _collect_event_dates(text, date_header):
+    dates, yearless = _collect_dates(text, _year_from_date_header(date_header))
+    weekdays = _THIS_WEEKDAY_RE.findall(text)
+    if not weekdays or not isinstance(date_header, str):
+        return dates, yearless
+    try:
+        sent = parsedate_to_datetime(date_header)
+    except (TypeError, ValueError, OverflowError):
+        try:
+            sent = datetime.fromisoformat(date_header)
+        except ValueError:
+            return dates, yearless
+    if not 1970 <= sent.year <= 2999:
+        return dates, yearless
+    sent_day = (sent.astimezone(_CALENDAR_ZONE) if sent.tzinfo else sent).date()
+    for weekday in weekdays:
+        days_ahead = (_ORDERED_WEEKDAYS.index(weekday.casefold()) - sent_day.weekday()) % 7
+        dates.add((sent_day + timedelta(days=days_ahead)).isoformat())
+    return dates, yearless
+
+
 # ── time extraction ────────────────────────────────────────────────────
 
 def _parse_meridiem(token: str):
@@ -210,6 +246,20 @@ def _collect_times(text: str):
         if end_hm is None or end_hm <= start_hm:
             continue
         ranges.add((start_hm, end_hm))
+    return ranges, len(ranges) > 1
+
+
+def _event_times(text):
+    ranges, _ = _collect_times(text)
+    # A school or workplace lunch names the midday meal, which gives a bare
+    # clock range its context. Do not infer other unlabeled AM/PM ranges.
+    for sentence in _sentences(text):
+        if not _LUNCH_RE.search(sentence) or _ANSWER_OTHER_ZONE_RE.search(sentence):
+            continue
+        for start, end in _BARE_CLOCK_RANGE_RE.findall(sentence):
+            start, end = start.zfill(5), end.zfill(5)
+            if "10:00" <= start < end <= "15:00":
+                ranges.add((start, end))
     return ranges, len(ranges) > 1
 
 
@@ -538,6 +588,7 @@ def extract_event_facts(*, subject=None, sender=None, date=None, body=None,
             resolved = _bounded(label.group(1), MAX_TITLE_CHARS)
     if not resolved:
         subj = _LEADING_REPLY_RE.sub("", _clean(subject)).strip()
+        subj = _LEADING_REMINDER_RE.sub("", subj)
         resolved = _bounded(subj, MAX_TITLE_CHARS)
     title = resolved
 
@@ -548,7 +599,7 @@ def extract_event_facts(*, subject=None, sender=None, date=None, body=None,
         s for s in _sentences(body) if not _DEADLINE_RE.search(s))
 
     default_year = _year_from_date_header(date)
-    dates, yearless = _collect_dates(event_text, default_year)
+    dates, yearless = _collect_event_dates(event_text, date)
     date_ambiguous = len(dates) > 1
     if date_ambiguous:
         event_date = None
@@ -560,7 +611,7 @@ def extract_event_facts(*, subject=None, sender=None, date=None, body=None,
     if len(dates) == 1 and yearless and default_year is None:
         event_date = None
 
-    ranges, time_ambiguous = _collect_times(event_text)
+    ranges, time_ambiguous = _event_times(event_text)
     all_day = bool(_ALL_DAY_RE.search(event_text))
     start = end = None
     if len(ranges) == 1 and not time_ambiguous:
@@ -653,6 +704,29 @@ def is_add_to_calendar_request(text) -> bool:
     return bool(_CAL_ADD_ANAPHOR_RE.match(raw))
 
 
+def is_calendar_source_reply(text, conv):
+    """Continue only the latest native missing-details reply for this email."""
+    if not _CAL_SOURCE_REPLY_RE.fullmatch(_clean(text)):
+        return False
+    selected = conv.get("gmail_selected") or {}
+    if not isinstance(selected, dict) or not selected.get("id"):
+        return False
+    messages = [m for m in conv.get("messages", [])[-8:] if m.get("role") in {"user", "assistant"}
+                and not m.get("coordinator_notification")]
+    if len(messages) < 2:
+        return False
+    request, answer = messages[-2:]
+    if (request.get("role") != "user" or answer.get("role") != "assistant"
+            or not str(answer.get("id") or "").endswith("-email-calendar-needs")
+            or not is_add_to_calendar_request(request.get("content"))):
+        return False
+    binding = answer.get("email_calendar_source")
+    if binding:
+        return binding == selected["id"]
+    facts = selected.get("facts")
+    return (isinstance(facts, dict) and render_details(facts) in str(answer.get("content") or ""))
+
+
 def need_prompt(facts: dict) -> str:
     """A friendly ask naming ONLY the genuinely missing/conflicting facts."""
     missing = facts.get("missing") or []
@@ -713,8 +787,34 @@ _ANSWER_OTHER_ZONE_RE = re.compile(
 
 def source_event_dates(body, date_header):
     """Keep only bounded date evidence for a later answer-to-event handoff."""
-    dates, _ = _collect_dates(str(body or ""), _year_from_date_header(date_header))
+    dates, _ = _collect_event_dates(str(body or ""), date_header)
     return sorted(dates)[:32]
+
+
+def selected_event_facts(selected):
+    """Recover incomplete legacy facts when the saved excerpt is sufficient."""
+    facts = selected.get("facts")
+    if not isinstance(facts, dict) or not facts:
+        return extract_event_facts(subject=selected.get("subject"), sender=selected.get("from"),
+                                   date=selected.get("date"), body=selected.get("body"))
+    excerpt = facts.get("text")
+    if (not required_needs(facts) or facts.get("ambiguous") or facts.get("date_ambiguous")
+            or facts.get("time_ambiguous") or selected.get("truncated")
+            or not isinstance(excerpt, str) or not 0 < len(excerpt) < MAX_TEXT_CHARS):
+        return facts
+    # Older snapshots retain the redacted excerpt and message date, but may
+    # predate relative-date or lunch-time parsing. Keep every known fact and
+    # let a complete, agreeing reparse fill in only the absent values.
+    title = facts.get("title")
+    subject = selected.get("subject")
+    if title == _LEADING_REPLY_RE.sub("", _clean(subject)).strip():
+        title = None  # Originally taken verbatim from the subject.
+    recovered = extract_event_facts(subject=subject, sender=selected.get("from"),
+                                    date=selected.get("date"), body=excerpt, title=title)
+    if (required_needs(recovered) or facts.get("all_day") != recovered["all_day"]
+            or any(facts.get(key) and facts[key] != recovered[key] for key in ("date", "start", "end"))):
+        return facts
+    return {**facts, **{key: recovered[key] for key in ("title", "date", "start", "end", "missing", "needs")}}
 
 
 def previous_event_facts(selected, messages, turn_id):

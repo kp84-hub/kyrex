@@ -108,6 +108,36 @@ def test_explicit_event_title_line_wins_over_subject():
     assert facts["start"] == "18:30" and facts["end"] == "20:00"
 
 
+def test_relative_lunch_date_is_anchored_to_the_sent_message():
+    facts = email_event.extract_event_facts(subject="Reminder: Community tasting lunch",
+        date="Mon, 29 Dec 2025 15:00:00 +0000",
+        body="Our community tasting lunch is this Friday from 11:30–12:00. "
+             "Permission slips are due this Wednesday.")
+    assert email_event.event_intent_args(facts) == (
+        "Community tasting lunch", "2026-01-02", "11:30", "12:00", False)
+
+
+def test_relative_weekday_with_no_valid_sent_date_remains_unresolved():
+    facts = email_event.extract_event_facts(subject="Community lunch", date="unknown",
+        body="The community lunch is this Friday from 11:30–12:00.")
+    assert facts["needs"] == ["date"]
+
+
+def test_bare_range_without_lunch_context_remains_ambiguous():
+    facts = email_event.extract_event_facts(subject="Community meeting",
+        date="2025-12-29T15:00:00+00:00", body="The meeting is this Friday from 11:30–12:00.")
+    assert facts["date"] == "2026-01-02"
+    assert facts["needs"] == ["time"]
+
+
+def test_conflicting_dates_or_lunch_times_are_not_silently_selected():
+    facts = email_event.extract_event_facts(subject="Community lunch",
+        date="Mon, 29 Dec 2025 15:00:00 +0000",
+        body="Lunch is this Friday from 11:30–12:00. "
+             "Lunch is on January 3, 2026 from 12:30 pm to 1:00 pm.")
+    assert facts["ambiguous"] == ["date", "time"]
+
+
 def test_all_day_event_needs_no_time():
     facts = email_event.extract_event_facts(
         subject="Teacher Workday",
