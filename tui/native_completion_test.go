@@ -19,8 +19,12 @@ package tui
 // test-only shortcut.
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/kp84-hub/kx/internal/rift"
 )
 
 // applyEngineFrames drives engine frames through the real production path.
@@ -108,6 +112,45 @@ func TestNativeCompletionShowsNoFalseSuccessMarker(t *testing.T) {
 	}
 	if strings.Contains(rendered, "[Task assumed complete") || strings.Contains(rendered, "[Task Complete:") {
 		t.Fatalf("false success marker rendered:\n%s", rendered)
+	}
+}
+
+func TestPlainFolderTurnOnlyReportsUnappliedChanges(t *testing.T) {
+	t.Setenv("PATH", "")
+	source := t.TempDir()
+	mgr := rift.New()
+	mgr.Storage = t.TempDir()
+	ws, err := mgr.Create(source, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newConvModel()
+	m.Workspace, m.WorkspaceMgr = ws, mgr
+	turn := MsgFromEngine{Type: "chat_done", Content: "Should the app read its replies aloud?"}
+	m = applyEngineFrames(m, turn)
+	history := strings.Join(m.History, "\n")
+	if !strings.Contains(history, turn.Content) || strings.Contains(history, "⚠") {
+		t.Fatalf("clean turn should show the question without a workspace warning: %s", history)
+	}
+
+	cloneFile := filepath.Join(ws.Root, "app.html")
+	if err := os.WriteFile(cloneFile, []byte("updated"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m = applyEngineFrames(m, turn, turn)
+	history = strings.Join(m.History, "\n")
+	if strings.Count(history, "Unapplied file changes") != 1 || m.SweepActive {
+		t.Fatalf("unapplied edits should get one recovery notice: %s", history)
+	}
+	if _, err := os.Stat(filepath.Join(source, "app.html")); !os.IsNotExist(err) {
+		t.Fatalf("turn-end check changed the source: %v", err)
+	}
+	if err := mgr.MergeFile(ws, cloneFile); err != nil {
+		t.Fatal(err)
+	}
+	m = applyEngineFrames(m, turn)
+	if m.SweepWarned {
+		t.Fatal("approved file should no longer require recovery")
 	}
 }
 

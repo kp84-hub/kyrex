@@ -127,8 +127,8 @@ func discardWorkspace(mgr *rift.Manager, ws *rift.Workspace) {
 			if rift.IsPersistent(ws.Root) {
 				return
 			}
-			pending, err := mgr.UnmergedChanges(ws)
-			if err != nil || len(pending) > 0 {
+			pending, err := mgr.NeedsRecovery(ws)
+			if err != nil || pending {
 				// Keep the existing durability marker so startup sweeping cannot
 				// later remove a draft whose changes never reached the project.
 				if markErr := rift.MarkPersistent(ws); markErr != nil {
@@ -321,7 +321,7 @@ func main() {
 	// Anything already dirty at clone time is the operator's own work, not
 	// something the agent did. Record it so the turn-end sweep can report
 	// only what appeared during the session.
-	if ws.Root != ws.Source {
+	if ws.Root != ws.Source && !ws.HasLocalBaseline() {
 		if base, err := mgr.Changes(ws); err == nil {
 			m.SweepBaseline = make(map[string]bool, len(base))
 			for _, c := range base {

@@ -533,10 +533,14 @@ func (m *Model) detectUnmergedChanges() bool {
 		return false
 	}
 
+	if m.Workspace.HasLocalBaseline() {
+		return m.reportLocalRecovery()
+	}
+
 	changes, err := m.WorkspaceMgr.UnmergedChanges(m.Workspace)
 	if err != nil {
 		// Warn once per session rather than every turn. Cleanup retains the
-		// workspace when verification fails, including non-Git projects.
+		// workspace when verification fails.
 		if m.SweepWarned {
 			return false
 		}
@@ -611,6 +615,26 @@ func (m *Model) detectUnmergedChanges() bool {
 	// replaced, never duplicated, so the viewport shows exactly one active
 	// Gate B approval card at a time.
 	m.presentSweepCard(changes)
+	return true
+}
+
+// Plain folders keep unreconciled shell changes in the recovery workspace.
+// Normal file edits still go through the live per-file approval gate.
+func (m *Model) reportLocalRecovery() bool {
+	pending, err := m.WorkspaceMgr.NeedsRecovery(m.Workspace)
+	if !pending && err == nil {
+		m.SweepWarned = false
+		return false
+	}
+	if m.SweepWarned {
+		return false
+	}
+	m.SweepWarned = true
+	message := "Unapplied file changes are still in this workspace."
+	if err != nil {
+		message = "Cannot verify local workspace changes: " + err.Error() + "."
+	}
+	m.History = append(m.History, "\u26a0  "+message+" The recovery workspace will be retained on exit.")
 	return true
 }
 

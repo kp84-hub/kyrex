@@ -67,3 +67,64 @@ func TestCleanupRetainsCommittedWorkUntilProjectFilesMatch(t *testing.T) {
 		})
 	}
 }
+
+func TestCleanupOfPlainFolderWithoutGit(t *testing.T) {
+	t.Setenv("PATH", "")
+	for _, tc := range []struct {
+		name   string
+		change func(string, string) error
+		keep   bool
+	}{
+		{name: "clean"},
+		{
+			name: "source-only edit",
+			change: func(source, _ string) error {
+				return os.WriteFile(source, []byte("changed on source"), 0o644)
+			},
+		},
+		{
+			name: "unapplied clone edit",
+			change: func(_, clone string) error {
+				return os.WriteFile(clone, []byte("unapplied"), 0o644)
+			},
+			keep: true,
+		},
+		{
+			name:   "unapplied clone deletion",
+			change: func(_, clone string) error { return os.Remove(clone) },
+			keep:   true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cleanupOnce = sync.Once{}
+			t.Cleanup(func() { cleanupOnce = sync.Once{} })
+			source := t.TempDir()
+			sourceFile := filepath.Join(source, "app.html")
+			if err := os.WriteFile(sourceFile, []byte("original"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			mgr := rift.New()
+			mgr.Storage = t.TempDir()
+			ws, err := mgr.Create(source, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(ws.Root, ".px_history"), []byte("runtime"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if tc.change != nil {
+				if err := tc.change(sourceFile, filepath.Join(ws.Root, "app.html")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			discardWorkspace(mgr, ws)
+			if tc.keep {
+				if !rift.IsPersistent(ws.Root) {
+					t.Fatal("unapplied work was not protected")
+				}
+			} else if _, err := os.Stat(ws.Root); !os.IsNotExist(err) {
+				t.Fatalf("clean clone still exists: %v", err)
+			}
+		})
+	}
+}
