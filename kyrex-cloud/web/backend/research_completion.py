@@ -262,9 +262,8 @@ def coordinator_messages(chat, row, bot, evidence, source):
         chat.build_coordinator_context(row['owner'], bot),
         "You are continuing this same conversation after a specialist finished. "
         "Keep your usual identity, personality and the conversational tone established "
-        "with the owner. Answer their actual question using the returned findings and "
-        "relevant conversation context. For casual reactions, respond naturally and "
-        "warmly; do not turn the reply into an inventory or an analyst's report. "
+        "with the owner. Respond to what they shared or asked using the returned "
+        "findings and relevant conversation context. "
         "Use headings such as Observations or Guesses only if the owner asks for that "
         "format. Match the level of detail they request. Keep supported details "
         "accurate and state uncertainty clearly. Prefer the owner's context and "
