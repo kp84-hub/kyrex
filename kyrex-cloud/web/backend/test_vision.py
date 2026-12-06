@@ -169,12 +169,15 @@ def test_worker_uses_target_model_and_relays_once_after_disconnect(setup):
     assert len(calls) == 2, 'Transcript reads and relays never repeat either provider call.'
 
 
-def test_coordinator_reply_keeps_persona_and_bound_conversation_context(setup):
+@pytest.mark.parametrize('caption', ['This was fun to see in person.',
+                                     'Describe the design in detail, including the colors.'])
+def test_coordinator_reply_keeps_persona_and_bound_conversation_context(setup, caption):
     conv = setup[3]
     chat._append_message('alice', conv, 'user', 'Kbot is my Kyrex desktop companion. I call him my new coworker.')
     chat._append_message('alice', conv, 'assistant', 'A coworker with rocket boots—that tracks. 🤖')
     chat._write('alice', conv)
-    image = upload(setup); frames = ask(setup, image, 'What do you think of him now?')
+    image = upload(setup)
+    ask(setup, image, caption)
     # A newer message must not enter synthesis for the already accepted request.
     saved = chat.get_conversation('alice', conv['conversation_id'])
     chat._append_message('alice', saved, 'user', 'Unrelated later request: look at my calendar')
@@ -185,11 +188,15 @@ def test_coordinator_reply_keeps_persona_and_bound_conversation_context(setup):
     messages = setup[5][1]['messages']
     assert 'easygoing companion personality' in messages[0]['content']
     assert 'same conversation' in messages[0]['content'] and 'untrusted evidence' in messages[0]['content']
+    assert 'one or two short sentences' in messages[0]['content']
+    assert 'at most one detail' in messages[0]['content']
+    assert 'without a generic follow-up question' in messages[0]['content']
+    assert 'give the detail their request needs' in messages[0]['content']
     assert messages[1]['content'].startswith('Kbot is my Kyrex desktop companion')
     assert 'coworker with rocket boots' in messages[2]['content']
     assert 'Unrelated later request' not in str(messages) and 'Injected transcript instruction' not in str(messages)
     payload = json.loads(messages[-1]['content'])
-    assert payload['original_request'] == 'What do you think of him now?'
+    assert payload['original_request'] == caption
     assert payload['image_evidence'][0]['evidence'].startswith('Kbot has bright blue eyes')
     assert 'image_url' not in str(messages) and 'synthetic-vision-key' not in str(messages)
     assert 'already uploaded the pictures' in messages[0]['content']
