@@ -26,6 +26,8 @@ type Workspace struct {
 	// runs with directory paths and no Workspace values, so persistence has to
 	// be visible on disk or the sweep cannot honour it.
 	Persistent bool
+
+	localBaseline *localSnapshot
 }
 
 // PersistentMarker names the file whose presence makes a workspace durable.
@@ -128,14 +130,21 @@ func (m *Manager) Create(source, name string) (*Workspace, error) {
 		}
 	}
 
-	return &Workspace{
+	ws := &Workspace{
 		ID:      id,
 		Name:    name,
 		Root:    root,
 		Source:  source,
 		Backend: backend.Name(),
 		Created: time.Now(),
-	}, nil
+	}
+	// A plain folder has no Git metadata for the turn-end and shutdown checks.
+	// Capture its starting filesystem state before the engine can make edits.
+	if _, err := os.Lstat(filepath.Join(root, ".git")); os.IsNotExist(err) {
+		baseline := m.snapshotLocal(root)
+		ws.localBaseline = &baseline
+	}
+	return ws, nil
 }
 
 // Changes lists what the agent wrote in the workspace, computed from disk.
