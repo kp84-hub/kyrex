@@ -63,6 +63,9 @@ def _normalized(text):
 
 
 def _explicit_action(text):
+    from rift_sandbox import docker_delegation_requested
+    if docker_delegation_requested(text):
+        return 'docker_smoke'
     if _PR_STATUS.fullmatch(text):
         return "pr_status"
     if _DEV_STATUS.fullmatch(text):
@@ -109,10 +112,11 @@ def action(text, messages=()):
     return None
 
 
-def task_status(status, name="Developer Bot", progress="", *, preparing_pr=False):
-    work = "PR preparation" if preparing_pr else "repository task"
+def task_status(status, name="Developer Bot", progress="", *, preparing_pr=False, docker_smoke=False):
+    work = "Docker smoke test" if docker_smoke else "PR preparation" if preparing_pr else "repository task"
     if status == "queued":
-        return f"{name} is queued for {work}."
+        subject = f"the {work}" if docker_smoke else work
+        return f"{name} is queued for {subject}."
     if status == "running":
         return f"{name} is working on the {work}." + (f" {progress}" if progress else "")
     if status == "awaiting_approval":

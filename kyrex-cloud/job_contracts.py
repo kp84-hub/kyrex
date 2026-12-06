@@ -128,6 +128,12 @@ def validate_request_route(request_text, executor_prefix, task_text):
         return
     import serve
     raw = str(request_text or "").strip()
+    import rift_sandbox
+    docker_smoke = rift_sandbox.docker_delegation_requested(raw)
+    if docker_smoke or executor_prefix == rift_sandbox.EXECUTOR:
+        if not docker_smoke or executor_prefix != rift_sandbox.EXECUTOR or task_text != rift_sandbox.DOCKER_TASK_TEXT:
+            raise JobContractError('Request the Docker smoke test through its sandbox command.')
+        return
     from developer_requests import action as developer_action
     if developer_action(raw) in {'work', 'prepare'}:
         if executor_prefix not in {'developer', 'repo'}:

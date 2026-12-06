@@ -1,5 +1,6 @@
 """Opt-in sandbox verification for the Developer Bot's public Kyrex repository."""
 from collections import Counter
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -25,6 +26,12 @@ DOCKER_PAT_ENV = 'KYREX_DOCKER_PAT'
 _REQUEST = re.compile(
     r'/sandbox test|(?:(?:can|could|would) you )?(?:please )?run '
     r'(?:(?:the|these|kyrex) )?tests? (?:in|on) (?:a |the )?railway sandbox[.!?]?',
+    re.I,
+)
+_DOCKER_DELEGATION = re.compile(
+    r'(?:(?:can|could|would) you )?(?:please )?(?:have|ask|get|tell) (?:the )?'
+    r'dev(?:eloper)? bot (?:to )?(?:run|test|execute) (?:this[,:]? )?'
+    r'`?' + re.escape(DOCKER_TASK_TEXT) + r'`?[.!?]?',
     re.I,
 )
 _WORKFLOW_SECRET_REFERENCE = re.compile(
@@ -91,6 +98,15 @@ def docker_requested(text):
     return ' '.join(str(text or '').split()).casefold() == DOCKER_TASK_TEXT
 
 
+def docker_delegation_requested(text):
+    text = ' '.join(str(text or '').split())
+    return docker_requested(text) or bool(_DOCKER_DELEGATION.fullmatch(text))
+
+
+def delegated_docker_task_id(delegation_id):
+    return 'rift-sandbox-' + hashlib.sha256(delegation_id.encode()).hexdigest()[:32]
+
+
 def _docker_config(owner):
     configured_owner = os.environ.get('KYREX_RIFT_SANDBOX_OWNER', '').strip()
     username = os.environ.get(DOCKER_ID_ENV, '').strip()
@@ -122,15 +138,24 @@ def _workspace(workspaces, owner, bot, *, provider='Railway'):
     return current
 
 
+def check_docker_target(owner, bot):
+    _docker_config(owner)
+    if not bots.is_running(bot):
+        raise SandboxError('Start Developer Bot before requesting a Docker Sandbox test.')
+    _workspace(RepositoryWorkspaces(), owner, bot, provider='Docker')
+
+
 def submit(owner, bot, conversation, task_id, store, *, docker=False):
     task_text = DOCKER_TASK_TEXT if docker else TASK_TEXT
-    provider = 'Docker' if docker else 'Railway'
     existing = store.get(task_id)
     if not existing:
-        (_docker_config if docker else _config)(owner)
-        if not bots.is_running(bot):
-            raise SandboxError(f'Start Developer Bot before requesting a {provider} Sandbox test.')
-        _workspace(RepositoryWorkspaces(), owner, bot, provider=provider)
+        if docker:
+            check_docker_target(owner, bot)
+        else:
+            _config(owner)
+            if not bots.is_running(bot):
+                raise SandboxError('Start Developer Bot before requesting a Railway Sandbox test.')
+            _workspace(RepositoryWorkspaces(), owner, bot)
         try:
             return store.submit(session_key=bot['id'], bot_id=bot['id'], rift=bot['rift'],
                                 chat_id=owner, conversation_id=conversation, task_id=task_id,
@@ -295,6 +320,26 @@ def _run_process(path, command, launch_env, provider, stages, cancelled, progres
     return {'outcome': 'cancelled' if cancelled() else 'timeout'}
 
 
+def _valid_docker_delegation(store, task, owner, conversation):
+    from serve import coordinator_granted
+
+    did = task['parent_delegation_id']
+    rec = store.get_delegation(did) or {}
+    chief = bots.load_bots().get(rec.get('coordinator_bot_id')) or {}
+    # A worker can claim the task before submission links it back to the delegation.
+    # The derived task ID still binds that claim to this record.
+    return (
+        task['task_id'] == delegated_docker_task_id(did)
+        and rec.get('task_id') in (None, task['task_id'])
+        and (rec.get('owner'), rec.get('target_bot_id'), rec.get('executor_prefix'), rec.get('task_text'))
+            == (owner, task.get('bot_id'), EXECUTOR, DOCKER_TASK_TEXT)
+        and rec.get('parent_task_id') and rec.get('parent_conversation_id')
+        and rec['parent_conversation_id'] != conversation and rec.get('depth') == 1
+        and not rec.get('parent_delegation_id') and chief.get('owner') == owner
+        and chief.get('id') != task.get('bot_id') and coordinator_granted(chief)
+    )
+
+
 def run_task(ctx, owner, task_text, task_id, conversation, on_progress, on_result):
     result = {'mode': 'developer', 'status': 'error'}
     store = CloudTaskStore()
@@ -311,12 +356,15 @@ def run_task(ctx, owner, task_text, task_id, conversation, on_progress, on_resul
         bot = bots.get_bot(ctx.bot_id) or {}
         docker = task_text == DOCKER_TASK_TEXT
         provider = 'Docker' if docker else 'Railway'
-        if (not conversation or task.get('status') != STATUS_RUNNING or task.get('parent_delegation_id')
+        if (not conversation or task.get('status') != STATUS_RUNNING
                 or task.get('executor_prefix') != EXECUTOR or task_text not in (TASK_TEXT, DOCKER_TASK_TEXT)
                 or task.get('task_text') != task_text
                 or (task.get('chat_id'), task.get('bot_id'), task.get('conversation_id'), task.get('rift'))
                 != (owner, ctx.bot_id, conversation, bot.get('rift')) or owner != ctx.bot_owner):
             raise SandboxError('The Developer Bot or its Rift changed after this test was queued.')
+        if task.get('parent_delegation_id') and (
+                not docker or not _valid_docker_delegation(store, task, owner, conversation)):
+            raise SandboxError('This sandbox test is no longer bound to its original delegation.')
         if cancelled():
             return
         config = (_docker_config if docker else _config)(owner)

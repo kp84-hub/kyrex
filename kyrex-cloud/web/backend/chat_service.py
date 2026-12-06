@@ -4527,6 +4527,9 @@ def sync_delegated_work(user: str, conversation_id: str) -> dict:
                     if task.get('executor_prefix') == 'vision' and rec.get('status') == 'done':
                         notice = summary or 'Your image analysis is ready.'
                     result = task.get('result') or {}
+                    if (task.get('executor_prefix') == 'rift_sandbox' and rec.get('status') == 'done'
+                            and isinstance(result, dict)):
+                        notice = sanitize_assistant_text(str(result.get('final_response') or '')) or notice
                     if isinstance(rec.get('reply_context'), dict) and isinstance(result, dict) and result.get('coordinator_reply'):
                         notice = result['coordinator_reply']
                     elif rec.get('reply_context') and rec.get('status') in {'failed', 'cancelled', 'rejected'}:
@@ -4651,11 +4654,16 @@ def _fitness_delegation_conversation(user, target, did, text):
 def _developer_turn(user, coordinator, conversation_id, turn_anchor, action):
     """Submit repository work or inspect a scoped task in the existing workflow."""
     from developer_updates import DEVELOPER_EXECUTORS
+    import rift_sandbox
 
     coordinator_id = coordinator['id']
     store = _task_store()
     text = turn_anchor['content'].strip()
-    task_text = text + '\n\n' + developer_requests.PREPARE_FOR_REVIEW if action == 'prepare' else text
+    docker_smoke = action == 'docker_smoke'
+    if docker_smoke:
+        task_text = rift_sandbox.DOCKER_TASK_TEXT
+    else:
+        task_text = text + '\n\n' + developer_requests.PREPARE_FOR_REVIEW if action == 'prepare' else text
     status_only = action in {'status', 'pr_status'}
     with _bot_conversation_lock(user, 'developer-work:' + conversation_id):
         records = delegation.owner_scoped_delegations(
@@ -4664,6 +4672,9 @@ def _developer_turn(user, coordinator, conversation_id, turn_anchor, action):
         rec = None
         for candidate in records:
             if candidate['executor_prefix'] not in DEVELOPER_EXECUTORS:
+                continue
+            if docker_smoke and (candidate['executor_prefix'], candidate['task_text']) != (
+                    rift_sandbox.EXECUTOR, rift_sandbox.DOCKER_TASK_TEXT):
                 continue
             if action == 'pr_status' and developer_requests.action(candidate['task_text']) != 'prepare':
                 continue
@@ -4677,7 +4688,7 @@ def _developer_turn(user, coordinator, conversation_id, turn_anchor, action):
             subject = 'PR preparation' if action == 'pr_status' else 'repository work'
             return None, f"I don’t see Developer Bot {subject} in this conversation."
         if rec is None:
-            eligible = (serve.developer_repository_granted if action == 'prepare'
+            eligible = (serve.developer_repository_granted if action in {'prepare', 'docker_smoke'}
                         else serve.is_writable_bot_policy)
             targets = [target for target in bots.load_bots().values()
                        if target.get('owner') == user and target.get('id') != coordinator_id
@@ -4687,8 +4698,9 @@ def _developer_turn(user, coordinator, conversation_id, turn_anchor, action):
                 return None, ("Open the Developer Bot with the repository you want to work on."
                               if targets else "Start a Developer Bot with repository access to take this task.")
             safe = delegation.submit_delegation(
-                user, coordinator, targets[0]['id'], task_text, store=store,
+                user, coordinator, targets[0]['id'], text if docker_smoke else task_text, store=store,
                 parent_conversation_id=conversation_id, parent_task_id=turn_anchor['id'],
+                executor_prefix=rift_sandbox.EXECUTOR if docker_smoke else 'repo',
                 target_conversation_factory=lambda did, target, request:
                     _developer_delegation_conversation(user, target, did, request))
             rec = store.get_delegation(safe['delegation_id'])
@@ -4697,7 +4709,9 @@ def _developer_turn(user, coordinator, conversation_id, turn_anchor, action):
     answer = developer_requests.task_status(
         view['status'], view.get('target_bot_name') or 'Developer Bot',
         progress[-1]['stage'] if progress else '',
-        preparing_pr=developer_requests.action(rec['task_text']) == 'prepare')
+        preparing_pr=developer_requests.action(rec['task_text']) == 'prepare',
+        docker_smoke=(rec['executor_prefix'], rec['task_text']) ==
+            (rift_sandbox.EXECUTOR, rift_sandbox.DOCKER_TASK_TEXT))
     return view, answer
 
 
@@ -5002,7 +5016,10 @@ async def stream_chat(
         return
     import rift_sandbox
     docker_smoke = rift_sandbox.docker_requested(user_content)
-    if not fitness_read_only and not image_ids and (docker_smoke or rift_sandbox.requested(user_content)):
+    can_delegate = bool(selected_bot and selected_bot.get('owner') == user
+                        and serve.coordinator_granted(selected_bot))
+    if not fitness_read_only and not image_ids and (
+            (docker_smoke and not can_delegate) or rift_sandbox.requested(user_content)):
         if not selected_bot or selected_bot.get('owner') != user:
             provider = 'Docker' if docker_smoke else 'Railway'
             raise ChatUnavailable(f'Open your Developer Bot chat to request a {provider} Sandbox test.')
@@ -5031,8 +5048,7 @@ async def stream_chat(
                 yield frame
         return
     dev_action = None
-    if (not fitness_read_only and not image_ids and selected_bot and selected_bot.get('owner') == user
-            and serve.coordinator_granted(selected_bot)):
+    if not fitness_read_only and not image_ids and can_delegate:
         dev_action = developer_requests.action(user_content, conv.get('messages', []))
     import gmail_cleanup_chat
     cleanup_target = (gmail_cleanup_chat.target(user_content, conv)

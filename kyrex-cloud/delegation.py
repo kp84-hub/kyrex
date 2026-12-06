@@ -70,7 +70,7 @@ class DelegationError(Exception):
     """
 
 
-def chat_reply_context(owner, coordinator, conversation_id):
+def chat_reply_context(owner, coordinator, conversation_id, *, user_message_id=None, request_text=None):
     """Capture a Chat request identity, never credentials or a permission grant."""
     if not conversation_id:
         return None
@@ -80,10 +80,13 @@ def chat_reply_context(owner, coordinator, conversation_id):
             sys.path.insert(0, backend)
         import chat_service
         conv = chat_service.get_conversation(owner, conversation_id)
-        anchor = next((m for m in reversed((conv or {}).get('messages', [])) if m.get('role') == 'user'), None)
+        anchor = next((m for m in reversed((conv or {}).get('messages', []))
+                       if m.get('role') == 'user'
+                       and (user_message_id is None or m.get('id') == user_message_id)), None)
         if (not conv or conv.get('bot_id') != coordinator.get('id')
                 or coordinator.get('owner') != owner or not _serve.coordinator_granted(coordinator)
-                or not anchor or not anchor.get('id')):
+                or not anchor or not anchor.get('id')
+                or (request_text is not None and str(anchor.get('content') or '').strip() != request_text)):
             return None
         return {'user_message': anchor['id'], 'profile': coordinator.get('provider_profile_id') or '',
                 'model': coordinator.get('model') or ''}
@@ -846,7 +849,10 @@ def submit_delegation(
             f"delegation depth must be {MAX_DEPTH} (one level only)"
         )
 
-    executor_prefix = _validate_executor_prefix(executor_prefix)
+    import rift_sandbox
+    docker_smoke = executor_prefix == rift_sandbox.EXECUTOR
+    if not docker_smoke:
+        executor_prefix = _validate_executor_prefix(executor_prefix)
 
     # Connected Gmail and exact Level 6 Calendar Bot commands use their own
     # target grants without imposing repo/Rift eligibility on those executors.
@@ -876,7 +882,18 @@ def submit_delegation(
     level6_command = None if fitness_request or vision_request else _delegated_level6_message(target, text)
     gmail_command = (None if level6_command or fitness_request or vision_request else
                      _delegated_gmail_command(target, text))
-    if vision_request:
+    if docker_smoke:
+        if (not parent_task_id or not target_conversation_factory
+                or not rift_sandbox.docker_delegation_requested(text)
+                or not chat_reply_context(owner, coordinator_bot, parent_conversation_id,
+                                          user_message_id=parent_task_id, request_text=text)):
+            raise DelegationError('Open your Overwatcher chat and request the Docker smoke test explicitly.')
+        try:
+            rift_sandbox.check_docker_target(owner, target)
+        except rift_sandbox.SandboxError as exc:
+            raise DelegationError(str(exc)) from None
+        executor_prefix, text = rift_sandbox.EXECUTOR, rift_sandbox.DOCKER_TASK_TEXT
+    elif vision_request:
         pass  # Owner-bound image reads need no repository or Rift.
     elif fitness_request:
         target = resolve_delegation_target(owner, target_bot_id)
@@ -962,7 +979,7 @@ def submit_delegation(
         depth=depth,
         executor_prefix=executor_prefix,
         status=STATUS_QUEUED,
-        reply_context=chat_reply_context(owner, coordinator_bot, parent_conversation_id),
+        reply_context=None if docker_smoke else chat_reply_context(owner, coordinator_bot, parent_conversation_id),
     )
 
     # ── ordinary target task (EXISTING durable path) ───────────────────
@@ -970,13 +987,15 @@ def submit_delegation(
     # Ordinary repo work still passed through resolve_delegation_target.
     try:
         conversation_id = parent_conversation_id
-        if target_conversation_factory and executor_prefix in {"developer", "repo", "fitness", "vision"}:
+        if target_conversation_factory and (
+                docker_smoke or executor_prefix in {"developer", "repo", "fitness", "vision"}):
             # The Chat host supplies the target thread only AFTER every route
             # and ownership check. Other transports keep their existing path.
             conversation_id = target_conversation_factory(delegation_id, target, text)
         task_id = store.submit(
             session_key=target_id,
             task_text=text,
+            task_id=rift_sandbox.delegated_docker_task_id(delegation_id) if docker_smoke else None,
             repo_url=None,
             executor_prefix=executor_prefix,
             bot_id=target_id,
