@@ -1,4 +1,4 @@
-"""Opt-in Railway verification of the Developer Bot's public Kyrex Rift."""
+"""Opt-in sandbox verification for the Developer Bot's public Kyrex repository."""
 from collections import Counter
 import json
 import os
@@ -17,8 +17,11 @@ from task_store import CloudTaskStore, DuplicateTaskId, STATUS_RUNNING
 
 EXECUTOR = 'rift_sandbox'
 TASK_TEXT = 'Run the tests in a Railway Sandbox'
+DOCKER_TASK_TEXT = '/sandbox docker smoke'
 REPOSITORY = 'kp84-hub/kyrex'
 TOKEN_ENV = 'KYREX_RIFT_SANDBOX_TOKEN'
+DOCKER_ID_ENV = 'KYREX_DOCKER_ID'
+DOCKER_PAT_ENV = 'KYREX_DOCKER_PAT'
 _REQUEST = re.compile(
     r'/sandbox test|(?:(?:can|could|would) you )?(?:please )?run '
     r'(?:(?:the|these|kyrex) )?tests? (?:in|on) (?:a |the )?railway sandbox[.!?]?',
@@ -63,6 +66,17 @@ _ERRORS = {
     'testing': 'Railway did not confirm a test result.',
     'cleaning': 'Railway did not confirm VM destruction. The VM has a two-minute idle timeout.',
 }
+_DOCKER_STAGES = {
+    'copying': 'Checking out the public Kyrex commit in Docker…',
+    'testing': 'Running Kyrex Chat smoke tests in Docker…',
+    'cleaning': 'Deleting the Docker sandbox…',
+}
+_DOCKER_ERRORS = {
+    'starting': 'Could not start Docker Sandbox. Check the Docker ID and Cloud Sandboxes token.',
+    'copying': 'Docker could not check out the selected commit from the public Kyrex repository.',
+    'testing': 'Docker did not confirm a test result.',
+    'cleaning': 'Docker did not confirm sandbox deletion. The sandbox has an automatic deletion timer.',
+}
 
 
 class SandboxError(Exception):
@@ -71,6 +85,19 @@ class SandboxError(Exception):
 
 def requested(text):
     return bool(_REQUEST.fullmatch(' '.join(str(text or '').split())))
+
+
+def docker_requested(text):
+    return ' '.join(str(text or '').split()).casefold() == DOCKER_TASK_TEXT
+
+
+def _docker_config(owner):
+    configured_owner = os.environ.get('KYREX_RIFT_SANDBOX_OWNER', '').strip()
+    username = os.environ.get(DOCKER_ID_ENV, '').strip()
+    token = os.environ.get(DOCKER_PAT_ENV, '').strip()
+    if not configured_owner or owner != configured_owner or not username or not token:
+        raise SandboxError('Docker Sandbox testing is not configured for this account.')
+    return username, token
 
 
 def _config(owner):
@@ -84,33 +111,35 @@ def _config(owner):
     return environment, token
 
 
-def _workspace(workspaces, owner, bot):
+def _workspace(workspaces, owner, bot, *, provider='Railway'):
     from serve import developer_repository_granted
 
     if bot.get('owner') != owner or not developer_repository_granted(bot.get('policy')):
-        raise SandboxError('Railway Sandbox testing requires your own Developer Bot.')
+        raise SandboxError(f'{provider} Sandbox testing requires your own Developer Bot.')
     current = workspaces.current(owner, bot)
     if not current or current['repository'].casefold() != REPOSITORY:
         raise SandboxError('Select the public kp84-hub/kyrex repository in Developer Bot settings first.')
     return current
 
 
-def submit(owner, bot, conversation, task_id, store):
+def submit(owner, bot, conversation, task_id, store, *, docker=False):
+    task_text = DOCKER_TASK_TEXT if docker else TASK_TEXT
+    provider = 'Docker' if docker else 'Railway'
     existing = store.get(task_id)
     if not existing:
-        _config(owner)
+        (_docker_config if docker else _config)(owner)
         if not bots.is_running(bot):
-            raise SandboxError('Start Developer Bot before requesting a Railway Sandbox test.')
-        _workspace(RepositoryWorkspaces(), owner, bot)
+            raise SandboxError(f'Start Developer Bot before requesting a {provider} Sandbox test.')
+        _workspace(RepositoryWorkspaces(), owner, bot, provider=provider)
         try:
             return store.submit(session_key=bot['id'], bot_id=bot['id'], rift=bot['rift'],
                                 chat_id=owner, conversation_id=conversation, task_id=task_id,
-                                executor_prefix=EXECUTOR, task_text=TASK_TEXT)
+                                executor_prefix=EXECUTOR, task_text=task_text)
         except DuplicateTaskId:
             existing = store.get(task_id) or {}
     if (existing.get('chat_id'), existing.get('bot_id'), existing.get('conversation_id'),
             existing.get('executor_prefix'), existing.get('task_text')) != (
-            owner, bot['id'], conversation, EXECUTOR, TASK_TEXT):
+            owner, bot['id'], conversation, EXECUTOR, task_text):
         raise SandboxError('This request ID already belongs to a different task.')
     return task_id
 
@@ -218,47 +247,51 @@ def _remote_check(config, base, tree, patch, cancelled, progress):
     with tempfile.TemporaryDirectory(prefix='kyrex-rift-check-') as temp:
         path = Path(temp)
         (path / 'snapshot.patch').write_bytes(patch)
-        with (path / 'progress.jsonl').open('w+') as events:
-            command = ['node', str(_ROOT / 'railway-sandbox/run.mjs'), environment,
-                       base, tree, str(path / 'snapshot.patch')]
-            env = {'PATH': os.environ.get('PATH', os.defpath), 'HOME': temp, TOKEN_ENV: token}
-            try:
-                process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
-                                           stdout=events, stderr=subprocess.DEVNULL)
-            except OSError:
-                raise SandboxError('The Railway Sandbox runner is unavailable on this host.') from None
-            # The runner writes short protocol frames to a regular file so a
-            # dropped task viewer or a quiet build cannot block cancellation.
-            # Separate open descriptions are required for independent offsets.
-            deadline = time.monotonic() + 180
-            try:
-                with (path / 'progress.jsonl').open() as reader:
-                    while True:
-                        if cancelled() or time.monotonic() >= deadline:
-                            break
-                        while line := reader.readline():
-                            frame = json.loads(line)
-                            if frame.get('stage') in _STAGES:
-                                progress(_STAGES[frame['stage']])
-                            elif 'result' in frame:
-                                return frame['result']
-                        if process.poll() is not None:
-                            # The process may have written its last line just
-                            # after the read above reached EOF.
-                            for line in reader:
-                                frame = json.loads(line)
-                                if 'result' in frame:
-                                    return frame['result']
-                            return {'outcome': 'unavailable', 'stage': 'starting'}
-                        time.sleep(0.2)
-            finally:
-                if process.poll() is None:
-                    process.terminate()
-                    try:
-                        process.wait(timeout=25)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        process.wait()
+        command = ['node', str(_ROOT / 'railway-sandbox/run.mjs'), environment,
+                   base, tree, str(path / 'snapshot.patch')]
+        return _run_process(path, command, {TOKEN_ENV: token}, 'Railway', _STAGES, cancelled, progress)
+
+
+def _remote_docker_check(config, base, task_id, cancelled, progress):
+    username, token = config
+    with tempfile.TemporaryDirectory(prefix='kyrex-docker-check-') as temp:
+        command = ['node', str(_ROOT / 'docker-sandbox/run.mjs'), base, task_id]
+        return _run_process(Path(temp), command, {DOCKER_ID_ENV: username, DOCKER_PAT_ENV: token},
+                            'Docker', _DOCKER_STAGES, cancelled, progress)
+
+
+def _run_process(path, command, launch_env, provider, stages, cancelled, progress):
+    env = {'PATH': os.environ.get('PATH', os.defpath), 'HOME': str(path), **launch_env}
+    with (path / 'progress.jsonl').open('w+') as events:
+        try:
+            process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
+                                       stdout=events, stderr=subprocess.DEVNULL)
+        except OSError:
+            raise SandboxError(f'The {provider} Sandbox runner is unavailable on this host.') from None
+        # A quiet runner cannot block cancellation. Use separate file offsets
+        # for the child writer and the polling reader.
+        deadline = time.monotonic() + 180
+        try:
+            with (path / 'progress.jsonl').open() as reader:
+                while not cancelled() and time.monotonic() < deadline:
+                    exited = process.poll() is not None
+                    while line := reader.readline():
+                        frame = json.loads(line)
+                        if frame.get('stage') in stages:
+                            progress(stages[frame['stage']])
+                        elif 'result' in frame:
+                            return frame['result']
+                    if exited:
+                        return {'outcome': 'unavailable', 'stage': 'starting'}
+                    time.sleep(0.2)
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=25)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
     return {'outcome': 'cancelled' if cancelled() else 'timeout'}
 
 
@@ -276,40 +309,54 @@ def run_task(ctx, owner, task_text, task_id, conversation, on_progress, on_resul
     try:
         task = store.get(task_id) or {}
         bot = bots.get_bot(ctx.bot_id) or {}
+        docker = task_text == DOCKER_TASK_TEXT
+        provider = 'Docker' if docker else 'Railway'
         if (not conversation or task.get('status') != STATUS_RUNNING or task.get('parent_delegation_id')
-                or task.get('executor_prefix') != EXECUTOR or task_text != TASK_TEXT
+                or task.get('executor_prefix') != EXECUTOR or task_text not in (TASK_TEXT, DOCKER_TASK_TEXT)
+                or task.get('task_text') != task_text
                 or (task.get('chat_id'), task.get('bot_id'), task.get('conversation_id'), task.get('rift'))
                 != (owner, ctx.bot_id, conversation, bot.get('rift')) or owner != ctx.bot_owner):
             raise SandboxError('The Developer Bot or its Rift changed after this test was queued.')
         if cancelled():
             return
-        config = _config(owner)
+        config = (_docker_config if docker else _config)(owner)
         workspaces = RepositoryWorkspaces()
         with workspaces.locked(owner, ctx.bot_id):
-            current = _workspace(workspaces, owner, bot)
+            current = _workspace(workspaces, owner, bot, provider=provider)
             workspaces.auth(owner, current['repository'])
-            base, tree, patch = _snapshot(workspaces, current)
+            if docker:
+                base = current['base_sha']
+            else:
+                base, tree, patch = _snapshot(workspaces, current)
         if cancelled():
             return
 
-        progress('Starting a Railway Sandbox for this Rift snapshot…')
-        observed = _remote_check(config, base, tree, patch, cancelled, progress)
+        if docker:
+            progress('Starting a Docker sandbox for the public Kyrex commit…')
+            observed = _remote_docker_check(config, base, task_id, cancelled, progress)
+            result['sandbox_snapshot'] = {'base': base}
+            evidence = f'Public Kyrex commit `{base[:12]}`. Docker confirmed sandbox deletion.'
+        else:
+            progress('Starting a Railway Sandbox for this Rift snapshot…')
+            observed = _remote_check(config, base, tree, patch, cancelled, progress)
+            result['sandbox_snapshot'] = {'base': base, 'tree': tree}
+            evidence = (f'Rift tree `{tree}` (base `{base[:12]}`).\n\n'
+                        'Railway accepted the request to destroy the sandbox.')
         if cancelled() or observed.get('outcome') == 'cancelled':
             return
         outcome = observed.get('outcome')
         code = observed.get('exitCode')
-        result['sandbox_snapshot'] = {'base': base, 'tree': tree}
         if outcome in ('success', 'failure') and type(code) is int and 0 <= code <= 255:
             status = 'passed' if code == 0 else f'failed (exit code {code})'
             result.update(status='completed', final_response=(
-                f'Kyrex Chat smoke tests {status} in Railway Sandbox.\n\n'
-                f'Rift tree `{tree}` (base `{base[:12]}`).\n\n'
-                'Railway accepted the request to destroy the sandbox.'), verification=[{
+                f'Kyrex Chat smoke tests {status} in {provider} Sandbox.\n\n'
+                f'{evidence}'), verification=[{
                     'kind': 'tests', 'runner': 'node --test', 'outcome': outcome, 'exit_code': code}])
         elif outcome == 'timeout':
-            raise SandboxError('The Railway Sandbox test reached its time limit.')
+            raise SandboxError(f'The {provider} Sandbox test reached its time limit.')
         else:
-            raise SandboxError(_ERRORS.get(observed.get('stage'), _ERRORS['testing']))
+            errors = _DOCKER_ERRORS if docker else _ERRORS
+            raise SandboxError(errors.get(observed.get('stage'), errors['testing']))
     except (GitHubError, SandboxError) as exc:
         result['errors'] = [str(exc)]
     finally:

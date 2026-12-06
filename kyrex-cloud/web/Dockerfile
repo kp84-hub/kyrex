@@ -44,6 +44,8 @@ FROM developer-runtime AS app
 WORKDIR /app
 COPY kyrex-cloud/railway-sandbox/package*.json /app/kyrex-cloud/railway-sandbox/
 RUN npm ci --prefix /app/kyrex-cloud/railway-sandbox --omit=dev --no-audit --no-fund
+COPY kyrex-cloud/docker-sandbox/package*.json /app/kyrex-cloud/docker-sandbox/
+RUN npm ci --prefix /app/kyrex-cloud/docker-sandbox --omit=dev --no-audit --no-fund
 COPY . /app
 COPY --from=chatui /chatui/dist /app/kyrex-chat/dist
 

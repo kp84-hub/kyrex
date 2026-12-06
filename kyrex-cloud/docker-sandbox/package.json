@@ -1,0 +1,8 @@
+{
+  "name": "kyrex-docker-sandbox",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@docker/sandboxes": "0.54.0"
+  }
+}
