@@ -5001,9 +5001,11 @@ async def stream_chat(
             yield frame
         return
     import rift_sandbox
-    if not fitness_read_only and not image_ids and rift_sandbox.requested(user_content):
+    docker_smoke = rift_sandbox.docker_requested(user_content)
+    if not fitness_read_only and not image_ids and (docker_smoke or rift_sandbox.requested(user_content)):
         if not selected_bot or selected_bot.get('owner') != user:
-            raise ChatUnavailable('Open your Developer Bot chat to request a Railway Sandbox test.')
+            provider = 'Docker' if docker_smoke else 'Railway'
+            raise ChatUnavailable(f'Open your Developer Bot chat to request a {provider} Sandbox test.')
         if workspace_id is not _WORKSPACE_UNSET and str(workspace_id or '').strip():
             raise ChatUnavailable('Use the repository selected in Developer Bot settings.')
         identity = turn_user_identity or f'turn-{uuid.uuid4().hex}-user'
@@ -5018,7 +5020,7 @@ async def stream_chat(
             if prior and prior.get('content') != user_content:
                 raise ChatUnavailable('This request ID already belongs to a different message.')
             try:
-                rift_sandbox.submit(user, selected_bot, conversation_id, task_id, store)
+                rift_sandbox.submit(user, selected_bot, conversation_id, task_id, store, docker=docker_smoke)
             except rift_sandbox.SandboxError as exc:
                 raise ChatUnavailable(str(exc)) from None
             _append_message(user, conv, 'user', user_content, identity=identity)

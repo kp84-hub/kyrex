@@ -49,6 +49,19 @@ def test_request_is_explicit():
     assert not rift_sandbox.requested('Run the tests')
     assert not rift_sandbox.requested('What would happen if I run these tests in a Railway Sandbox?')
     assert not rift_sandbox.requested('Run tests in a Railway Sandbox and publish the PR')
+    assert rift_sandbox.docker_requested(' /sandbox DOCKER smoke ')
+    assert not rift_sandbox.docker_requested('What does /sandbox docker smoke do?')
+
+
+def test_docker_sandbox_requires_the_configured_owner_and_credentials(monkeypatch):
+    monkeypatch.setenv('KYREX_RIFT_SANDBOX_OWNER', 'alice')
+    monkeypatch.setenv('KYREX_DOCKER_ID', 'fixture-owner')
+    monkeypatch.delenv('KYREX_DOCKER_PAT', raising=False)
+    with pytest.raises(rift_sandbox.SandboxError, match='not configured'):
+        rift_sandbox._docker_config('alice')
+    monkeypatch.setenv('KYREX_DOCKER_PAT', 'fixture-token')
+    with pytest.raises(rift_sandbox.SandboxError, match='not configured'):
+        rift_sandbox._docker_config('bob')
 
 
 def test_snapshot_rebuilds_exact_tree_without_editing_local_index(pilot, tmp_path):
@@ -236,7 +249,8 @@ def test_published_source_in_older_rift_keeps_credential_checks(pilot, tmp_path,
         rift_sandbox._snapshot(workspaces, current)
 
 
-def test_chat_retry_runs_once_and_reports_result_in_same_thread(pilot, monkeypatch):
+@pytest.mark.parametrize('docker', [False, True], ids=['railway', 'docker'])
+def test_chat_retry_runs_once_and_reports_result_in_same_thread(pilot, monkeypatch, docker):
     _, root, base, bot, _ = pilot
     store = task_store.CloudTaskStore()
     monkeypatch.setattr(chat_service, '_task_store', lambda: store)
@@ -245,12 +259,31 @@ def test_chat_retry_runs_once_and_reports_result_in_same_thread(pilot, monkeypat
     conversation = conv['conversation_id']
     tree = git(root, 'write-tree').decode().strip()
     calls = []
+    command = '/sandbox docker smoke' if docker else '/sandbox test'
+    if docker:
+        monkeypatch.setenv('KYREX_DOCKER_ID', 'fixture-owner')
+        monkeypatch.setenv('KYREX_DOCKER_PAT', 'fixture-token')
+        (root / 'unpublished.txt').write_text('This stays in the local Rift.')
+
+        def snapshot_must_not_run(*args):
+            pytest.fail('Docker smoke runs only the selected commit')
+
+        monkeypatch.setattr(rift_sandbox, '_snapshot', snapshot_must_not_run)
 
     def remote(config, observed_base, observed_tree, patch, cancelled, progress):
         assert config[0] == 'pilot-environment'
         assert (observed_base, observed_tree, patch) == (base, tree, b'')
         assert not cancelled()
         progress('Running Kyrex Chat smoke tests in Railway…')
+        calls.append('run')
+        return {'outcome': 'success', 'exitCode': 0}
+
+    def remote_docker(config, observed_base, task_id, cancelled, progress):
+        assert config == ('fixture-owner', 'fixture-token')
+        assert observed_base == base
+        assert task_id.startswith('rift-sandbox-')
+        assert not cancelled()
+        progress('Running Kyrex Chat smoke tests in Docker…')
         calls.append('run')
         return {'outcome': 'success', 'exitCode': 0}
 
@@ -265,18 +298,23 @@ def test_chat_retry_runs_once_and_reports_result_in_same_thread(pilot, monkeypat
             yield frame
 
     monkeypatch.setattr(rift_sandbox, '_remote_check', remote)
+    monkeypatch.setattr(rift_sandbox, '_remote_docker_check', remote_docker)
     monkeypatch.setattr(chat_service, '_stream_existing_bot_task', view)
 
     async def request():
         return [frame async for frame in chat_service.stream_chat(
-            'alice', conversation, '/sandbox test', request_id='same-request')]
+            'alice', conversation, command, request_id='same-request')]
 
     first, second = asyncio.run(request()), asyncio.run(request())
     assert first[-1]['content'] == second[-1]['content']
     assert first[-1]['status'] == 'complete'
     assert 'smoke tests passed' in first[-1]['content']
     (task,) = store.tasks_for_conversation(conversation, 'alice')
-    assert task['result']['sandbox_snapshot'] == {'base': base, 'tree': tree}
+    if docker:
+        assert 'Docker confirmed sandbox deletion.' in first[-1]['content']
+        assert task['result']['sandbox_snapshot'] == {'base': base}
+    else:
+        assert task['result']['sandbox_snapshot'] == {'base': base, 'tree': tree}
     messages = chat_service.get_conversation('alice', conversation)['messages']
     assert [message['role'] for message in messages] == ['user', 'assistant']
     assert calls == ['run']
