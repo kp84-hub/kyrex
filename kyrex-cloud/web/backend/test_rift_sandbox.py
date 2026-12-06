@@ -8,6 +8,7 @@ import chat_service
 import developer_repositories
 from developer_repositories import RepositoryWorkspaces, git
 from github_connection import GitHubError
+from job_contracts import JobContractError, validate_request_route
 import rift_sandbox
 import serve
 import task_store
@@ -51,6 +52,12 @@ def test_request_is_explicit():
     assert not rift_sandbox.requested('Run tests in a Railway Sandbox and publish the PR')
     assert rift_sandbox.docker_requested(' /sandbox DOCKER smoke ')
     assert not rift_sandbox.docker_requested('What does /sandbox docker smoke do?')
+    assert rift_sandbox.docker_delegation_requested('Have dev bot test this /sandbox docker smoke')
+    assert rift_sandbox.docker_delegation_requested('Ask Developer Bot to run `/sandbox docker smoke`.')
+    assert not rift_sandbox.docker_delegation_requested('Explain /sandbox docker smoke.')
+    assert not rift_sandbox.docker_delegation_requested('Run /sandbox docker smoke and push the changes.')
+    with pytest.raises(JobContractError, match='sandbox command'):
+        validate_request_route('Have dev bot test this /sandbox docker smoke', 'repo', 'run tests')
 
 
 def test_docker_sandbox_requires_the_configured_owner_and_credentials(monkeypatch):
@@ -318,4 +325,66 @@ def test_chat_retry_runs_once_and_reports_result_in_same_thread(pilot, monkeypat
     messages = chat_service.get_conversation('alice', conversation)['messages']
     assert [message['role'] for message in messages] == ['user', 'assistant']
     assert calls == ['run']
+    store.close()
+
+
+@pytest.mark.parametrize('command', ['/sandbox docker smoke', 'Have dev bot test this /sandbox docker smoke'])
+def test_overwatcher_docker_smoke_uses_the_existing_developer_chat(pilot, monkeypatch, command):
+    _, root, base, dev, _ = pilot
+    dev['name'] = 'Developer Bot'
+    chief_rift = root.with_name('chief-rift')
+    chief_rift.mkdir()
+    chief = {'id': 'chief', 'owner': 'alice', 'status': 'running',
+             'policy': {'bot:delegate': 0}, 'rift': str(chief_rift)}
+    monkeypatch.setattr(bots, 'load_bots', lambda: {dev['id']: dev, chief['id']: chief})
+    monkeypatch.setattr(chat_service.account_store, 'isolated', lambda _: False)
+    monkeypatch.setenv('KYREX_DOCKER_ID', 'fixture-owner')
+    monkeypatch.setenv('KYREX_DOCKER_PAT', 'fixture-token')
+    store = task_store.CloudTaskStore()
+    monkeypatch.setattr(chat_service, '_task_store', lambda: store)
+    parent = chat_service.open_bot_conversation('alice', chief['id'])['conversation_id']
+    developer_chat = chat_service.open_bot_conversation('alice', dev['id'])['conversation_id']
+    unpublished = root / 'unpublished.txt'
+    unpublished.write_text('Keep my current work.')
+    calls = []
+
+    def remote(config, commit, task_id, cancelled, progress):
+        assert commit == base
+        assert task_id.startswith('rift-sandbox-')
+        assert not cancelled()
+        calls.append(commit)
+        progress('Running Kyrex Chat smoke tests in Docker…')
+        return {'outcome': 'success', 'exitCode': 0}
+
+    monkeypatch.setattr(rift_sandbox, '_remote_docker_check', remote)
+
+    async def request():
+        return [frame async for frame in chat_service.stream_chat(
+            'alice', parent, command, request_id='overwatcher-docker')]
+
+    first = asyncio.run(request())
+    assert first[-1]['content'] == 'Developer Bot is queued for the Docker smoke test.'
+    assert not calls  # The coordinator is free while its delegated work is queued.
+    (task,) = store.tasks_for_conversation(developer_chat, 'alice')
+    assert task['executor_prefix'] == 'rift_sandbox'
+    assert task['task_text'] == '/sandbox docker smoke'
+    assert task['parent_delegation_id']
+    view = next(frame['delegation'] for frame in first if frame['type'] == 'delegation')
+    assert view['target_conversation_id'] == developer_chat
+
+    asyncio.run(request())
+    assert len(store.tasks_for_conversation(developer_chat, 'alice')) == 1
+    task_store.TaskWorker(store=store).execute_task(store.claim_next('test-worker'))
+    assert calls == [base]
+    assert unpublished.read_text() == 'Keep my current work.'
+    assert store.get(task['task_id'])['result']['sandbox_snapshot'] == {'base': base}
+    assert chat_service.sync_delegated_work('alice', parent)['relayed']
+    assert not chat_service.sync_delegated_work('alice', parent)['relayed']
+    for conversation in (parent, developer_chat):
+        messages = chat_service.get_conversation('alice', conversation)['messages']
+        result = messages[-1]
+        assert 'smoke tests passed' in result['content']
+        assert 'Docker confirmed sandbox deletion.' in result['content']
+    notice = chat_service.get_conversation('alice', parent)['messages'][-1]
+    assert notice['delegation_result']['conversation_id'] == developer_chat
     store.close()
