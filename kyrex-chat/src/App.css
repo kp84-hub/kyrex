@@ -1018,6 +1018,9 @@ select.bot-picker.is-working {
   margin-top: 8px;
 }
 
+.message-draft-actions { flex-wrap: wrap; align-items: center; }
+.message-draft-actions p { flex-basis: 100%; margin: 0; }
+
 .approval-input {
   flex: 1;
   background: var(--bg-elevated);

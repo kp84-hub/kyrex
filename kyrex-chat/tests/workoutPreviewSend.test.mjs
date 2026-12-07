@@ -39,16 +39,19 @@ assert.equal(button('Send'), undefined);
 await act(async () => button('Prepare for L6 Besties').click());
 assert.equal(preparations, 1);
 assert.ok(div.textContent.includes('Friend A') && div.textContent.includes('Friend B'));
+assert.equal(button('Copy draft'), undefined, 'an active send review cannot be shared separately');
 assert.deepEqual(decisions, [], 'preparing and showing recipients never confirms a send');
 await act(async () => button('Send').click());
 assert.deepEqual(decisions, ['send']);
 assert.equal(button('Prepare again'), undefined, 'an accepted send cannot be replayed with Prepare again');
+assert.equal(button('Copy draft'), undefined, 'an accepted send has no separate draft action');
 
 await act(async () => root.unmount()); root = createRoot(div);
 state = 'expired';
 await render({ ...message, message_send: { id: 's1' } });
 assert.equal(preparations, 1, 'reopening a saved card restores its send identity');
 assert.ok(button('Prepare again'));
+assert.ok(button('Copy draft'), 'an expired preparation can be handed off manually');
 jobId = 's2'; state = 'ready';
 await act(async () => button('Prepare again').click());
 assert.equal(preparations, 2);
@@ -56,10 +59,36 @@ assert.deepEqual(decisions, ['send'], 'renewing an expired preview still require
 
 await act(async () => root.unmount()); root = createRoot(div);
 prepareError = true;
+const sharedDrafts = [];
+const copiedDrafts = [];
+let shareError;
+Object.defineProperty(navigator, 'share', { configurable: true, value: async data => {
+  if (shareError) throw shareError;
+  sharedDrafts.push(data);
+}});
+Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+  writeText: async text => { copiedDrafts.push(text); },
+}});
 await render(message);
 await act(async () => button('Prepare for L6 Besties').click());
 assert.match(div.querySelector('[role="alert"]').textContent, /phone snapshot/);
 assert.equal(button('Send'), undefined);
+const failedPreparations = preparations;
+await act(async () => button('Share draft').click());
+assert.deepEqual(sharedDrafts, [{ text: message.message_draft.text }], 'share only the exact saved draft');
+shareError = new DOMException('User cancelled', 'AbortError');
+await act(async () => button('Share draft').click());
+assert.ok(button('Share draft'), 'cancelling the device chooser leaves sharing available');
+assert.deepEqual(copiedDrafts, []);
+shareError = new DOMException('Sharing is not supported', 'NotAllowedError');
+await act(async () => button('Share draft').click());
+await act(async () => button('Copy draft').click());
+assert.deepEqual(copiedDrafts, [message.message_draft.text]);
+assert.match(div.textContent, /Paste it into L6 Besties in Google Messages/);
+assert.equal(preparations, failedPreparations, 'share and copy work without the phone preparation API');
+assert.deepEqual(decisions, ['send'], 'manual handoff never calls Kyrex Send');
+delete navigator.share;
+delete navigator.clipboard;
 await act(async () => root.unmount());
 root = createRoot(div); prepareError = false; state = 'ready'; jobId = 's3';
 async function* livePreview() {
