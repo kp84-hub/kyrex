@@ -32,6 +32,7 @@ type Message struct {
 	Diff      string      `json:"diff"`
 	Branch    string      `json:"branch"`
 	Mode      string      `json:"mode"`
+	Outcome   string      `json:"outcome"`
 }
 
 // Server handles background lifecycle states and I/O routing for the Python daemon

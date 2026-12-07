@@ -1124,7 +1124,11 @@ func (m Model) View() string {
 			liveWarning = lipgloss.NewStyle().Foreground(red).Bold(true).Render(" ⚠ LIVE")
 		}
 		dims := lipgloss.NewStyle().Foreground(subtle).Render(fmt.Sprintf(" [%dx%d]", m.Width, m.Height))
-		hint := lipgloss.NewStyle().Foreground(subtle).Render("  " + normalFooterHint(m.Width))
+		hintText := normalFooterHint(m.Width)
+		if m._turnInFlight && m.ConfirmID == "" && !m.SweepActive {
+			hintText = "Enter sends a new instruction • Esc interrupts"
+		}
+		hint := lipgloss.NewStyle().Foreground(subtle).Render("  " + hintText)
 		// Build the footer as discrete pieces and let fitMetaLine drop the
 		// least-critical trailing ones (hint, sending/timer, dims, ...) when the
 		// terminal is too narrow, rather than letting the line overflow. Width

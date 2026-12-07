@@ -138,7 +138,7 @@ func acceptAfterTurnComplete(msg MsgFromEngine) bool {
 	switch msg.Type {
 	case "phase":
 		return Phase(msg.Value) == PhaseIdle
-	case "session_state", "tui_pause", "error", "chat_done":
+	case "session_state", "tui_pause", "error", "chat_done", "steer_started":
 		return true
 	default:
 		return false
@@ -242,6 +242,22 @@ func (m Model) handleEngineMsg(msg MsgFromEngine) (Model, tea.Cmd, bool) {
 		}
 	case "chat_done":
 		return m.handleChatDone(msg)
+	case "steer_started":
+		if m._pendingSteers == 0 {
+			return m, nil, true
+		}
+		m._pendingSteers--
+		m.resetTurnState()
+		m._turnInFlight = true
+		m.IsSending = true
+		m._sendingTick = 0
+		m._timerActive = true
+		m.History = append(m.History, "> "+msg.Content)
+		m.Toast = "Reviewing your new instruction"
+		m.ToastEnd = time.Now().Add(4 * time.Second)
+		m.Viewport.SetContent(m.FullViewportContent(m.Viewport.Width))
+		m.Viewport.GotoBottom()
+		return m, sendingTickCmd(), true
 	case "phase":
 		return m.handlePhase(msg)
 	case "tool_start":
@@ -365,6 +381,7 @@ func (m Model) handleChatDone(msg MsgFromEngine) (Model, tea.Cmd, bool) {
 	// this turn is rejected even if one is already in flight behind it. The
 	// flag is cleared when the next turn starts (resetTurnState / /new).
 	m._turnComplete = true
+	m._turnInFlight = false
 
 	// Cancel any pending coalesce tick — chat_done does an immediate flush
 	m._tokenCoalescePending = false
@@ -438,7 +455,10 @@ func (m Model) handleChatDone(msg MsgFromEngine) (Model, tea.Cmd, bool) {
 	// (rendered below with the rest of the transcript) and skip the success
 	// event entirely. An empty outcome (older emitters / tests) stays terminal.
 	incompleteLabel := ""
-	if !turnOutcomeTerminal(msg.Outcome) {
+	if msg.Outcome == "redirected" {
+		m.History = append(m.History, "Reviewing a new instruction before continuing.")
+		m._phaseExecID = ""
+	} else if !turnOutcomeTerminal(msg.Outcome) {
 		incompleteLabel = turnOutcomeLabel(msg.Outcome)
 		m.History = append(m.History, "\u26a0  "+incompleteLabel)
 	}
@@ -473,7 +493,7 @@ func (m Model) handleChatDone(msg MsgFromEngine) (Model, tea.Cmd, bool) {
 			Title:     incompleteLabel,
 			Timestamp: time.Now(),
 		})
-	} else {
+	} else if msg.Outcome != "redirected" {
 		m.Timeline.Add(components.TimelineEvent{
 			Type:      components.EventExecution,
 			Status:    components.StatusSuccess,
@@ -502,7 +522,7 @@ func (m Model) handleChatDone(msg MsgFromEngine) (Model, tea.Cmd, bool) {
 	// Only re-render if the sweep actually appended something. handleChatDone
 	// already flushed the viewport above; repeating that on every turn rebuilds
 	// the whole history for nothing.
-	if m.detectUnmergedChanges() {
+	if m._pendingSteers == 0 && m.detectUnmergedChanges() {
 		content = m.FullViewportContent(m.Viewport.Width)
 		m.Viewport.SetContent(content)
 		m._lastSetContent = content
