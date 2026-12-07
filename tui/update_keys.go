@@ -340,7 +340,7 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg, prevKeyTime time.Time) (Model, tea.C
 	// --- APP-LEVEL HOTKEYS (work regardless of input focus) ---
 	switch msg.String() {
 	case "esc":
-		if m.IsThinking {
+		if m._turnInFlight || m.IsThinking {
 			if m.SendFunc != nil {
 				m.SendFunc(map[string]interface{}{
 					"type": "interrupt",
@@ -1301,6 +1301,10 @@ func (m Model) handleSubmit(msg tea.KeyMsg, prevKeyTime time.Time) (Model, tea.C
 	if input == "" {
 		return m, nil, true
 	}
+	if (m._turnInFlight || m._pendingSteers > 0) && m._raceWizardStep == 0 &&
+		m._consultWizardStep == 0 && !strings.HasPrefix(input, "/") {
+		return m.submitSteering(prompt)
+	}
 	if m._interruptPending && m.IsThinking {
 		m.Toast = "Waiting for engine to cancel..."
 		m.ToastEnd = time.Now().Add(2 * time.Second)
@@ -1602,6 +1606,8 @@ func (m Model) handleSubmit(msg tea.KeyMsg, prevKeyTime time.Time) (Model, tea.C
 		m._interruptPending = false
 		m._suppressEngine = false
 		m._turnComplete = false
+		m._turnInFlight = false
+		m._pendingSteers = 0
 		m._cachedViewportContent = ""
 		m._viewportDirty = true
 		m._stableHistoryContent = ""
@@ -1868,6 +1874,7 @@ func (m Model) handleSubmit(msg tea.KeyMsg, prevKeyTime time.Time) (Model, tea.C
 			return m, nil, true
 		}
 		if err == nil {
+			m._turnInFlight = true
 			command, _, _ := strings.Cut(input, " ")
 			if withAttachments || command == "/clear" || command == "/checkout" || command == "/branch" {
 				m._textAttachments = nil
@@ -1895,6 +1902,28 @@ func (m Model) handleSubmit(msg tea.KeyMsg, prevKeyTime time.Time) (Model, tea.C
 	m.applyLayout(m.recalculateLayout())
 
 	return m, sendingTickCmd(), true
+}
+
+func (m Model) submitSteering(prompt string) (Model, tea.Cmd, bool) {
+	content, display := prompt, prompt
+	if len(m._textAttachments) > 0 {
+		content = m.promptWithTextAttachments(prompt)
+		display += "\n[Attached: " + m.attachmentNames() + "]"
+	}
+	if m.SendFunc == nil || m.SendFunc(map[string]string{
+		"type": "steer", "content": content, "value": display,
+	}) != nil {
+		m.Toast = "Could not send the instruction. Your draft is still here."
+	} else {
+		m._pendingSteers++
+		m.Textarea.Reset()
+		m._composerPastes = nil
+		m._textAttachments = nil
+		m.applyLayout(m.recalculateLayout())
+		m.Toast = "New instruction queued for review"
+	}
+	m.ToastEnd = time.Now().Add(4 * time.Second)
+	return m, nil, true
 }
 
 // approveConfirm resolves the live approval gate in favour of the change. It

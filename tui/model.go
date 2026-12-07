@@ -455,7 +455,9 @@ type Model struct {
 	// re-open thinking/sending/timer/current-tool state nor append content to
 	// the finished transcript. Only the terminal IDLE phase, session state,
 	// silent usage pauses, errors and a redundant chat_done survive.
-	_turnComplete bool
+	_turnComplete  bool
+	_turnInFlight  bool
+	_pendingSteers int
 
 	// Thought pacing latch. Once a Thought is surfaced, consecutive reasoning
 	// chains are coalesced into the live buffer (not committed) until

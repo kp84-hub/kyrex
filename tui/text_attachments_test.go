@@ -63,6 +63,7 @@ func TestTextAttachmentsReachOnlyTheNextChatMessage(t *testing.T) {
 	if len(m._textAttachments) != 0 {
 		t.Fatal("attachments should leave the draft after sending")
 	}
+	m = applyEvents(m, MsgFromEngine{Type: "chat_done"})
 	_ = submitAttachmentDraft(m, "Next message.")
 	assertComposerSubmission(t, (*calls)[1:], "Next message.")
 }

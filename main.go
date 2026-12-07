@@ -372,6 +372,7 @@ func main() {
 				Paths:         msg.Paths,
 				Diff:          msg.Diff,
 				SessionBranch: msg.Branch,
+				Outcome:       msg.Outcome,
 			})
 		}
 	}()

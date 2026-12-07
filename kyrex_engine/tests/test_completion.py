@@ -33,6 +33,7 @@ import io
 import json
 import os
 import sys
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -184,6 +185,56 @@ def engine(tmp_path, monkeypatch):
 
 def _run(engine, prompt="complete the task"):
     return asyncio.run(engine.chat(prompt))
+
+
+def test_steering_finishes_current_tool_and_skips_remaining_calls(engine, monkeypatch):
+    bridge = _bridge()
+    read_fd, write_fd = os.pipe()
+    result = GateResponder()
+    calls = []
+    prompt = "Keep Gemini.\n  Use its existing stream."
+
+    def send(kind, content):
+        os.write(write_fd, (json.dumps({"type": kind, "content": content}) + "\n").encode())
+
+    def read_file(path):
+        calls.append(path)
+        send("steer", prompt)
+        deadline = time.monotonic() + 2
+        while not engine._steering_pending() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return "completed read"
+
+    def respond_to_update(messages):
+        assert messages[-1] == {"role": "user", "content": prompt}
+        assert any(m.get("content") == "completed read" for m in messages)
+        assert any("Skipped to review" in (m.get("content") or "") for m in messages)
+        return _text("I'll use the existing stream.")
+
+    engine.provider = StubProvider([
+        _tool_call("read_local_file", {"path": "index.html"}, n=2),
+        respond_to_update,
+    ])
+    monkeypatch.setattr(engine.tools, "read_local_file", read_file)
+    monkeypatch.setattr(sys, "stdout", result)
+    with os.fdopen(read_fd) as stdin:
+        monkeypatch.setattr(sys, "stdin", stdin)
+        send("chat", "Inspect the reply path.")
+
+        async def run():
+            listener = asyncio.create_task(bridge.listen_to_go(engine))
+            try:
+                while len(result.find("chat_done")) < 2 and not listener.done():
+                    await asyncio.sleep(0.01)
+            finally:
+                os.close(write_fd)
+                await listener
+
+        asyncio.run(asyncio.wait_for(run(), timeout=5))
+
+    assert calls == ["index.html"]
+    assert [m["outcome"] for m in result.find("chat_done")] == ["redirected", "answered"]
+    assert result.find("steer_started")[0]["content"] == prompt
 
 
 # ── tests ──────────────────────────────────────────────────────────────

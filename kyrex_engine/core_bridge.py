@@ -5,6 +5,7 @@ import time
 import asyncio
 import threading
 from pathlib import Path
+from queue import SimpleQueue
 from kyrex.config import ConfigManager
 
 # Fix package paths
@@ -282,7 +283,32 @@ def _emit_streaming_usage_stats(engine: PlaneExecute, streaming_completion_chars
     sys.stdout.flush()
 
 
-def stdin_thread(queue, loop, engine, shutdown_event):
+def _stdin_lines(shutdown_event):
+    if sys.platform == "win32" or not hasattr(sys.stdin, "fileno"):
+        yield from sys.stdin
+        return
+
+    import select
+
+    fd = sys.stdin.fileno()
+    pending = b""
+    while not shutdown_event.is_set():
+        readable, _, _ = select.select([fd], [], [], 0.5)
+        if not readable or shutdown_event.is_set():
+            continue
+        # Match select against the same raw buffer we read. A buffered
+        # readline can hide a second prompt or control frame from select.
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            if pending:
+                yield pending.decode("utf-8")
+            return
+        *lines, pending = (pending + chunk).split(b"\n")
+        for line in lines:
+            yield line.decode("utf-8")
+
+
+def stdin_thread(queue, loop, engine, shutdown_event, steering):
     """Threaded stdin reader to bypass asyncio selector issues with pipes.
     
     Intercepts control messages (interrupt, edit_decision, confirm_response) directly:
@@ -293,23 +319,10 @@ def stdin_thread(queue, loop, engine, shutdown_event):
       active turn even while the main loop is awaiting engine.chat().
     - Checks shutdown_event on every iteration for clean teardown.
     """
-    while not shutdown_event.is_set():
-        try:
-            # Use select-like read with timeout so shutdown isn't blocked
-            # on stdin.readline() hanging when stdin is a pipe
-            import select
-            if hasattr(sys.stdin, 'fileno') and sys.platform != "win32":
-                readable, _, _ = select.select([sys.stdin], [], [], 0.5)
-                if not readable:
-                    continue
-                if shutdown_event.is_set():
-                    break
-            
-            line = sys.stdin.readline()
-            if not line:
-                loop.call_soon_threadsafe(queue.put_nowait, None)
+    try:
+        for line in _stdin_lines(shutdown_event):
+            if shutdown_event.is_set():
                 break
-            
             line = line.strip()
             if not line:
                 continue
@@ -322,6 +335,10 @@ def stdin_thread(queue, loop, engine, shutdown_event):
             try:
                 payload = json.loads(line)
                 if isinstance(payload, dict):
+                    if payload.get("type") == "steer" and payload.get("content"):
+                        # Signal between tools even while the asyncio loop is busy.
+                        # The prompt itself travels through the normal FIFO.
+                        steering.put(None)
                     if payload.get("type") == "interrupt":
                         engine.interrupt()
                         continue  # Don't queue — already applied
@@ -349,8 +366,11 @@ def stdin_thread(queue, loop, engine, shutdown_event):
                 pass  # Not a JSON control message, pass through normally
             
             loop.call_soon_threadsafe(queue.put_nowait, line)
-        except Exception:
-            break
+    except (OSError, UnicodeError):
+        pass
+    finally:
+        if not shutdown_event.is_set():
+            loop.call_soon_threadsafe(queue.put_nowait, None)
 
 def _drain_queue(queue: asyncio.Queue):
     """Discard any pending queued input, preserving EOF sentinel if present."""
@@ -404,14 +424,15 @@ def _engine_turn_outcome(engine) -> str:
     return str(getattr(engine, "last_turn_outcome", "") or "unknown")
 
 
-async def _run_one_engine_round(engine: PlaneExecute, user_input: str):
+async def _run_one_engine_round(engine: PlaneExecute, user_input: str, *, steered=False):
     """Run ONE engine.chat() turn.
 
     Returns ``(res, reasoning, outcome, interrupted)`` — the engine's content
     plus the per-turn outcome it recorded, so the caller can tell a real
     completion from an incomplete/control exit.
     """
-    chat_task = asyncio.create_task(engine.chat(user_input=user_input))
+    chat = engine.chat(user_input=user_input, steered=True) if steered else engine.chat(user_input=user_input)
+    chat_task = asyncio.create_task(chat)
     try:
         chat_result, turn_interrupted = await _wait_for_turn(chat_task, engine)
     except asyncio.CancelledError:
@@ -423,6 +444,7 @@ async def _run_one_engine_round(engine: PlaneExecute, user_input: str):
         # have already typed a new redirect prompt while the engine was
         # cancelling — that message must be processed, not thrown away.
         engine._interrupted_this_turn = False
+        engine._interrupt_event.clear()
 
     # Guard: engine.chat() must always return a (str, str) tuple
     if chat_result is None or not isinstance(chat_result, tuple) or len(chat_result) != 2:
@@ -435,7 +457,7 @@ async def _run_one_engine_round(engine: PlaneExecute, user_input: str):
     return res, reasoning, outcome, turn_interrupted
 
 
-async def _run_engine_turn(engine: PlaneExecute, user_input: str):
+async def _run_engine_turn(engine: PlaneExecute, user_input: str, *, steered=False):
     """Run one user turn end-to-end and emit its completion frames.
 
     This is the single place a turn is finalized, so the protocol contract is
@@ -458,7 +480,7 @@ async def _run_engine_turn(engine: PlaneExecute, user_input: str):
         _streaming_usage_last_emit = 0.0
 
     res, reasoning, outcome, _interrupted = await _run_one_engine_round(
-        engine, user_input)
+        engine, user_input, steered=steered)
 
     if res and res.startswith("[!] EXCEPTION CAUGHT:"):
         error_payload = {
@@ -510,12 +532,15 @@ async def listen_to_go(engine: PlaneExecute):
     """Loops and pipes raw stdin streams directly into the engine's chat loop."""
     queue = asyncio.Queue()
     loop = asyncio.get_running_loop()
+    steering = SimpleQueue()
+    engine._steering_pending = lambda: not steering.empty()
     
     # Shutdown signal for the stdin reader thread
     shutdown_event = threading.Event()
     
     # Start the stdin reader in a background thread
-    stdin_thread_ref = threading.Thread(target=stdin_thread, args=(queue, loop, engine, shutdown_event), daemon=True)
+    stdin_thread_ref = threading.Thread(target=stdin_thread,
+        args=(queue, loop, engine, shutdown_event, steering), daemon=True)
     stdin_thread_ref.start()
 
     # Track the currently running chat task so interrupt can cancel it
@@ -529,6 +554,7 @@ async def listen_to_go(engine: PlaneExecute):
         try:
             payload = json.loads(line)
             user_input = ""
+            steered = False
             if isinstance(payload, dict):
                 p_type = payload.get("type")
 
@@ -543,6 +569,11 @@ async def listen_to_go(engine: PlaneExecute):
                     engine._interrupted_this_turn = False
                     continue
                 user_input = payload.get("content", payload.get("value", ""))
+                if p_type == "steer":
+                    if not payload.get("content"):
+                        continue
+                    steered = True
+                    steering.get_nowait()
                 # Bot-bound conversation: apply the Bot's system prompt before
                 # any turn so it reaches the first API call of this session.
                 _apply_bot_system_prompt(engine)
@@ -575,7 +606,9 @@ async def listen_to_go(engine: PlaneExecute):
                     })
 
             if user_input:
-                current_task = asyncio.create_task(_run_engine_turn(engine, user_input))
+                if steered:
+                    print(json.dumps({"type": "steer_started", "content": payload.get("value", user_input)}), flush=True)
+                current_task = asyncio.create_task(_run_engine_turn(engine, user_input, steered=steered))
                 try:
                     await current_task
                 except asyncio.CancelledError:

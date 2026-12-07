@@ -470,6 +470,7 @@ class PlaneExecute:
         # Remains True after the engine exits an interrupted turn, so the bridge
         # can tell the turn was cancelled even if the event was cleared.
         self._interrupted_this_turn = False
+        self._steering_pending = lambda: False
 
     def _load_initial_state(self):
         is_fresh = not self.session.load("main")
@@ -705,7 +706,7 @@ class PlaneExecute:
             ]
         return schemas
 
-    async def chat(self, user_input=None):
+    async def chat(self, user_input=None, *, steered=False):
         try:
             # Clear interrupt state at the start of every turn
             self._interrupt_event.clear()
@@ -717,7 +718,12 @@ class PlaneExecute:
                     self.last_turn_outcome = "command"
                     return self.handle_command(user_input)
 
-                if self._prior_turn_had_tools() and user_input:
+                if steered:
+                    self.session.append({"role": "system", "content": (
+                        "Review the user's latest instruction in light of the active task and completed work. "
+                        "Adjust the plan before using tools and continue toward the user's updated goal."
+                    )})
+                elif self._prior_turn_had_tools() and user_input:
                     lower = (user_input or "").strip().lower()
                     first_word = lower.split()[0] if lower else ""
                     if first_word not in ("go", "continue", "proceed", "next", "ok", "okay", "yes", "y", "apply"):
@@ -760,6 +766,9 @@ class PlaneExecute:
 
             for _ in range(self._max_recursion):
                 self._check_interrupt()
+                if self._steering_pending():
+                    end_reason = "redirected"
+                    break
                 self._check_context_compaction()
                 tools = self._get_all_tools_schema()
 
@@ -780,6 +789,9 @@ class PlaneExecute:
                     interrupt_event=self._interrupt_event,
                     final_round_callback=self._final_round_handler,
                 )
+                if self._steering_pending():
+                    end_reason = "redirected"
+                    break
 
                 # Explicit provider error (e.g. OpenCode Go HTTP 429
                 # usage/rate-limit): the provider failed — the model did not.
@@ -998,8 +1010,20 @@ class PlaneExecute:
 
                 any_success = False
                 consecutive_failures = 0
-                for tc in tool_calls:
+                for index, tc in enumerate(tool_calls):
                     self._check_interrupt()
+                    if self._steering_pending():
+                        # Preserve completed results and close out only the tool
+                        # calls that have yet to start in this provider batch.
+                        for skipped in tool_calls[index:]:
+                            self.session.append({
+                                "role": "tool",
+                                "tool_call_id": skipped.get("id", "call_unknown"),
+                                "name": skipped.get("function", {}).get("name", "unknown"),
+                                "content": "Skipped to review the user's new instruction.",
+                            })
+                        end_reason = "redirected"
+                        break
                     func_name = "unknown"
                     result = None
                     try:
@@ -1135,6 +1159,9 @@ class PlaneExecute:
                         end_reason = "circuit_breaker"
                         break
 
+                if end_reason == "redirected":
+                    break
+
                 # NEVER terminate the turn merely because a round produced no
                 # successful tool call. A tool-less or all-failed round feeds
                 # the failure back to the model so it can recover; the turn is
@@ -1165,8 +1192,10 @@ class PlaneExecute:
             self.session.save()
             return (full_text if full_text else ""), (full_reasoning if full_reasoning else "")
 
-        except InterruptedError:
-            # User pressed Esc — clean exit, save state, return empty
+        except (InterruptedError, asyncio.CancelledError) as exc:
+            if isinstance(exc, asyncio.CancelledError) and not self._interrupt_event.is_set():
+                raise
+            # Explicit cancellation can arrive while awaiting a provider.
             self._recursion_depth = 0
             self._interrupt_event.clear()
             self.last_turn_outcome = "interrupted"
