@@ -38,7 +38,7 @@ def resolve_thread(store, owner, recipient=None, context=None):
         if candidates:
             labels = [threads[cid][0].get('conversation') or cid for cid in candidates]
             raise MessagesError('More than one conversation matches. Use its full conversation name: ' + '; '.join(labels[:10]))
-        raise MessagesError('That conversation is not in the last phone sync, which covers up to 10 recent inbox conversations. Check the exact name or number, then sync the companion again.')
+        raise MessagesError('That conversation is not in the current phone snapshot, which covers up to 10 recent inbox conversations. Check the exact name or number, then sync the companion again.')
     return candidates[0], threads[candidates[0]], result['synced_at']
 
 
