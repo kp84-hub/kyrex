@@ -149,6 +149,42 @@ func TestSnapshotTextSenderTimestampAndProtocol(t *testing.T) {
 	}
 }
 
+func TestNestedGoogleMessagesIDs(t *testing.T) {
+	c := sendConversation()
+	c.ConversationID = ""
+	c.SomeKindOfGroupID = &gmproto.SomeKindOfGroupID{ConversationID: "c1"}
+	m := message("", "Weekly workouts")
+	m.AnotherMessageID = &gmproto.AnotherMessageID{MessageID: "m1"}
+	m.SomeKindOfGroupID = &gmproto.SomeKindOfGroupID{ConversationID: "c1"}
+	m.ParticipantID = "me"
+	m.TmpID = "txn"
+
+	row, ok := snapshotRow(c, m)
+	if !ok || row.ID != "m1" || row.ConversationID != "c1" || row.Body != "Weekly workouts" {
+		t.Fatalf("nested-ID text was not included in the cloud snapshot: %+v", row)
+	}
+	if got := summarize([]*gmproto.Message{m, m}, "workouts"); len(got.IDs) != 1 || got.IDs[0] != "m1" || len(got.Matches) != 1 {
+		t.Fatalf("nested-ID history was not searchable and deduplicated: %+v", got)
+	}
+	req, recipients, err := makeSendRequest(c, row.Body, "txn")
+	if err != nil || len(recipients) != 1 || req.GetConversationID() != "c1" || req.GetMessagePayload().GetConversationID() != "c1" {
+		t.Fatalf("could not resolve the exact nested-ID send destination: %v", err)
+	}
+	if !isSubmittedMessage(req, m) {
+		t.Fatal("exact outgoing message with nested IDs was not verified")
+	}
+
+	m.ConversationID = "different-thread"
+	if _, ok := snapshotRow(c, m); ok || isSubmittedMessage(req, m) {
+		t.Fatal("an explicit mismatched conversation ID was overridden")
+	}
+	m.ConversationID = ""
+	m.SomeKindOfGroupID.ConversationID = "different-thread"
+	if _, ok := snapshotRow(c, m); ok || isSubmittedMessage(req, m) {
+		t.Fatal("another conversation's nested ID was accepted")
+	}
+}
+
 func TestCloudAndPhoneDraftsAreSeparateAndSingleUse(t *testing.T) {
 	b := &Bridge{draft: &sendDraft{token: "local", request: &gmproto.SendMessageRequest{ConversationID: "local"}, expires: time.Now().Add(time.Minute)}, remoteDraft: &sendDraft{token: "remote", request: &gmproto.SendMessageRequest{ConversationID: "remote"}, expires: time.Now().Add(time.Minute)}}
 	if _, err := b.consumeDraft("local", true); err == nil {

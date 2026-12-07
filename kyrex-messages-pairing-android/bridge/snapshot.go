@@ -33,7 +33,10 @@ func limited(value string, n int) string {
 	return value
 }
 func snapshotRow(c *gmproto.Conversation, m *gmproto.Message) (snapshotMessage, bool) {
-	if m == nil || m.GetMessageID() == "" || (m.GetConversationID() != "" && m.GetConversationID() != c.GetConversationID()) {
+	id := googleMessageID(m)
+	conversationID := googleConversationID(c)
+	messageConversationID := googleMessageConversationID(m)
+	if id == "" || conversationID == "" || (messageConversationID != "" && messageConversationID != conversationID) {
 		return snapshotMessage{}, false
 	}
 	var body strings.Builder
@@ -43,7 +46,7 @@ func snapshotRow(c *gmproto.Conversation, m *gmproto.Message) (snapshotMessage, 
 	if body.Len() == 0 || utf8.RuneCountInString(body.String()) > 10000 {
 		return snapshotMessage{}, false
 	}
-	row := snapshotMessage{ID: limited(m.GetMessageID(), 200), ConversationID: limited(c.GetConversationID(), 200), Conversation: limited(c.GetName(), 200), Body: body.String(), Kind: c.GetType().String(), Direction: "unknown", timestamp: m.GetTimestamp()}
+	row := snapshotMessage{ID: limited(id, 200), ConversationID: limited(conversationID, 200), Conversation: limited(c.GetName(), 200), Body: body.String(), Kind: c.GetType().String(), Direction: "unknown", timestamp: m.GetTimestamp()}
 	if row.Kind != "SMS" && row.Kind != "RCS" {
 		row.Kind = "UNKNOWN"
 	}
@@ -87,8 +90,12 @@ func (b *Bridge) Snapshot() (string, error) {
 	rows := []snapshotMessage{}
 	seen := map[string]bool{}
 	for _, c := range conversations {
+		id := googleConversationID(c)
+		if id == "" {
+			continue
+		}
 		page, err := boundedCall(ctx, 20*time.Second, func() (*gmproto.ListMessagesResponse, error) {
-			return b.client.FetchMessages(c.GetConversationID(), 10, nil)
+			return b.client.FetchMessages(id, 10, nil)
 		})
 		if err != nil {
 			return "", errors.New("Phone snapshot incomplete. Reconnect and sync again; previous cloud snapshot kept.")
