@@ -3,6 +3,7 @@
 package pairbridge
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -175,6 +176,19 @@ type conversation struct {
 	Kind string `json:"kind"`
 }
 
+// Google Messages can omit the top-level IDs in newer responses.
+func googleConversationID(c *gmproto.Conversation) string {
+	return cmp.Or(c.GetConversationID(), c.GetSomeKindOfGroupID().GetConversationID())
+}
+
+func googleMessageID(m *gmproto.Message) string {
+	return cmp.Or(m.GetMessageID(), m.GetAnotherMessageID().GetMessageID())
+}
+
+func googleMessageConversationID(m *gmproto.Message) string {
+	return cmp.Or(m.GetConversationID(), m.GetSomeKindOfGroupID().GetConversationID())
+}
+
 func (b *Bridge) List() (string, error) {
 	if err := b.waitReady(); err != nil {
 		return "", err
@@ -187,7 +201,9 @@ func (b *Bridge) List() (string, error) {
 	}
 	rows := make([]conversation, 0, len(resp.GetConversations()))
 	for _, c := range resp.GetConversations() {
-		rows = append(rows, conversation{c.GetConversationID(), c.GetName(), c.GetType().String()})
+		if id := googleConversationID(c); id != "" {
+			rows = append(rows, conversation{id, c.GetName(), c.GetType().String()})
+		}
 	}
 	// Conversation paging isn't implemented in this spike: show the bound.
 	data, _ := json.Marshal(map[string]any{"conversations": rows, "bounded": true, "limit": 100})
@@ -221,7 +237,7 @@ func summarize(messages []*gmproto.Message, needle string) pageSummary {
 	out := pageSummary{IDs: []string{}, Matches: []string{}, SearchTested: needle != ""}
 	seen := map[string]bool{}
 	for _, m := range messages {
-		id := m.GetMessageID()
+		id := googleMessageID(m)
 		if id == "" || seen[id] {
 			continue
 		}
@@ -279,7 +295,8 @@ func makeSendRequest(c *gmproto.Conversation, text, token string) (*gmproto.Send
 	if strings.TrimSpace(text) == "" || utf8.RuneCountInString(text) > 1600 {
 		return nil, nil, errors.New("Enter 1–1600 characters of message text.")
 	}
-	if c == nil || c.GetConversationID() == "" || c.GetReadOnly() || c.GetDefaultOutgoingID() == "" {
+	conversationID := googleConversationID(c)
+	if conversationID == "" || c.GetReadOnly() || c.GetDefaultOutgoingID() == "" {
 		return nil, nil, errors.New("This conversation is not available for sending.")
 	}
 	sim := c.GetSimCard().GetSIMData().GetSIMPayload()
@@ -308,8 +325,8 @@ func makeSendRequest(c *gmproto.Conversation, text, token string) (*gmproto.Send
 	if sim == nil || len(recipients) == 0 {
 		return nil, nil, errors.New("Could not verify the sending SIM or recipients. No message sent.")
 	}
-	req := &gmproto.SendMessageRequest{ConversationID: c.GetConversationID(), SIMPayload: sim, TmpID: token,
-		MessagePayload: &gmproto.MessagePayload{TmpID: token, TmpID2: token, ConversationID: c.GetConversationID(), ParticipantID: c.GetDefaultOutgoingID(),
+	req := &gmproto.SendMessageRequest{ConversationID: conversationID, SIMPayload: sim, TmpID: token,
+		MessagePayload: &gmproto.MessagePayload{TmpID: token, TmpID2: token, ConversationID: conversationID, ParticipantID: c.GetDefaultOutgoingID(),
 			MessageInfo: []*gmproto.MessageInfo{{Data: &gmproto.MessageInfo_MessageContent{MessageContent: &gmproto.MessageContent{Content: text}}}}}}
 	return req, recipients, nil
 }
@@ -338,7 +355,7 @@ func (b *Bridge) prepareDraft(conversationID, text string, remote bool) (string,
 	if err != nil {
 		return "", errors.New("Could not verify recipients. Nothing sent. Reconnect and try again.")
 	}
-	if c.GetConversationID() != conversationID {
+	if googleConversationID(c) != conversationID {
 		return "", errors.New("Conversation changed. Choose it again.")
 	}
 	raw := make([]byte, 16)
@@ -485,10 +502,10 @@ func verifySubmitted(ctx context.Context, req *gmproto.SendMessageRequest, fetch
 	}
 }
 func isSubmittedMessage(req *gmproto.SendMessageRequest, m *gmproto.Message) bool {
-	if req == nil || m == nil || req.GetTmpID() == "" || m.GetMessageID() == "" {
+	if req == nil || req.GetTmpID() == "" || googleMessageID(m) == "" {
 		return false
 	}
-	if m.GetTmpID() != req.GetTmpID() || m.GetConversationID() != req.GetConversationID() || m.GetParticipantID() != req.GetMessagePayload().GetParticipantID() {
+	if m.GetTmpID() != req.GetTmpID() || googleMessageConversationID(m) != req.GetConversationID() || m.GetParticipantID() != req.GetMessagePayload().GetParticipantID() {
 		return false
 	}
 	parts := m.GetMessageInfo()
