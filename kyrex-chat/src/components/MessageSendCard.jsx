@@ -14,7 +14,7 @@ const labels = {
   cancelled: 'Cancelled. No send will be retried.',
   expired: 'Preview or phone request expired. Prepare a new message; nothing will be retried.',
 };
-export default function MessageSendCard({ id, onPrepareAgain }) {
+export default function MessageSendCard({ id, onPrepareAgain, draftHandoff }) {
   const [job, setJob] = useState(null);
   const [error, setError] = useState('');
   const [missing, setMissing] = useState(false);
@@ -80,8 +80,10 @@ export default function MessageSendCard({ id, onPrepareAgain }) {
         <button className="approval-btn deny" disabled={busy} onClick={() => decide('cancel')}>Cancel</button>
       </div> : ['queued','preparing','send_queued'].includes(job.state) ? <button disabled={busy} onClick={() => decide('cancel')}>Cancel</button> : null}
       {['accepted', 'unknown'].includes(job.state) ? <button className="approval-btn" disabled={busy} onClick={readReply}>Read reply</button> : null}
-      {onPrepareAgain && ['expired', 'failed', 'cancelled'].includes(job.state)
-        ? <button className="approval-btn" disabled={busy} onClick={prepareAgain}>Prepare again</button> : null}
+      {onPrepareAgain && ['expired', 'failed', 'cancelled'].includes(job.state) ? <div className="approval-actions message-draft-actions">
+        <button className="approval-btn" disabled={busy} onClick={prepareAgain}>Prepare again</button>
+        {draftHandoff}
+      </div> : null}
     </> : null}
     {reply ? <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }} aria-label="Latest reply">{reply}</div> : null}
     {error ? <><p className="message-error">{error}</p><button disabled={busy} onClick={() => setRefreshTick(t => t + 1)}>Check status</button></> : null}
