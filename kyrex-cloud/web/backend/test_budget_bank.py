@@ -123,7 +123,7 @@ def test_normalizer_has_closed_fields_enums_and_decimal_arithmetic(b):
         with pytest.raises(plaid.BankError): plaid.transaction(b.tx(**values), selected)
 
 
-def test_posted_spending_refunds_income_transfers_cards_and_cash_estimate(b):
+def test_posted_spending_refunds_income_transfers_cards_and_cash_estimate(b, monkeypatch):
     b.setup()
     b.response['added'] = [b.tx(), b.tx('card-food', account_id='card-fixture', amount=62,
             personal_finance_category={'primary': 'FOOD_AND_DRINK'}),
@@ -132,6 +132,9 @@ def test_posted_spending_refunds_income_transfers_cards_and_cash_estimate(b):
         b.tx('card-payment', amount=200, personal_finance_category={'primary': 'LOAN_PAYMENTS'}),
         b.tx('pending', amount=9, pending=True)]
     revision = b.store.get('alice')['revision']
+    # Exercise the case where a legitimate timestamp contains the account mask's digits.
+    synced_at = 1796659876.087017
+    monkeypatch.setattr(bank, 'time', SimpleNamespace(time=lambda: synced_at))
     assert b.store.sync('alice', revision) == 7
     snapshot = b.store.model_view('alice')
     assert snapshot['totals_minor'] == {'USD': 20200}
@@ -141,6 +144,7 @@ def test_posted_spending_refunds_income_transfers_cards_and_cash_estimate(b):
     assert snapshot['history_loaded'] and snapshot['latest_attempt_ok']
     assert snapshot['trend']['current_spending_minor'] == {'USD': 20200}
     assert snapshot['trend']['start_date_covers_both_periods']
+    assert snapshot.pop('last_scan') == synced_at
     serialized = json.dumps(snapshot)
     for forbidden in [CANARY, 'cash-fixture', 'card-fixture', 'inert-access', 'merchant', 'account_owner', '9876']:
         assert forbidden not in serialized
