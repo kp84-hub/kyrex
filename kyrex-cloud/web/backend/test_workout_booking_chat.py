@@ -542,19 +542,20 @@ def test_fresh_options_reuses_absolute_class_and_never_enters_research_or_reuses
     assert len(chat.list_conversations('alice')) == 1
 
 
-def test_fresh_options_cannot_retry_an_unknown_outcome_or_unrelated_context(rig):
+@pytest.mark.parametrize('retry', ['Check fresh options', 'Try again'])
+def test_refresh_cannot_retry_an_unknown_outcome_or_unrelated_context(rig, retry):
     review(rig)
     rig[1]['outcome'] = 'unknown'
     turn(rig, 'yes', 'unknown-approval')
     before = len(rig[1]['calls']), rig[1]['posts'], rig[1]['model']
-    result = turn(rig, 'Check fresh options', 'unknown-fresh')[-1]
+    result = turn(rig, retry, 'unknown-fresh')[-1]
     assert 'outcome is unknown' in result['content']
     assert (len(rig[1]['calls']), rig[1]['posts'], rig[1]['model']) == before
     conv = chat.get_conversation('alice', rig[0])
-    assert flow.refresh_requested('Check fresh options', conv)
+    assert flow.refresh_requested(retry, conv)
     chat._append_message('alice', conv, 'user', 'Show my email')
-    assert not flow.refresh_requested('Check fresh options', conv)
-    assert not flow.refresh_requested('Check fresh options', {'messages': []})
+    assert not flow.refresh_requested(retry, conv)
+    assert not flow.refresh_requested(retry, {'messages': []})
 
 
 @pytest.mark.parametrize('owner,conversation', [('bob', 'foreign'), ('alice', 'other-thread')])
@@ -1219,6 +1220,60 @@ def test_slow_preparation_model_has_its_own_deadline_and_saved_stage(rig, monkey
     if phase == 'planner': assert row['data']['cancel_requested']
     assert row['data']['preparation']['phase'] == phase
     assert len(rig[1]['calls']) == (1 if phase == 'planner' else 0)
+
+
+@pytest.mark.parametrize('legacy_retry', [False, True])
+def test_overwatcher_try_again_reuses_the_timed_out_glofox_class(rig, monkeypatch, legacy_retry):
+    from test_chat_bot_policy import _bot
+    _bot('chief', owner='alice', model='openai:test-model', policy=serve.coordinator_preset_policy())
+    conv = chat.get_conversation('alice', rig[0]); conv['bot_id'] = 'chief'; chat._write('alice', conv)
+    get_provider = chat.get_provider
+    monkeypatch.setattr(flow, 'MODEL_SECONDS', .02)
+    rig[1]['past_default'] = True  # The known date tile accounts for the first browser pass.
+
+    class BookingClock(datetime):
+        day = 8
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, cls.day, 7, 47, tzinfo=tz)
+
+    async def paused(**kwargs):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(flow, 'datetime', BookingClock)
+    monkeypatch.setattr(chat, 'get_provider', lambda *a, **k: SimpleNamespace(chat=paused))
+    failed = turn(rig, 'Book Level 6 class today at 830am', 'initial-booking')[-1]
+    assert 'browser pass 2 of 16' in failed['content'] and 'Nothing was booked' in failed['content']
+    original = flow.restaurant.latest(chat.get_conversation('alice', rig[0]))['workout_booking']
+    assert original['state'] == 'blocked'
+    assert len(rig[1]['calls']) == 2 and not rig[1]['posts']
+
+    if legacy_retry:
+        conv = chat.get_conversation('alice', rig[0])
+        chat._append_message('alice', conv, 'user', 'Try again')
+        chat._append_message('alice', conv, 'assistant', 'Calendar Bot could not create the event.')
+        chat._write('alice', conv)
+
+    def wrong_route(*args, **kwargs):
+        pytest.fail('A Glofox retry reached delegated work or generic intent routing')
+
+    monkeypatch.setattr(chat, 'get_provider', get_provider)
+    monkeypatch.setattr(chat, '_stream_writable_bot_task', wrong_route)
+    monkeypatch.setattr(choice, 'classify', wrong_route)
+    BookingClock.day = 9
+    answer = turn(rig, 'Try again', 'retry-booking')[-1]
+    assert 'Reply **yes**' in answer['content'] and 'December 08, 2026 at 8:30 AM' in answer['content']
+    assert {'2026-12-08'} == {call['details']['date'] for call in rig[1]['calls']}
+    assert {'08:30'} == {call['details']['time'] for call in rig[1]['calls']}
+    assert len({call['id'] for call in rig[1]['calls']}) == 2
+    assert not chat._task_store().list_delegations(owner='alice')
+    assert not rig[1]['posts']
+    calls = len(rig[1]['calls'])
+    assert turn(rig, 'Try again', 'retry-booking')[-1] == answer
+    assert len(rig[1]['calls']) == calls
+    assert 'Glofox confirmed' in turn(rig, 'yes', 'approve-retry')[-1]['content']
+    assert rig[1]['posts'] == 1
 
 
 @pytest.mark.parametrize('parent_deadline', [False, True])
