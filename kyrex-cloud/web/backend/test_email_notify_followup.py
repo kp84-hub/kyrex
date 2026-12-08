@@ -1,6 +1,7 @@
 """Real Chat SSE and durable rules for notification setup and follow-ups."""
 import json
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
@@ -119,6 +120,57 @@ def test_concurrent_setup_reuses_new_destination(setup):
         results = list(pool.map(lambda _: email_automation_chat.add_rule('alice', 'school@example.com'), range(2)))
     assert results[0][0]['rule_id'] == results[1][0]['rule_id']
     assert len([c for c in chat_service.list_conversations('alice') if c.get('bot_id') == 'email']) == 1
+
+
+_RESY_REQUEST = ("Help me set up Resy Notify for Example Grill for 3 people on December 20, 21, and 22, "
+                 "2030, from 5–8 p.m. ET. Watch my connected inbox for matching Resy emails and alert me "
+                 "with the booking link. Keep my December 20 at 4:30 p.m. reservation in place.")
+_RESY_URL = "https://resy.com/cities/new-york-ny/venues/example-grill"
+_RESY_SENDER = "alerts@resy.com"
+
+
+@pytest.fixture
+def resy_clock(monkeypatch):
+    import resy_notify
+    monkeypatch.setattr(resy_notify, "_local_now", lambda watch, now: datetime(2030, 12, 8))
+
+
+def test_overwatcher_sets_up_resy_alert_from_chat_and_one_details_reply(setup, resy_clock):
+    _, store, conv = setup
+    missing = send(setup, _RESY_REQUEST, request_id="resy-start")
+    assert "public Resy restaurant link" in missing and "sender address" in missing
+    assert not automation_rules.list_rules("alice")
+    details = f"Here is the link {_RESY_URL} and sender {_RESY_SENDER}"
+    reply = send(setup, details, request_id="resy-details")
+    assert "Saved a Resy opening alert" in reply and "17:00–20:00" in reply
+    assert send(setup, details, request_id="resy-details") == reply
+    assert send(setup, _RESY_REQUEST, request_id="resy-start") == missing
+    rule, = automation_rules.list_rules("alice")
+    assert rule["sender"] == _RESY_SENDER
+    assert rule["bot_id"] == "email"
+    assert rule["resy_notify"] == {
+        "venue": "Example Grill", "url": _RESY_URL, "date_from": "2030-12-20",
+        "date_to": "2030-12-22", "time_from": "17:00", "time_to": "20:00",
+        "party_size": 3, "timezone": "America/New_York",
+    }
+    assert not automation_rules.list_rules("bob")
+    assert all(task["executor_prefix"] == "coordinator_turn" for task in store.list_tasks())
+    assert store.claim_next("fixture-worker") is None
+
+
+def test_resy_setup_accepts_one_complete_request_with_a_consecutive_range(setup, resy_clock):
+    text = ("Watch Resy Notify emails for Example Grill, December 20–22, 2030, from 5 to 8 PM ET, "
+            f"party of 3. {_RESY_URL} from {_RESY_SENDER}")
+    response = send(setup, text, request_id="resy-complete")
+    assert "Saved a Resy opening alert" in response
+    assert "2030-12-20 through 2030-12-22" in response
+
+
+def test_resy_setup_never_expands_nonconsecutive_dates(setup, resy_clock):
+    text = ("Watch Resy Notify emails for Example Grill, December 20 and 22, 2030, 5–8 PM ET, "
+            f"party of 3. {_RESY_URL} from {_RESY_SENDER}")
+    assert "one date or a consecutive date range" in send(setup, text, request_id="resy-gap")
+    assert not automation_rules.list_rules("alice")
 
 
 @pytest.mark.parametrize('change', [{'status': 'paused'}, {'owner': 'bob'}])

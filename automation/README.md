@@ -143,6 +143,11 @@ the Resy Notify email, the public restaurant page and name, the calendar dates,
 the restaurant's local time window and time zone, and your party size. The
 Notify emails must reach the inbox connected to the existing email watcher.
 
+You can also ask Overwatcher or an eligible Email Bot in Chat. For example,
+“Watch Resy Notify emails for Example Grill, December 20–22, 2030, 5–8 PM ET,
+party of 3.” Add the public restaurant URL and the exact Notify sender, or send
+them when Kyrex asks. Kyrex saves the rule to your Email Bot conversation.
+
 Enable device notifications from the Chat bell. At the next inbox check, a
 matching opening email produces a single notification and a message with the
 restaurant's Resy link. The filter needs a clear opening, restaurant, date,
