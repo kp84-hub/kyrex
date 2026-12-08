@@ -22,6 +22,7 @@ import chat_service
 import connectors
 import dev_bot
 import automation_rules
+import resy_notify
 from email_accounts import automation_available
 from task_store import DuplicateTaskId
 
@@ -61,9 +62,14 @@ def _settings(request):
                 "sender": item["sender"].lower(), "bot_id": item["bot_id"],
                 "conversation_id": item["conversation_id"],
             }
+            scope = [owner, rule["id"], rule["sender"], rule["bot_id"], rule["conversation_id"], epoch]
+            if "resy_notify" in item:
+                watch = resy_notify.validate(item["resy_notify"], rule["sender"])
+                rule["resy_notify"] = watch
+                rule["enabled"] = rule["enabled"] and not resy_notify.expired(watch)
+                scope.append(watch)
             rule["version"] = hashlib.sha256(json.dumps(
-                [owner, rule["id"], rule["sender"], rule["bot_id"],
-                 rule["conversation_id"], epoch], separators=(",", ":")).encode()).hexdigest()
+                scope, separators=(",", ":")).encode()).hexdigest()
             rules[rule["id"]] = rule
     except (ValueError, TypeError, KeyError):
         raise HTTPException(503, "Automation rules are invalid") from None
@@ -115,6 +121,12 @@ def managed_rules(request: Request):
     for rule in automation_rules.list_rules(owner):
         bot = visible_bots.get(rule["bot_id"], {})
         chat = by_id.get(rule["conversation_id"], {})
+        if "resy_notify" in rule:
+            try:
+                watch = resy_notify.validate(rule["resy_notify"], rule["sender"])
+            except ValueError:
+                raise HTTPException(503, "Automation rules are invalid") from None
+            rule["expired"] = resy_notify.expired(watch)
         output.append({**rule, "bot_name": bot.get("name") or "Unavailable bot",
                        "conversation_title": chat.get("title") or "Unavailable conversation"})
     configured_owner = os.environ.get("KYREX_AUTOMATION_OWNER", "").strip()
@@ -130,6 +142,7 @@ class ManagedRuleInput(BaseModel):
     sender: str = Field(min_length=3, max_length=254)
     bot_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
     conversation_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    resy_notify: dict | None = None
 
 
 @router.post("/managed")
@@ -138,6 +151,14 @@ def create_managed_rule(request: Request, body: ManagedRuleInput):
     sender = body.sender.strip().lower()
     if not _SENDER.fullmatch(sender):
         raise HTTPException(422, "Enter one sender email address")
+    watch = None
+    if body.resy_notify is not None:
+        try:
+            watch = resy_notify.validate(body.resy_notify, sender)
+            if resy_notify.expired(watch):
+                raise ValueError("Choose a reservation date and time that haven't passed.")
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
     bot = bots.load_bots().get(body.bot_id)
     if not bot or bot.get("owner") != owner or not bots.is_running(bot):
         raise HTTPException(409, "Choose a running bot owned by this account")
@@ -151,9 +172,9 @@ def create_managed_rule(request: Request, body: ManagedRuleInput):
     if not automation_available(owner):
         raise HTTPException(409, "Connect Email inbox read access before enabling email rules")
     try:
-        rule = automation_rules.create_rule(owner, sender, body.bot_id, body.conversation_id)
+        rule = automation_rules.create_rule(owner, sender, body.bot_id, body.conversation_id, resy_notify=watch)
     except sqlite3.IntegrityError:
-        raise HTTPException(409, "This sender already has a rule for that conversation") from None
+        raise HTTPException(409, "An identical email rule already exists for that conversation") from None
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from None
     return rule
@@ -226,13 +247,25 @@ def submit_event(request: Request, rule_id: str, event: EmailEvent):
         return _receipt(existing, owner, rule, task_id, duplicate=True)
     try:
         from email_accounts import automation_reader
-        metadata = automation_reader(owner).message(event.message_id)
+        reader = automation_reader(owner)
+        watch = rule.get("resy_notify")
+        metadata = reader.read_message(event.message_id) if watch else reader.message(event.message_id)
     except Exception:
         raise HTTPException(502, "Gmail message lookup failed") from None
     addresses = getaddresses([str(metadata.get("headers", {}).get("From") or "")])
     if (metadata.get("owner") != owner or metadata.get("id") != event.message_id
             or len(addresses) != 1 or addresses[0][1].lower() != rule["sender"]):
         raise HTTPException(409, "Message does not match the configured sender")
+    if watch:
+        response = resy_notify.match(watch, metadata)
+        if not response:
+            return {"ignored": True}
+        # The mailbox, rule and destination can change while Gmail is read.
+        _rule(request, rule_id, event.version)
+        saved = store.save_resy_alert(owner, rule["bot_id"], rule["conversation_id"], task_id, response)
+        if not saved:
+            return _receipt(store.get(task_id), owner, rule, task_id, duplicate=True)
+        return {"accepted": True, "duplicate": False, "task_id": task_id}
     try:
         dev_bot.submit_gmail_task(
             owner, bot, f"gmail: read id {event.message_id}", store=store,
@@ -249,9 +282,9 @@ def submit_event(request: Request, rule_id: str, event: EmailEvent):
 
 
 def _receipt(task, owner, rule, task_id, *, duplicate):
-    if (task.get("chat_id") != owner or task.get("bot_id") != rule["bot_id"]
+    if (not task or task.get("chat_id") != owner or task.get("bot_id") != rule["bot_id"]
             or task.get("conversation_id") != rule["conversation_id"]
-            or task.get("executor_prefix") != "gmail"):
+            or task.get("executor_prefix") != ("resy_notify" if rule.get("resy_notify") else "gmail")):
         # Repointing a rule must never replay an old message into a new chat.
         raise HTTPException(409, "Event already belongs to another destination")
     return {"accepted": True, "duplicate": duplicate, "task_id": task_id}

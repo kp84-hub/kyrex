@@ -71,6 +71,8 @@ class CloudClient:
     def submit(self, rule, message_id):
         receipt = self.request("/" + urllib.parse.quote(rule["id"], safe="") + "/events",
                                {"version": rule["version"], "message_id": message_id})
+        if receipt == {"ignored": True}:
+            return None
         if receipt.get("accepted") is not True or not receipt.get("task_id"):
             raise ValueError("Event was not accepted")
         return receipt["task_id"]
@@ -115,7 +117,7 @@ class Watcher:
             with self.db:
                 self.db.execute("INSERT OR IGNORE INTO receipts VALUES (?, ?, ?)",
                                 (version, mid, task_id))
-            queued += 1
+            queued += int(task_id is not None)
         if first_error is not None:
             raise first_error
         return {"baseline": False, "queued": queued}

@@ -131,7 +131,7 @@ def _add_rule(owner: str, sender: str) -> tuple[dict, str]:
         raise EmailRuleRequestError("The Email Bot chat is unavailable; no rule was added.")
 
     existing = next((r for r in automation_rules.list_rules(owner)
-                     if r.get("sender", "").lower() == sender
+                     if "resy_notify" not in r and r.get("sender", "").lower() == sender
                      and r.get("bot_id") == email_bot.get("id")
                      and r.get("conversation_id") == conversation_id), None)
     if existing:

@@ -135,6 +135,26 @@ an old message to a different chat. A lost HTTP response is safe to retry.
 - The initial baseline is intentionally quiet. A first live test must send a new
   matching email after the baseline log appears.
 
+## Resy opening alerts
+
+Create the original **Notify** requests in Resy. In **Kyrex Chat → Settings →
+Email automations**, choose **Resy Notify opening**. Enter the exact sender from
+the Resy Notify email, the public restaurant page and name, the calendar dates,
+the restaurant's local time window and time zone, and your party size. The
+Notify emails must reach the inbox connected to the existing email watcher.
+
+Enable device notifications from the Chat bell. At the next inbox check, a
+matching opening email produces a single notification and a message with the
+restaurant's Resy link. The filter needs a clear opening, restaurant, date,
+time and party size in the email. It skips confirmations and ambiguous
+messages. Follow the link to claim the table in Resy. Each rule ends when its
+last date and time pass.
+
+Deploy Kyrex Cloud and rebuild the VPS email watcher for this rule type. The
+first complete poll establishes a baseline as it does for sender rules. Test
+with a new Resy Notify email after the baseline to verify its wording and
+device delivery.
+
 ## Acceptance check
 
 1. Choose one sender and one existing bot conversation; enable that rule.

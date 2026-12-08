@@ -70,6 +70,20 @@ def test_changed_rule_gets_quiet_baseline(tmp_path):
     watcher.close()
 
 
+def test_unmatched_email_is_acknowledged_without_queueing_or_retrying(tmp_path):
+    client = CloudClient("https://chat.kyrex.dev", "x" * 40)
+    candidates = {"existing"}
+    submitted = []
+    client.snapshot = lambda rule: candidates
+    client.request = lambda path, payload: submitted.append(payload["message_id"]) or {"ignored": True}
+    watcher = Watcher(client, tmp_path / "state.sqlite3")
+    assert watcher.poll_rule(RULE)["baseline"]
+    candidates.add("unrelated")
+    assert watcher.poll_rule(RULE)["queued"] == watcher.poll_rule(RULE)["queued"] == 0
+    assert submitted == ["unrelated"]
+    watcher.close()
+
+
 def test_failed_snapshot_cannot_create_partial_baseline(tmp_path):
     cloud = FakeCloud()
     def broken(rule):

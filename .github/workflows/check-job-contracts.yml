@@ -113,6 +113,7 @@ jobs:
           kyrex-cloud/web/backend/test_email_automation_chat.py
           kyrex-cloud/web/backend/test_email_notify_followup.py
           kyrex-cloud/web/backend/test_automation_api.py
+          automation/test_email_watcher.py
       - name: Check natural mail request intent
         run: >-
           python -m pytest --confcutdir=kyrex-cloud/web/backend -q
