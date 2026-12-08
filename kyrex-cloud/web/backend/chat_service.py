@@ -4985,6 +4985,39 @@ async def stream_chat(
         from fitness_delegation import is_read_request
         if not conv.get('bot_id') or not is_read_request(user_content):
             raise ChatUnavailable("Fitness delegation only serves a bound Bot's read request.")
+    # Resolve explicit memory commands before capability routing. Words in the
+    # fact to save can otherwise be mistaken for an action request.
+    if not fitness_read_only and not image_ids:
+        stripped = user_content.strip().strip('"“”‘’').strip()
+        memory_match = re.fullmatch(r"(?is)(?:please\s+)?remember\s+(?:that\s+)?(.+)", stripped)
+        memory_list = re.fullmatch(r"(?is)what do you remember(?: about me)?[?.!]?", stripped)
+        memory_forget = re.fullmatch(r"(?is)forget memory\s+([0-9a-f]{32})", stripped)
+        if memory_match or memory_list or memory_forget:
+            try:
+                if memory_match:
+                    item = await asyncio.to_thread(
+                        chat_memory.remember, user, memory_match.group(1), request_id)
+                    answer = "I'll remember: " + item["text"]
+                elif memory_forget:
+                    removed = await asyncio.to_thread(
+                        chat_memory.forget, user, memory_forget.group(1))
+                    answer = "Memory removed." if removed else "I couldn't find that memory."
+                else:
+                    items = await asyncio.to_thread(chat_memory.list_memories, user)
+                    answer = ("Here's what you've asked me to remember:\n"
+                              + "\n".join("- " + item["text"] + " (ID: " + item["id"] + ")"
+                                          for item in items)) if items else "You haven't saved any memories yet."
+            except chat_memory.MemoryError as exc:
+                answer = str(exc)
+            _append_message(user, conv, "user", user_content,
+                            identity=turn_user_identity)
+            _append_message(user, conv, "assistant", answer,
+                            identity=turn_assistant_identity)
+            _write(user, conv)
+            yield {"type": "conversation", "conversation_id": conversation_id}
+            yield {"type": "status", "status": "complete", "content": answer}
+            return
+
     selected_bot = bots.load_bots().get(conv.get('bot_id')) if conv.get('bot_id') else None
     import home_assistant_chat
     if not fitness_read_only and not image_ids and home_assistant_chat.requested(user, user_content):
@@ -5461,39 +5494,6 @@ async def stream_chat(
     # to the calendar writer, which revalidates and requires approval.
     engine_content = (dev_bot.LEVEL6_CALENDAR_BATCH_COMMAND
                       if workout_calendar_followup else user_content)
-    # Explicit long-term memory commands work in any Chat conversation. They
-    # stay separate from the provider/tool routing and keep user control of
-    # what crosses conversation boundaries.
-    stripped = user_content.strip().strip('"“”‘’').strip()
-    memory_match = re.fullmatch(r"(?is)(?:please\s+)?remember\s+(?:that\s+)?(.+)", stripped)
-    memory_list = re.fullmatch(r"(?is)what do you remember(?: about me)?[?.!]?", stripped)
-    memory_forget = re.fullmatch(r"(?is)forget memory\s+([0-9a-f]{32})", stripped)
-    if memory_match or memory_list or memory_forget:
-        try:
-            if memory_match:
-                item = await asyncio.to_thread(
-                    chat_memory.remember, user, memory_match.group(1), request_id)
-                answer = "I'll remember: " + item["text"]
-            elif memory_forget:
-                removed = await asyncio.to_thread(
-                    chat_memory.forget, user, memory_forget.group(1))
-                answer = "Memory removed." if removed else "I couldn't find that memory."
-            else:
-                items = await asyncio.to_thread(chat_memory.list_memories, user)
-                answer = ("Here's what you've asked me to remember:\n"
-                          + "\n".join("- " + item["text"] + " (ID: " + item["id"] + ")"
-                                      for item in items)) if items else "You haven't saved any memories yet."
-        except chat_memory.MemoryError as exc:
-            answer = str(exc)
-        _append_message(user, conv, "user", user_content,
-                        identity=turn_user_identity)
-        _append_message(user, conv, "assistant", answer,
-                        identity=turn_assistant_identity)
-        _write(user, conv)
-        yield {"type": "conversation", "conversation_id": conversation_id}
-        yield {"type": "status", "status": "complete", "content": answer}
-        return
-
     # Explicit workout drafts bypass model/target guessing and stale email
     # context. Only the fixed preview command reaches the existing executor;
     # it re-reads Facebook/Glofox and never dispatches a Messages send.
