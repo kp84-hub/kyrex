@@ -262,6 +262,7 @@ def test_read_does_not_create_or_call_workout_submission(rig, monkeypatch):
 def test_morning_greeting_uses_saved_routine_and_checks_membership(rig, monkeypatch, state, expected):
     import workout_morning_chat as morning
     from glofox_api import GlofoxDataError
+    from test_chat_memory import FakeCollection
     from workout_class_reader import api
 
     current = datetime.combine(DAY, datetime.min.time(), schema.TZ).replace(hour=7)
@@ -272,9 +273,10 @@ def test_morning_greeting_uses_saved_routine_and_checks_membership(rig, monkeypa
             return current.astimezone(tz)
 
     monkeypatch.setattr(morning, 'datetime', Clock)
+    memory = {}
+    database = SimpleNamespace(collection=lambda name: FakeCollection(memory, name))
+    monkeypatch.setattr(morning.chat_memory, '_database', lambda: database)
     monkeypatch.setattr(morning.chat_memory, 'configured', lambda: True)
-    monkeypatch.setattr(morning.chat_memory, 'list_memories', lambda owner: [
-        {'text': 'I go to class every day at 830am at Level 6.'}] if owner == 'alice' else [])
     rig['bookings'] = [ROWS[0]] if state == 'booked' else []
     if state == 'unverified':
         def no_session(*args, **kwargs):
@@ -305,12 +307,17 @@ def test_morning_greeting_uses_saved_routine_and_checks_membership(rig, monkeypa
             frames.append(frame)
         return frames[-1]
 
-    first = asyncio.run(send('Morning, Kyrex!', 'morning-turn'))
+    routine = 'I take the 8:30 a.m. class at Level 6 every day.'
+    saved = asyncio.run(send('Remember that ' + routine, 'save-routine'))
+    assert saved['content'] == "I'll remember: " + routine
+    assert not rig['store'].list_tasks() and not rig['reads'] and not review_requests
+
+    first = asyncio.run(send('Good morning', 'morning-turn'))
     assert expected in (first.get('content') or first.get('message') or ''), first
     assert not review_requests and not rig['reviews'] and not rig['created']
     assert len(rig['store'].list_tasks()) == 1
     if state != 'unverified':
-        assert asyncio.run(send('Morning, Kyrex!', 'morning-turn'))['content'] == first['content']
+        assert asyncio.run(send('Good morning', 'morning-turn'))['content'] == first['content']
         assert len(rig['reads']) == 1
     assert public_checks == ([(DAY.isoformat(), '08:30')] if state in {'available', 'unavailable'} else [])
     conv = chat.get_conversation('alice', rig['cid'])
