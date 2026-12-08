@@ -729,6 +729,23 @@ class CloudTaskStore:
                 (task_id, bot_id, bot_id, owner, json.dumps(payload), now, now, conversation_id, due_at))
         return {'due_at': due_at, **payload, 'state': 'scheduled'}
 
+    def save_resy_alert(self, owner, bot_id, conversation_id, task_id, response):
+        """Save an observed opening and its notification event in one commit."""
+        now = _now_iso()
+        result = json.dumps({'status': 'no_changes', 'mode': 'read', 'final_response': response})
+        with self._lock, self._conn:
+            saved = self._conn.execute('''INSERT INTO tasks
+                (task_id, session_key, bot_id, chat_id, executor_prefix, task_text,
+                 status, result, created_at, updated_at, finished_at, conversation_id)
+                VALUES (?, ?, ?, ?, 'resy_notify', 'Resy Notify opening', ?,
+                        ?, ?, ?, ?, ?) ON CONFLICT(task_id) DO NOTHING''',
+                (task_id, bot_id, bot_id, owner, STATUS_DONE, result, now, now, now, conversation_id))
+            if not saved.rowcount:
+                return False
+            self._conn.execute('''INSERT INTO task_events (task_id, type, payload, created_at)
+                VALUES (?, 'status', ?, ?)''', (task_id, '{"status":"done"}', now))
+            return True
+
     def chat_followups(self, owner, conversation_id, bot_id, state, limit):
         with self._lock:
             rows = self._conn.execute('''SELECT task_id, due_at, task_text, finished_at FROM tasks

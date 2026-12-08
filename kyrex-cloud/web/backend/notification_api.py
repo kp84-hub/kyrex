@@ -285,6 +285,13 @@ class NotificationService:
                 return {'owner': target[0], 'source': 'chat-followup:' + event['task_id'],
                         'kind': 'reminder', 'title': target[2] + ' · Reminder', 'conversation': target[1]}
             return None
+        if task.get('executor_prefix') == 'resy_notify' and status == 'done':
+            target = self.destination(task)
+            if target:
+                return {'owner': target[0], 'source': 'resy-notify:' + event['task_id'],
+                        'kind': 'automation', 'title': 'Resy opening reported',
+                        'conversation': target[1], 'task': event['task_id']}
+            return None
         source = 'task:' + event['task_id'] + ':' + status
         kind = status
         task_reference = event['task_id']

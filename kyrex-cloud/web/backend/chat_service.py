@@ -5019,6 +5019,18 @@ async def stream_chat(
             return
 
     selected_bot = bots.load_bots().get(conv.get('bot_id')) if conv.get('bot_id') else None
+    if selected_bot and not fitness_read_only and not image_ids:
+        import resy_notify_chat
+        resy_request = resy_notify_chat.request(user_content, conv, request_id)
+        if resy_request:
+            if (selected_bot.get('owner') != user or not bots.is_running(selected_bot)
+                    or not serve.coordinator_granted(selected_bot)):
+                raise ChatUnavailable('Use your running Overwatcher to manage Resy text alerts.')
+            async for frame in resy_notify_chat.stream(
+                    sys.modules[__name__], user, conv, user_content, request_id, resy_request,
+                    cancel_event, workspace_id):
+                yield frame
+            return
     import home_assistant_chat
     if not fitness_read_only and not image_ids and home_assistant_chat.requested(user, user_content):
         async for frame in home_assistant_chat.stream(
