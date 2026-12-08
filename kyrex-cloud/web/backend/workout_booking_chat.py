@@ -249,7 +249,10 @@ def starts(text):
         and re.search(r'\b(?:book|reserve|booking|sign me up)\b', text, re.I)))
 
 
-FRESH_OPTIONS = re.compile(r'^(?:please )?(?:(?:check|show)(?: me)?(?: the)? (?:fresh|updated) (?:class |booking )?options|refresh(?: the)? (?:class |booking )?options)[.!]?$', re.I)
+REFRESH_OPTIONS = re.compile(
+    r'(?:please )?(?:(?:check|show)(?: me)?(?: the)? (?:fresh|updated) (?:class |booking )?options'
+    r'|refresh(?: the)? (?:class |booking )?options'
+    r'|try(?: the (?:portal|booking))? again|retry(?: the booking)?)[.!?]?', re.I)
 
 
 def refresh_entry(conv):
@@ -260,13 +263,13 @@ def refresh_entry(conv):
             return message['workout_booking']
         if message.get('role') == 'user':
             text = booking_text(message.get('content', '')).strip()
-            if not FRESH_OPTIONS.fullmatch(text) and text.lower().rstrip('.!') not in restaurant.YES | restaurant.NO:
+            if not REFRESH_OPTIONS.fullmatch(text) and text.lower().rstrip('.!') not in restaurant.YES | restaurant.NO:
                 return {}
     return {}
 
 
 def refresh_requested(text, conv):
-    return bool(FRESH_OPTIONS.fullmatch(booking_text(text).strip()) and refresh_entry(conv))
+    return bool(REFRESH_OPTIONS.fullmatch(booking_text(text)) and refresh_entry(conv))
 
 
 def owner_context(conv, *, website_correction=False):
@@ -790,6 +793,8 @@ async def _stream_turn(user, conv, text, request_id, cancel, workspace_id, limit
             progress = ({'preparation': {'phase': 'class_lookup'}} if kind == 'yes'
                         else current['data'] if current else {})
             answer = preparation_failure(progress, cause)
+            if cause == 'model_timeout' and progress.get('preparation', {}).get('phase') == 'planner':
+                answer += ' Say “Try again” to check the same class in Glofox.'
         if claimed: answer = 'The workout outcome is unknown after starting submission. Check Glofox My bookings before trying again. No automatic retry.'
         if row and not clarification and (claimed or row['state'] in {'collecting', 'preparing'}):
             try:
