@@ -1,18 +1,20 @@
-"""Set up the existing Resy email alert rule from an explicit Chat request."""
+"""Set up a Resy text alert from an explicit Chat request."""
 import asyncio
 import re
 from datetime import date, datetime, timedelta, timezone
 
-import email_automation_chat as email_rules
 import email_event
 import resy_notify
+import resy_notify_sms
 
 _REQUEST = re.compile(
     r"^\s*(?:please\s+|can you\s+|could you\s+|help me\s+|i want you to\s+)*"
     r"(?:watch|monitor|set up|create|enable|alert me|notify me)\b"
-    r"[^.!?\n]{0,180}\bresy\s+notify\b", re.I)
+    r"[^.!?\n]{0,180}\bresy\s+(?:notify\b|(?:texts?|sms)\b)", re.I)
+_STOP = re.compile(r"\s*(?:stop|cancel)\s+(?:my\s+|this\s+|the\s+)?resy\s+(?:notify\s+)?(?:text|sms)\s+(?:watch|alerts?)[.!]?\s*", re.I)
+_EMAIL_ONLY = re.compile(r"\bresy\s+notify\s+emails?\b", re.I)
 _VENUE = re.compile(
-    r"\bresy\s+notify(?:\s+(?:emails?|alerts?))?\s+(?:for|about|from)\s+(.+?)"
+    r"\bresy\s+(?:notify(?:\s+(?:texts?|sms|alerts?))?|texts?|sms)\s+(?:for|about|from)\s+(.+?)"
     r"(?=\s*(?:[,;\n]|https://)|\s+(?:on\s+|for\s+|from\s+)?"
     r"(?:\d{4}-\d\d-\d\d|\d{1,2}/\d{1,2}/|(?:"
     + email_event._MONTH_ALT + r")\.?\s+\d)|\s+for\s+(?:a party|\d)|$)", re.I)
@@ -31,11 +33,14 @@ _TIME_ZONES = {"ET": "America/New_York", "CT": "America/Chicago",
                "MT": "America/Denver", "PT": "America/Los_Angeles"}
 _ZONE = re.compile(r"\b(?:[A-Za-z]+/[A-Za-z0-9_+/-]+|[ECMP]T)\b", re.I)
 _LINK = re.compile(r"https://resy\.com/cities/[^\s<>]+", re.I)
+_SENDER = re.compile(
+    r"\b(?:sender(?:\s+number)?|short[ -]?code|from)\s*(?:is\s+|[:#]\s*)?"
+    r"(\+?[\d(][\d(). -]{3,23}\d)(?![\w/])", re.I)
 _KEEP = re.compile(r"(?:[.!?]\s+|;\s*|\n)(?:please\s+)?(?:keep|leave|do not change|don't change)\b", re.I)
 _FIELDS = {
     "venue": "the restaurant name as shown on Resy",
     "url": "the public Resy restaurant link",
-    "sender": "the sender address on a Resy Notify email",
+    "sender": "the sender number or short code shown on the Resy text",
     "date_from": "one date or a consecutive date range with the year",
     "time_from": "the earliest and latest time",
     "party_size": "the party size",
@@ -108,10 +113,12 @@ def _details(text):
     scoped = _KEEP.split(text, maxsplit=1)[0]
     links = {link.rstrip(".,;)>]") for link in _LINK.findall(scoped)}
     outside_links = _LINK.sub("", scoped)
+    senders = {number for match in _SENDER.finditer(outside_links)
+               if (number := resy_notify_sms.sender_number(match[1]))}
+    outside_links = _SENDER.sub(lambda m: " " if resy_notify_sms.sender_number(m[1]) else m[0], outside_links)
     venue = _VENUE.search(outside_links)
     parties = {int(a or b) for a, b in resy_notify._PARTY.findall(outside_links)}
     zones = {_TIME_ZONES.get(zone.upper(), zone) for zone in _ZONE.findall(_NUMERIC_DATE.sub(" ", outside_links))}
-    senders = {sender.lower() for sender in email_rules._SENDER.findall(outside_links)}
     watch = {**_dates(outside_links), **_times(outside_links)}
     if venue:
         watch["venue"] = venue[1].strip()
@@ -129,9 +136,12 @@ def request(text, conv, request_id):
                       and m.get("resy_notify_setup")), None)
         if saved:
             return None, saved["content"]
-    if _REQUEST.match(text):
+    if _STOP.fullmatch(text):
+        return text, None
+    if _REQUEST.match(text) and not _EMAIL_ONLY.search(text):
         return _KEEP.split(text, maxsplit=1)[0], None
-    if not (_LINK.search(text) or email_rules._SENDER.search(text)):
+    bare_number = resy_notify_sms.sender_number(text.strip())
+    if not (_LINK.search(text) or _SENDER.search(text) or bare_number):
         return None
     recent = [message for message in messages if not message.get("coordinator_notification")][-2:]
     if (len(recent) != 2 or recent[0].get("role") != "user"
@@ -143,8 +153,10 @@ def request(text, conv, request_id):
             return None
     except (KeyError, ValueError, TypeError):
         return None
-    remaining = email_rules._SENDER.sub("", _LINK.sub("", text))
-    if not re.fullmatch(r"[\s,.;:()\[\]-]*(?:(?:here are|here is|the|resy|link|sender|email|and|thanks)\b[\s,.;:()\[\]-]*)*",
+    if bare_number:
+        text = f"Sender {bare_number}"
+    remaining = _SENDER.sub("", _LINK.sub("", text))
+    if not re.fullmatch(r"[\s,.;:()\[\]-]*(?:(?:here are|here is|the|resy|link|sender|number|short code|text|and|thanks)\b[\s,.;:()\[\]-]*)*",
                         remaining, re.I):
         return None
     return recent[0].get("resy_notify_source", recent[0]["content"]) + "\n" + text, None
@@ -152,7 +164,7 @@ def request(text, conv, request_id):
 
 async def stream(chat, user, conv, text, request_id, pending, cancel, workspace_id):
     if workspace_id not in (chat._WORKSPACE_UNSET, None, "") or conv.get("workspace_id"):
-        raise chat.ChatUnavailable("Resy email alerts are set up in a Bot chat without a workspace.")
+        raise chat.ChatUnavailable("Set up Resy text alerts in your Overwatcher chat without a workspace.")
     if cancel is not None and cancel.is_set():
         yield {"type": "status", "status": "cancelled", "content": ""}
         return
@@ -162,31 +174,33 @@ async def stream(chat, user, conv, text, request_id, pending, cancel, workspace_
     if replay is not None:
         yield {"type": "status", "status": "complete", "content": replay}
         return
-    watch, sender = _details(source)
-    missing = [label for key, label in _FIELDS.items()
-               if not (sender if key == "sender" else watch.get(key))]
     state = "complete"
-    if missing:
-        answer = "For the Resy email alert, send " + ", ".join(missing) + "."
-        if set(missing) <= {_FIELDS["url"], _FIELDS["sender"]}:
-            state = "details"
-        else:
-            answer += " Include the other alert details in the same message."
+    if _STOP.fullmatch(source):
+        stopped = await asyncio.to_thread(resy_notify_sms.stop, user, cid, conv["bot_id"])
+        answer = "Stopped this Resy text alert." if stopped else "This chat has no active Resy text alert."
     else:
-        try:
-            watch = resy_notify.validate(watch, sender)
-            if resy_notify.expired(watch):
-                raise ValueError("Choose a Resy alert time window that is still upcoming.")
-            _, chat_title = await asyncio.to_thread(email_rules.add_rule, user, sender, resy_notify=watch)
-            answer = (f"Saved a Resy opening alert in {chat_title} for {watch['venue']}, "
-                      f"party of {watch['party_size']}, {watch['date_from']} through {watch['date_to']}, "
-                      f"{watch['time_from']}–{watch['time_to']} ({watch['timezone']}). "
-                      "Kyrex will match incoming Resy Notify emails from the connected inbox. "
-                      "Set the dinner alerts in Resy so those emails can arrive.")
-        except ValueError as exc:
-            answer = str(exc)
-        except Exception:
-            answer = "Kyrex couldn’t save the Resy email alert. Try again or check Email automations in Settings."
+        watch, sender = _details(source)
+        missing = [label for key, label in _FIELDS.items()
+                   if not (sender if key == "sender" else watch.get(key))]
+        if missing:
+            answer = "For the Resy text alert, send " + ", ".join(missing) + "."
+            if set(missing) <= {_FIELDS["url"], _FIELDS["sender"]}:
+                state = "details"
+            else:
+                answer += " Include the other alert details in the same message."
+        else:
+            try:
+                watch = resy_notify.validate(watch)
+                await asyncio.to_thread(resy_notify_sms.save, user, cid, conv["bot_id"], sender, watch)
+                answer = (f"Saved the Resy text alert for {watch['venue']}, party of {watch['party_size']}, "
+                          f"{watch['date_from']} through {watch['date_to']}, "
+                          f"{watch['time_from']}–{watch['time_to']} ({watch['timezone']}). "
+                          "When your phone syncs, I’ll alert you here if the text shows an opening with matching details. "
+                          "Say ‘Stop Resy text alerts’ in this chat to turn it off.")
+            except ValueError as exc:
+                answer = str(exc)
+            except Exception:
+                answer = "Kyrex couldn’t save the Resy text alert. Try again or check Messages in Connections."
     user_message = chat._append_message(user, conv, "user", text,
                                         identity=f"turn-{request_id}-user" if request_id else None)
     if state == "details":

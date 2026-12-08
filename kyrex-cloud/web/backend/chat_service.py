@@ -5024,9 +5024,8 @@ async def stream_chat(
         resy_request = resy_notify_chat.request(user_content, conv, request_id)
         if resy_request:
             if (selected_bot.get('owner') != user or not bots.is_running(selected_bot)
-                    or not (serve.coordinator_granted(selected_bot)
-                            or serve.gmail_reader_granted(selected_bot))):
-                raise ChatUnavailable('Use your running Overwatcher or an eligible Email Bot to set up a Resy alert.')
+                    or not serve.coordinator_granted(selected_bot)):
+                raise ChatUnavailable('Use your running Overwatcher to manage Resy text alerts.')
             async for frame in resy_notify_chat.stream(
                     sys.modules[__name__], user, conv, user_content, request_id, resy_request,
                     cancel_event, workspace_id):

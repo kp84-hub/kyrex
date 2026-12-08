@@ -1,5 +1,7 @@
 """Owner-authenticated phone pairing and snapshot reads; legacy browser routes remain compatible."""
+import asyncio
 import json
+import logging
 from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request, Query
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
@@ -9,6 +11,7 @@ import messages_send
 from connectors import ConnectorConfigError
 
 router = APIRouter()
+log = logging.getLogger(__name__)
 
 
 def owner(request):
@@ -62,7 +65,20 @@ async def pair(request: Request):
 async def sync(request: Request):
     credential = phone_credential(request)
     data = await body(request)
-    return JSONResponse(call(store().sync, credential, data.get('messages')), headers={'Cache-Control': 'no-store'})
+    result = await asyncio.to_thread(sync_phone, credential, data.get('messages'))
+    return private_json(result)
+
+
+def sync_phone(credential, messages):
+    device_store = store()
+    def observe(snapshot, synced_at):
+        try:
+            import resy_notify_sms
+            resy_notify_sms.observe_sync(device_store, credential, snapshot, synced_at)
+        except Exception:
+            # The next sync rechecks still-upcoming messages and deduplicates saved alerts.
+            log.warning('Resy opening alert check failed after a phone sync')
+    return call(device_store.sync, credential, messages, observe)
 
 
 @router.get('/api/connections/messages/search')
@@ -102,7 +118,6 @@ async def browser(request: Request):
     action = data.get('action')
     if action not in {'screen', 'input', 'finish'}:
         raise HTTPException(400, 'Unsupported pairing action')
-    import asyncio
     input_data = data.get('data') or {}
     if not isinstance(input_data, dict):
         raise HTTPException(400, 'Invalid pairing input')

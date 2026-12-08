@@ -1,7 +1,7 @@
 """Real Chat SSE and durable rules for notification setup and follow-ups."""
 import json
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -12,6 +12,9 @@ import bots
 import chat_api
 import chat_service
 import connectors
+import device_messages
+import messages_api
+import notification_api
 import provider_profiles
 import serve
 from task_store import CloudTaskStore
@@ -44,7 +47,9 @@ def setup(tmp_path, monkeypatch):
         if request.headers.get('x-owner') != 'alice': raise HTTPException(401)
         return 'alice'
     monkeypatch.setattr(chat_api, '_require_user', owner)
-    app = FastAPI(); app.include_router(chat_api.router)
+    app = FastAPI()
+    app.include_router(chat_api.router)
+    app.include_router(messages_api.router)
     with TestClient(app, headers={'x-owner': 'alice'}) as client:
         yield client, store, conv
     store.close()
@@ -122,57 +127,6 @@ def test_concurrent_setup_reuses_new_destination(setup):
     assert len([c for c in chat_service.list_conversations('alice') if c.get('bot_id') == 'email']) == 1
 
 
-_RESY_REQUEST = ("Help me set up Resy Notify for Example Grill for 3 people on December 20, 21, and 22, "
-                 "2030, from 5–8 p.m. ET. Watch my connected inbox for matching Resy emails and alert me "
-                 "with the booking link. Keep my December 20 at 4:30 p.m. reservation in place.")
-_RESY_URL = "https://resy.com/cities/new-york-ny/venues/example-grill"
-_RESY_SENDER = "alerts@resy.com"
-
-
-@pytest.fixture
-def resy_clock(monkeypatch):
-    import resy_notify
-    monkeypatch.setattr(resy_notify, "_local_now", lambda watch, now: datetime(2030, 12, 8))
-
-
-def test_overwatcher_sets_up_resy_alert_from_chat_and_one_details_reply(setup, resy_clock):
-    _, store, conv = setup
-    missing = send(setup, _RESY_REQUEST, request_id="resy-start")
-    assert "public Resy restaurant link" in missing and "sender address" in missing
-    assert not automation_rules.list_rules("alice")
-    details = f"Here is the link {_RESY_URL} and sender {_RESY_SENDER}"
-    reply = send(setup, details, request_id="resy-details")
-    assert "Saved a Resy opening alert" in reply and "17:00–20:00" in reply
-    assert send(setup, details, request_id="resy-details") == reply
-    assert send(setup, _RESY_REQUEST, request_id="resy-start") == missing
-    rule, = automation_rules.list_rules("alice")
-    assert rule["sender"] == _RESY_SENDER
-    assert rule["bot_id"] == "email"
-    assert rule["resy_notify"] == {
-        "venue": "Example Grill", "url": _RESY_URL, "date_from": "2030-12-20",
-        "date_to": "2030-12-22", "time_from": "17:00", "time_to": "20:00",
-        "party_size": 3, "timezone": "America/New_York",
-    }
-    assert not automation_rules.list_rules("bob")
-    assert all(task["executor_prefix"] == "coordinator_turn" for task in store.list_tasks())
-    assert store.claim_next("fixture-worker") is None
-
-
-def test_resy_setup_accepts_one_complete_request_with_a_consecutive_range(setup, resy_clock):
-    text = ("Watch Resy Notify emails for Example Grill, December 20–22, 2030, from 5 to 8 PM ET, "
-            f"party of 3. {_RESY_URL} from {_RESY_SENDER}")
-    response = send(setup, text, request_id="resy-complete")
-    assert "Saved a Resy opening alert" in response
-    assert "2030-12-20 through 2030-12-22" in response
-
-
-def test_resy_setup_never_expands_nonconsecutive_dates(setup, resy_clock):
-    text = ("Watch Resy Notify emails for Example Grill, December 20 and 22, 2030, 5–8 PM ET, "
-            f"party of 3. {_RESY_URL} from {_RESY_SENDER}")
-    assert "one date or a consecutive date range" in send(setup, text, request_id="resy-gap")
-    assert not automation_rules.list_rules("alice")
-
-
 @pytest.mark.parametrize('change', [{'status': 'paused'}, {'owner': 'bob'}])
 def test_unavailable_or_foreign_email_bot_is_not_substituted(setup, monkeypatch, change):
     registry = bots.load_bots(); registry['email'].update(change)
@@ -181,3 +135,89 @@ def test_unavailable_or_foreign_email_bot_is_not_substituted(setup, monkeypatch,
     assert 'exactly one running Email Bot owned by you' in content
     assert not automation_rules.list_rules('alice')
     assert not [c for c in chat_service.list_conversations('alice') if c.get('bot_id') == 'email']
+
+
+_RESY_REQUEST = ("Watch Resy texts for Example Grill, December 20–22, 2099, from 5–8 p.m. ET, for a party of 3. "
+                 "Keep my December 20 at 4:30 p.m. reservation in place.")
+_RESY_URL = "https://resy.com/cities/new-york-ny/venues/example-grill"
+_OPENING = ("Resy: A table for 3 has opened up at Example Grill on 12/21 at 6:30 PM. "
+            "https://example.invalid/private-link")
+
+
+def _pair_phone(owner):
+    phones = device_messages.MessagesStore()
+    return phones.redeem(phones.begin(owner)["pairing_code"])
+
+
+def _sync_phone(client, phone, messages):
+    response = client.post("/api/connections/messages/sync", json={"messages": messages},
+                           headers={"Authorization": f"Bearer {phone}"})
+    assert response.status_code == 200, response.text
+    assert response.json()["count"] == len(messages)
+
+
+def _opening(**changes):
+    return {
+        "id": "resy-opening-1", "conversation_id": "sms-thread", "number": "54321",
+        "received": datetime.now(timezone.utc).isoformat(), "body": _OPENING,
+        "kind": "SMS", "direction": "incoming", **changes,
+    }
+
+
+def _resy_tasks(store):
+    return [task for task in store.list_tasks() if task["executor_prefix"] == "resy_notify"]
+
+
+def test_resy_texts_match_in_the_overwatcher_thread_and_deduplicate(setup):
+    client, store, conv = setup
+    phone, other_phone = _pair_phone("alice"), _pair_phone("bob")
+    _sync_phone(client, phone, [])
+    missing = send(setup, _RESY_REQUEST, request_id="resy-start")
+    assert "sender number or short code" in missing and "public Resy restaurant link" in missing
+    details = f"Here is the link {_RESY_URL} and sender 54321"
+    result = send(setup, details, request_id="resy-details")
+    assert "Saved the Resy text alert" in result and "17:00–20:00" in result
+    assert send(setup, details, request_id="resy-details") == result
+    assert not automation_rules.list_rules("alice")
+    opening = _opening()
+    _sync_phone(client, other_phone, [opening])
+    assert not _resy_tasks(store)
+    _sync_phone(client, phone, [
+        _opening(id="wrong-sender", number="12345"),
+        _opening(id="outgoing", direction="outgoing"),
+        _opening(id="stale", received=(datetime.now(timezone.utc) - timedelta(days=1)).isoformat()),
+        _opening(id="reminder", body="Resy reminder: Example Grill, party of 3, 12/21 at 6:30 PM."),
+        _opening(id="early", body=_OPENING.replace("6:30 PM", "4:30 PM")),
+        _opening(id="wrong-date", body=_OPENING.replace("12/21", "12/23")),
+        _opening(id="wrong-party", body=_OPENING.replace("for 3", "for 2")),
+        _opening(id="no-time", body=_OPENING.replace(" at 6:30 PM", "")),
+        _opening(id="conditional", body=_OPENING.replace("Resy: A", "Resy: If a")),
+    ])
+    assert not _resy_tasks(store)
+    _sync_phone(client, phone, [opening])
+    _sync_phone(client, phone, [opening])
+    task, = _resy_tasks(store)
+    assert task["chat_id"] == "alice" and task["conversation_id"] == conv["conversation_id"]
+    notice = notification_api.NotificationService(store, chat_service).project(
+        {"type": "status", "task_id": task["task_id"], "payload": {"status": "done"}})
+    assert notice["title"] == "Resy opening reported"
+    transcript = chat_service.get_conversation("alice", conv["conversation_id"])["messages"]
+    match = next(message["content"] for message in transcript
+                 if message.get("id") == f'task-{task["task_id"]}-result')
+    assert f"{_RESY_URL}?date=2099-12-21&seats=3" in match
+    assert "private-link" not in match
+    assert "Stopped" in send(setup, "Stop Resy text alerts", request_id="resy-stop")
+    _sync_phone(client, phone, [_opening(id="after-stop")])
+    assert len(_resy_tasks(store)) == 1
+
+
+def test_resy_text_watch_requires_phone_sync_and_expires_on_repair(setup):
+    client, store, _ = setup
+    text = f"{_RESY_REQUEST.removesuffix(' Keep my December 20 at 4:30 p.m. reservation in place.')} {_RESY_URL} sender 54321"
+    assert "Connect and sync Messages" in send(setup, text, request_id="resy-unpaired")
+    phone = _pair_phone("alice")
+    _sync_phone(client, phone, [])
+    assert "Saved the Resy text alert" in send(setup, text, request_id="resy-paired")
+    new_phone = _pair_phone("alice")
+    _sync_phone(client, new_phone, [_opening()])
+    assert not _resy_tasks(store)

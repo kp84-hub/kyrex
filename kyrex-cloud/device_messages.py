@@ -44,6 +44,10 @@ class MessagesStore:
             db.execute('CREATE TABLE IF NOT EXISTS message_controls (owner TEXT PRIMARY KEY, credential TEXT, enabled INTEGER, seen REAL)')
             db.execute('CREATE TABLE IF NOT EXISTS message_presence (owner TEXT PRIMARY KEY, credential TEXT, state TEXT, seen REAL)')
             db.execute('CREATE TABLE IF NOT EXISTS message_sends (id TEXT PRIMARY KEY, owner TEXT, credential TEXT, state TEXT, data TEXT, expires REAL, confirmed REAL, request_key TEXT, UNIQUE(owner, request_key))')
+            db.execute("""CREATE TABLE IF NOT EXISTS resy_text_watches (
+                owner TEXT NOT NULL, credential TEXT NOT NULL, conversation TEXT NOT NULL,
+                settings TEXT NOT NULL, starts REAL NOT NULL, expires REAL NOT NULL,
+                PRIMARY KEY (owner, conversation))""")
         self.path.chmod(0o600)
 
     def _db(self):
@@ -78,12 +82,13 @@ class MessagesStore:
             db.execute('INSERT OR REPLACE INTO devices VALUES (?,?,?,?)', (row[0], _hash(credential), *(previous or (None, None))))
             db.execute('DELETE FROM message_controls WHERE owner=?', (row[0],))
             db.execute('DELETE FROM message_presence WHERE owner=?', (row[0],))
+            db.execute('DELETE FROM resy_text_watches WHERE owner=?', (row[0],))
             if preserve_history:
                 db.execute("UPDATE message_sends SET state='cancelled' WHERE owner=? AND state IN ('queued','preparing','ready')", (row[0],))
             else: db.execute('DELETE FROM message_sends WHERE owner=?', (row[0],))
         return credential
 
-    def sync(self, credential, messages):
+    def sync(self, credential, messages, on_sync=None):
         if not isinstance(messages, list) or len(messages) > MAX_MESSAGES:
             raise MessagesError('Upload at most 100 messages')
         clean = []
@@ -107,6 +112,8 @@ class MessagesStore:
             blob = seal_tokens({'messages': clean})
             synced = time.time()
             db.execute('UPDATE devices SET snapshot=?, synced_at=? WHERE owner=?', (blob, synced, row[0]))
+        if on_sync is not None:
+            on_sync(clean, synced)
         return {'count': len(clean), 'synced_at': synced}
 
     def view(self, owner):
@@ -199,6 +206,7 @@ class MessagesStore:
             db.execute('DELETE FROM message_controls WHERE owner=?', (key,))
             db.execute('DELETE FROM message_presence WHERE owner=?', (key,))
             db.execute('DELETE FROM message_sends WHERE owner=?', (key,))
+            db.execute('DELETE FROM resy_text_watches WHERE owner=?', (key,))
 
 
 def read_command(text):

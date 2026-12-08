@@ -1,4 +1,4 @@
-"""Match an incoming Resy opening email to one owner-configured reservation watch."""
+"""Validate and match incoming Resy opening texts for a reservation watch."""
 import re
 import unicodedata
 from datetime import date, datetime
@@ -9,22 +9,26 @@ import email_event
 
 _FIELDS = {'venue', 'url', 'date_from', 'date_to', 'time_from', 'time_to', 'party_size', 'timezone'}
 _VENUE_PATH = re.compile(r'/cities/[a-z0-9-]+/venues/[a-z0-9-]+/?')
-_OTHER_MAIL = re.compile(
-    r'^(?:re|fw|fwd):|\b(?:confirm(?:ed|ation)|cancel(?:l?ed|lation)|reminder|receipt|'
-    r'notify (?:request|created|list)|no (?:online )?availability|on the waitlist)\b', re.I)
-_CONDITIONAL = re.compile(r'\b(?:if|when|whenever|once|unless)\b', re.I)
+_OTHER_TEXT = re.compile(
+    r'^(?:re|fw|fwd):|\b(?:reservation confirm(?:ed|ation)|confirmed reservation|'
+    r'reminder|receipt|verification code|one[- ]time (?:code|password)|'
+    r'notify (?:request|created|list)|no (?:online )?availability|on the waitlist|'
+    r'walk[- ]in|table is ready)\b', re.I)
+_CONDITIONAL = re.compile(r'\b(?:if|when|whenever|once|unless|no longer|not)\b', re.I)
 _OPENING = re.compile(
     r'\b(?:table|reservation|spot|time slot)\b[^.!?\n]{0,90}'
-    r'\b(?:is (?:now )?available|(?:has |just )?(?:opened up|become available|became available))\b'
+    r'\b(?:is (?:now )?available|(?:has )?(?:just )?(?:opened(?: up)?|become available|became available))\b'
     r'|\b(?:a|new) (?:table|reservation|spot|time slot) (?:is open|available)\b', re.I)
 _PARTY = re.compile(
     r'\b(?:party (?:of|size\s*:?)|table for)\s+(\d{1,2})\b|\b(\d{1,2})\s+(?:guests?|people|diners?)\b', re.I)
 _CLOCK = re.compile(r'(?:[01]\d|2[0-3]):[0-5]\d')
+_URL = re.compile(r'https?://\S+', re.I)
+_SHORT_DATE = re.compile(r'(?<![\w/])(\d{1,2})/(\d{1,2})(?:/(\d{2}))?(?![\w/])')
 
 
-def validate(value, sender):
-    if not isinstance(value, dict) or set(value) != _FIELDS or not sender.endswith('@resy.com'):
-        raise ValueError('Enter a Resy Notify sender and all reservation alert details.')
+def validate(value):
+    if not isinstance(value, dict) or set(value) != _FIELDS:
+        raise ValueError('Enter all Resy opening alert details.')
     venue, url, zone = (value.get(key) for key in ('venue', 'url', 'timezone'))
     if (not isinstance(venue, str) or not 2 <= len(venue.strip()) <= 120
             or any(unicodedata.category(c).startswith('C') for c in venue)):
@@ -65,11 +69,6 @@ def _local_now(watch, now):
     return (now or datetime.now(zone)).astimezone(zone).replace(tzinfo=None)
 
 
-def expired(watch, *, now=None):
-    last = datetime.fromisoformat(watch['date_to'] + 'T' + watch['time_to'])
-    return last <= _local_now(watch, now)
-
-
 def _venue_text(text):
     return ' '.join(unicodedata.normalize('NFKC', text).replace('’', "'").casefold().split())
 
@@ -77,18 +76,15 @@ def _venue_text(text):
 def _opening(text):
     for line in re.split(r'(?<=[.!?])\s+|\n', text):
         for found in _OPENING.finditer(line):
-            if not _CONDITIONAL.search(line[:found.start()]):
+            if not _CONDITIONAL.search(line[:found.end()]):
                 return True
     return False
 
 
-def match(watch, message, *, now=None):
-    headers = message.get('headers') or {}
-    subject = str(headers.get('Subject') or '').strip()
-    body = str(message.get('body') or '')
-    if not subject or _OTHER_MAIL.search(subject) or message.get('truncated'):
+def match(watch, body, *, now=None):
+    text = _URL.sub(' ', body).strip()
+    if not text or _OTHER_TEXT.search(text):
         return None
-    text = subject + '\n' + body
     if not _opening(text) or not re.search(
             r'(?<!\w)' + re.escape(_venue_text(watch['venue'])) + r'(?!\w)', _venue_text(text)):
         return None
@@ -100,10 +96,17 @@ def match(watch, message, *, now=None):
     dates, _ = email_event._collect_dates(text, None)
     first_year, last_year = (int(watch[key][:4]) for key in ('date_from', 'date_to'))
     dated, _ = email_event._collect_dates(text, first_year)
-    if dated - dates and last_year - first_year > 1:
+    undated = {value[4:] for value in dated - dates}
+    for month, day, year in _SHORT_DATE.findall(text):
+        suffix = f'-{int(month):02d}-{int(day):02d}'
+        if year:
+            dates.add(f'20{year}' + suffix)
+        else:
+            undated.add(suffix)
+    if undated and last_year - first_year > 1:
         return None
-    for value in dated - dates:
-        candidates = [f'{year:04d}' + value[4:] for year in range(first_year, last_year + 1)]
+    for suffix in undated:
+        candidates = [f'{year:04d}' + suffix for year in range(first_year, last_year + 1)]
         matched = [day for day in candidates if watch['date_from'] <= day <= watch['date_to']]
         if len(matched) != 1:
             return None
@@ -122,7 +125,7 @@ def match(watch, message, *, now=None):
         return None
     if when <= _local_now(watch, now):
         return None
-    # The email never supplies a clickable destination or creates a booking.
+    # Use the verified public venue path, never a URL from the text.
     url = watch['url'] + '?' + urlencode({'date': day, 'seats': watch['party_size']})
     venue = re.sub(r'([\\`*_{}\[\]<>])', r'\\\1', watch['venue'])
     return (f"Resy reported an opening for **{watch['party_size']}** at **{venue}** "

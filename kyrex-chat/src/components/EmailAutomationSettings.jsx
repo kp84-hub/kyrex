@@ -9,17 +9,6 @@ import {
 } from '../lib/api.js';
 
 const DEFAULT_SENDER = '';
-const RESY_FIELDS = [
-  { key: 'venue', label: 'Restaurant name on Resy', type: 'text', maxLength: 120 },
-  { key: 'url', label: 'Resy restaurant URL', type: 'url', maxLength: 512 },
-  { key: 'date_from', label: 'First date', type: 'date' },
-  { key: 'date_to', label: 'Last date', type: 'date' },
-  { key: 'time_from', label: 'Earliest time', type: 'time' },
-  { key: 'time_to', label: 'Latest time', type: 'time' },
-  { key: 'party_size', label: 'Party size', type: 'number', min: 1, max: 20 },
-  { key: 'timezone', label: 'Restaurant time zone', type: 'text', maxLength: 80,
-    placeholder: 'America/New_York' },
-];
 
 function conversationLabel(conversation) {
   const title = conversation.title || 'New chat';
@@ -37,10 +26,6 @@ export default function EmailAutomationSettings() {
   const [conversations, setConversations] = useState([]);
   const [rules, setRules] = useState([]);
   const [sender, setSender] = useState(DEFAULT_SENDER);
-  const [ruleType, setRuleType] = useState('sender');
-  const [resy, setResy] = useState(() => ({
-    timezone: new Intl.DateTimeFormat().resolvedOptions().timeZone || '',
-  }));
   const [botId, setBotId] = useState('');
   const [conversationId, setConversationId] = useState('');
   const [serviceReady, setServiceReady] = useState(false);
@@ -94,11 +79,7 @@ export default function EmailAutomationSettings() {
     setSaving(true);
     try {
       await createEmailAutomationRule({ sender: sender.trim(), bot_id: botId,
-        conversation_id: conversationId,
-        ...(ruleType === 'resy' ? { resy_notify: {
-          ...resy, party_size: Number(resy.party_size),
-        } } : {}),
-      });
+        conversation_id: conversationId });
       await refresh();
     } catch (err) {
       setError(err.message || 'Could not save this email rule.');
@@ -138,29 +119,11 @@ export default function EmailAutomationSettings() {
         You can save a rule now. Monitoring starts after the Railway gateway and VPS watcher are configured.
       </p>}
       <form className="email-automation-form" onSubmit={save}>
-        <label>Rule type
-          <select value={ruleType} onChange={(event) => setRuleType(event.target.value)}>
-            <option value="sender">Email from a sender</option>
-            <option value="resy">Resy Notify opening</option>
-          </select>
-        </label>
         <label>Sender email
           <input type="email" required maxLength={254} value={sender}
             onChange={(event) => setSender(event.target.value)}
-            placeholder={ruleType === 'resy' ? 'Sender address from your Resy Notify email' : 'Sender email address'} />
+            placeholder="Sender email address" />
         </label>
-        {ruleType === 'resy' && <>
-          <p className="email-automation-note">
-            Set up Notify in Resy and use the inbox that receives those emails.
-            Matching emails can trigger a device notification on the next inbox check.
-          </p>
-          {RESY_FIELDS.map(({ key, label, ...attributes }) => (
-            <label key={key}>{label}
-              <input {...attributes} required value={resy[key] ?? ''}
-                onChange={(event) => setResy({ ...resy, [key]: event.target.value })} />
-            </label>
-          ))}
-        </>}
         <label>Bot
           <select required value={botId} onChange={(event) => {
             setBotId(event.target.value);
@@ -188,19 +151,12 @@ export default function EmailAutomationSettings() {
       {rules.length > 0 && <div className="email-automation-rules">
         {rules.map((rule) => <article className="email-automation-rule" key={rule.rule_id}>
           <div>
-            <strong>{rule.resy_notify ? `Resy Notify · ${rule.resy_notify.venue}` : rule.sender}</strong>
-            {rule.resy_notify && <span>
-              {rule.resy_notify.date_from} through {rule.resy_notify.date_to} · {' '}
-              {rule.resy_notify.time_from}–{rule.resy_notify.time_to} · {' '}
-              {rule.resy_notify.timezone} · Party of {rule.resy_notify.party_size}
-            </span>}
+            <strong>{rule.sender}</strong>
             <span>{rule.bot_name} · {rule.conversation_title}</span>
-            <span className="email-automation-status-text">
-              {rule.expired ? 'Ended' : rule.enabled ? 'Rule enabled' : 'Paused'}
-            </span>
+            <span className="email-automation-status-text">{rule.enabled ? 'Rule enabled' : 'Paused'}</span>
           </div>
           <div className="email-automation-actions">
-            <button type="button" className="bot-configure-btn" disabled={rule.expired} onClick={() => toggle(rule)}>
+            <button type="button" className="bot-configure-btn" onClick={() => toggle(rule)}>
               {rule.enabled ? 'Pause' : 'Resume'}
             </button>
             <button type="button" className="conversation-delete visible" onClick={() => remove(rule)}>Remove</button>

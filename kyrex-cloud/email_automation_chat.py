@@ -85,14 +85,14 @@ def parse_sender(text: str) -> str:
     return sender
 
 
-def add_rule(owner: str, sender: str, *, resy_notify=None) -> tuple[dict, str]:
+def add_rule(owner: str, sender: str) -> tuple[dict, str]:
     """Serialize local setup so repeated requests reuse the destination."""
     with _SETUP_LOCK:
-        return _add_rule(owner, sender, resy_notify)
+        return _add_rule(owner, sender)
 
 
-def _add_rule(owner: str, sender: str, watch=None) -> tuple[dict, str]:
-    """Create or reactivate an owner-scoped sender rule in the Email Bot chat."""
+def _add_rule(owner: str, sender: str) -> tuple[dict, str]:
+    """Create/reactivate an exact-sender rule for the owner's Email Bot chat."""
     owner = str(owner or "").strip()
     if not owner:
         raise EmailRuleRequestError("I couldn't verify your account for this email rule.")
@@ -131,7 +131,7 @@ def _add_rule(owner: str, sender: str, watch=None) -> tuple[dict, str]:
         raise EmailRuleRequestError("The Email Bot chat is unavailable; no rule was added.")
 
     existing = next((r for r in automation_rules.list_rules(owner)
-                     if r.get("resy_notify") == watch and r.get("sender", "").lower() == sender
+                     if r.get("sender", "").lower() == sender
                      and r.get("bot_id") == email_bot.get("id")
                      and r.get("conversation_id") == conversation_id), None)
     if existing:
@@ -141,7 +141,7 @@ def _add_rule(owner: str, sender: str, watch=None) -> tuple[dict, str]:
         return existing, str(destination.get("title") or "Email Bot chat")
     try:
         rule = automation_rules.create_rule(
-            owner, sender, str(email_bot["id"]), conversation_id, resy_notify=watch)
+            owner, sender, str(email_bot["id"]), conversation_id)
     except ValueError as exc:
         raise EmailRuleRequestError(str(exc)) from None
     return rule, str(destination.get("title") or "Email Bot chat")
