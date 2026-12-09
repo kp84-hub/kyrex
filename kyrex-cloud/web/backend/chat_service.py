@@ -4171,7 +4171,9 @@ def _reconcile_delegation(store, rec: dict) -> dict:
         # missing presentation; never enqueue the execution or another model.
         store.record_presentation(task_id, rec['owner'], delegation_id, {
             'reply_deadline': None,
-            'coordinator_reply': "I've received the task result, but couldn't finish my summary. Open the task details to review it."})
+            'coordinator_reply': (research_completion.calendar_read_answer(
+                sys.modules[__name__], task, task.get('request_text') or '')
+                or "I've received the task result, but couldn't finish my summary. Open the task details to review it.")})
         task = store.get(task_id) or task
 
     status = str(task.get("status") or "")
@@ -4351,7 +4353,7 @@ def _delegation_notice(target_bot_id: str, status: str, summary: str) -> str:
     return f"[Delegated to {target}] failed: {summary or 'failed.'}".strip()
 
 
-def _consume_coordinator_results(user, conversation_id, session, conv, turn_anchor):
+def _consume_coordinator_results(user, conversation_id, session, conv, turn_anchor, *, recovered=()):
     """Keep one coordinator answer for terminal results it actually received.
 
     A failed/disconnected turn never calls this. Late/unobserved work still
@@ -4360,11 +4362,12 @@ def _consume_coordinator_results(user, conversation_id, session, conv, turn_anch
     """
     store = _task_store()
     notice_ids = set()
-    for did in getattr(session, "_observed_delegation_results", set()):
+    for did in recovered or getattr(session, "_observed_delegation_results", set()):
         rec = delegation.fetch_delegation(user, did, store=store)
         if (not rec or rec.get("parent_conversation_id") != conversation_id
-                or rec.get("executor_prefix") == "fitness"
-                or not delegation.is_terminal(rec.get("status"))):
+                or rec.get("executor_prefix") == "fitness"):
+            continue
+        if rec.get('delegation_id') not in recovered and not delegation.is_terminal(rec.get('status')):
             continue
         store.mark_delegation_relayed(did)
         notice_ids.add(f"delegation-{did}-result")
@@ -4402,6 +4405,39 @@ def _unfinished_coordinator_email(user, conversation_id, bot_id, turn_id):
             return 'I opened a matching email. The result is in Email activity.'
         if result.get('message_ids'):
             return 'I found matching emails. Open Email activity and choose the message you want to read.'
+    return ''
+
+
+def _recover_coordinator_calendar(user, conversation_id, bot_id, turn_anchor):
+    """Recover a single distinct Calendar answer from this exact owner turn."""
+    store = _task_store()
+    try:
+        records = store.list_delegations(owner=user, coordinator_bot_id=bot_id,
+            parent_conversation_id=conversation_id, parent_task_id=turn_anchor['id'], limit=25)
+    except Exception:
+        return '', []
+    if any(row.get('executor_prefix') != 'calendar' for row in records):
+        return '', []
+    answers = {}
+    for row in records:
+        task = store.get(row.get('task_id')) or {}
+        if (task.get('chat_id'), task.get('conversation_id'), task.get('bot_id'),
+                task.get('parent_delegation_id')) != (
+                user, conversation_id, row['target_bot_id'], row['delegation_id']):
+            continue
+        answer = research_completion.calendar_read_answer(sys.modules[__name__], task, turn_anchor['content'])
+        if answer:
+            answers.setdefault(answer, []).append(row['delegation_id'])
+    return next(iter(answers.items())) if len(answers) == 1 else ('', [])
+
+
+def _short_coordinator_reply(text):
+    message = ' '.join(text.casefold().replace(',', ' ').replace('’', "'").split()).rstrip('.!?')
+    if message in {'hi', 'hey', 'hello'}:
+        return 'Hey! What can I help with?'
+    if message in {'thanks', 'thank you', 'i just check it thanks', 'i just checked it thanks',
+                   "i'll just check it thanks"}:
+        return 'You’re welcome.'
     return ''
 
 
@@ -4535,8 +4571,16 @@ def sync_delegated_work(user: str, conversation_id: str) -> dict:
                     elif rec.get('reply_context') and rec.get('status') in {'failed', 'cancelled', 'rejected'}:
                         notice = ("I've stopped that task." if rec.get('status') == 'cancelled' else
                                   "I couldn't finish that task. Open its details to see what went wrong.")
+                    calendar_turn = rec.get('parent_task_id') if task.get('executor_prefix') == 'calendar' else None
+                    if calendar_turn and any(m.get('calendar_read_turn') == calendar_turn
+                            and m.get('content') == notice for m in conv_now['messages']):
+                        view['relayed'] = True
+                        views.append(view)
+                        continue
                     message = _append_message(user, conv_now, "assistant", notice[:12000],
                                               identity=f"delegation-{did}-result")
+                    if calendar_turn:
+                        message['calendar_read_turn'] = calendar_turn
                     message.update(cards)
                     if task.get('executor_prefix') == 'vision':
                         message['model_content'] = (
@@ -6900,9 +6944,19 @@ async def stream_chat(
             except Exception:
                 final_text = 'Email review is unavailable. No email was approved or sent by this chat request.'
         recovered_email = False
+        recovered_calendar = []
+        short_reply = ''
         if outcome is _SENTINEL and not final_text and coordinator_ctx is not None:
             final_text = _unfinished_coordinator_email(user, conversation_id, bot_binding, turn_anchor['id'])
             recovered_email = bool(final_text)
+        if (outcome is not _CANCELLED and not cancel.is_set() and not final_text
+                and coordinator_ctx is not None and not email_draft_id):
+            short_reply = final_text = _short_coordinator_reply(user_content)
+            if not final_text:
+                final_text, recovered_calendar = _recover_coordinator_calendar(
+                    user, conversation_id, bot_binding, turn_anchor)
+            if final_text:
+                outcome = _SENTINEL
 
         # Persistence: only a successfully-completed turn persists an assistant
         # message. Failed and cancelled streams are never recorded as a completed
@@ -6911,11 +6965,13 @@ async def stream_chat(
             # Finalization is idempotent under the turn identity: a repeated
             # final event / retried turn cannot append the answer twice.
             conv_now = get_conversation(user, conversation_id) or conv
-            if coordinator_ctx is not None and engine_session is not None and not recovered_email:
+            if (coordinator_ctx is not None and engine_session is not None
+                    and not recovered_email and not short_reply):
                 _consume_coordinator_results(user, conversation_id, engine_session,
-                                             conv_now, turn_anchor)
+                                             conv_now, turn_anchor, recovered=recovered_calendar)
             assistant = _append_message(user, conv_now, "assistant", final_text,
                                         identity=turn_assistant_identity)
+            if recovered_calendar: assistant['calendar_read_turn'] = turn_anchor['id']
             if workout_report: assistant['workout_report'] = workout_report
             if sleep_report: assistant['sleep_report'] = sleep_report
             if email_draft_id: assistant['email_draft'] = {'id': email_draft_id}

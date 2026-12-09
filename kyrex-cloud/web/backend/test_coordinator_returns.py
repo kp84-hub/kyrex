@@ -12,14 +12,15 @@ import task_store
 from test_vision import setup
 
 
-def job(fixture, prefix='repo', *, task_text=None):
+def job(fixture, prefix='repo', *, task_text=None, request='Check this for me and give me the short version.'):
     store, chief, target, conv, _, _ = fixture
-    chat._append_message('alice', conv, 'user', 'Check this for me and give me the short version.', identity='request')
+    conv = chat.get_conversation('alice', conv['conversation_id'])
+    chat._append_message('alice', conv, 'user', request, identity='request')
     chat._write('alice', conv)
     text = task_text or {'fitness': 'Review my workout', 'calendar': 'calendar: today',
             'gmail': 'gmail: search report'}.get(prefix, 'Inspect the supplied task')
     did = store.create_delegation(owner='alice', coordinator_bot_id=chief['id'], target_bot_id=target['id'],
-        task_text=text, parent_conversation_id=conv['conversation_id'], executor_prefix=prefix,
+        task_text=text, parent_conversation_id=conv['conversation_id'], parent_task_id='request', executor_prefix=prefix,
         reply_context=delegation.chat_reply_context('alice', chief, conv['conversation_id']))
     tid = store.submit(target['id'], text, executor_prefix=prefix, bot_id=target['id'], chat_id='alice',
                        parent_delegation_id=did, conversation_id=conv['conversation_id'])
@@ -88,6 +89,49 @@ def test_presentation_failure_cannot_fail_or_replay_a_write_receipt(setup, monke
     chat.sync_delegated_work('alice', setup[3]['conversation_id'])
     chat.sync_delegated_work('alice', setup[3]['conversation_id'])
     assert count == [1]
+
+
+def test_failed_calendar_summaries_relay_the_saved_end_time_once(setup, monkeypatch):
+    store, _, _, conv, _, _ = setup
+    executions = []
+    result = {'status': 'no_changes', 'mode': 'calendar', 'window': 'today', 'count': 1,
+              'final_response': '**Today** · 1 event\n\n**Wednesday, Dec 02**\n\n- 6:45 PM–7:30 PM — Dance'}
+
+    def execute(**kwargs):
+        executions.append(kwargs['task_id'])
+        kwargs['on_result'](result)
+
+    class Failed:
+        async def chat(self, **kwargs):
+            raise RuntimeError('private provider diagnostic')
+
+    monkeypatch.setattr(chat, 'get_provider', lambda *a, **k: Failed())
+    worker = task_store.TaskWorker(store, executor=execute)
+    for index in range(2):
+        did, tid = job(setup, 'calendar', request='What time is dance over today?')
+        assert worker.claim_and_execute_once()
+        task = store.get(tid)
+        assert task['status'] == 'done' and task['result']['final_response'] == result['final_response']
+        assert task['result']['coordinator_reply'] == 'Dance ends at 7:30 PM.'
+        assert len(chat.sync_delegated_work('alice', conv['conversation_id'])['relayed']) == (index == 0)
+        assert store.get_delegation(did)['relayed_at']
+
+    messages = chat.get_conversation('alice', conv['conversation_id'])['messages']
+    assert [m['content'] for m in messages if m['role'] == 'assistant'] == ['Dance ends at 7:30 PM.']
+    assert len(executions) == 2
+
+
+@pytest.mark.parametrize('count, lines', [
+    (1, '- 6:45 PM–7:30 PM — Clogging'),
+    (2, '- 6:45 PM–7:30 PM — Dance\n- All day — Dance recital'),
+    (2, '- 6:45 PM–7:30 PM — Dance'),  # A truncated agenda cannot prove uniqueness.
+])
+def test_calendar_read_fallback_keeps_the_agenda_if_end_time_is_uncertain(count, lines):
+    report = f'**Today** · {count} events\n\n{lines}'
+    task = {'executor_prefix': 'calendar', 'status': 'done', 'result': {
+        'mode': 'calendar', 'window': 'today', 'status': 'no_changes',
+        'count': count, 'final_response': report}}
+    assert research_completion.calendar_read_answer(chat, task, 'What time is dance over today?') == report
 
 
 @pytest.mark.parametrize('fault', ['foreign-target', 'foreign-coordinator', 'foreign-task', 'profile', 'message'])

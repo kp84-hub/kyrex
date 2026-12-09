@@ -439,6 +439,32 @@ def _save_specialist_report(chat, owner, task, rec, parent, target, anchor, repo
         return target_conv['conversation_id']
 
 
+def calendar_read_answer(chat, task, request=''):
+    """Return the saved Calendar read when a conversational summary fails."""
+    result = task.get('result')
+    if (task.get('executor_prefix') != 'calendar' or task.get('status') != 'done'
+            or not isinstance(result, dict) or result.get('mode') != 'calendar'
+            or result.get('status') != 'no_changes'):
+        return ''
+    report = chat.sanitize_assistant_text(str(result.get('final_response') or ''))[:12000]
+    # On a day agenda, a unique title match can answer a direct end-time
+    # question. Keep the full result for ambiguous matches and broader reads.
+    match = re.fullmatch(r'what time (?:is (.+?) over|does (.+?) end)(?: today)?\??',
+                         request.strip(), re.I)
+    if match and result.get('window') == 'today':
+        title = match[1] or match[2]
+        clock = r'\d{1,2}:\d{2} [AP]M'
+        rows = re.findall(r'^- (.+?) — (.+)$', report, re.M)
+        matches = [(when, name) for when, name in rows
+                   if re.search(r'(?<!\w)' + re.escape(title) + r'(?!\w)', name, re.I)]
+        if len(rows) == result.get('count') and len(matches) == 1:
+            when, name = matches[0]
+            span = re.fullmatch(rf'{clock}–({clock})', when)
+            if span:
+                return f'{name} ends at {span[1]}.'
+    return report
+
+
 def present_delegation(chat, store, task, rec, result):
     """Save the specialist report and present it once inside the existing task.
 
@@ -508,7 +534,8 @@ def present_delegation(chat, store, task, rec, result):
     try:
         reply = asyncio.run(collect())
     except (Exception, asyncio.CancelledError):
-        reply = "I've received the task result, but couldn't finish my summary. The findings are saved in the specialist's chat."
+        reply = (calendar_read_answer(chat, current_task, anchor['content'])
+                 or "I've received the task result, but couldn't finish my summary. The findings are saved in the specialist's chat.")
     if store.is_cancel_requested(task['task_id']):
         reply = "I've stopped preparing the reply. The task result is saved in the specialist's chat."
     current = chat.bots.load_bots().get(chief['id']) or {}
