@@ -66,6 +66,27 @@ def _class_signup(text):
     return CLASS_SIGNUP.fullmatch(' '.join(booking_text(text).split())) is not None
 
 
+def _retry_class_signup(text, conv):
+    """Find the owner request even if the earlier router left no booking row."""
+    import workout_booking_chat as flow
+    if not flow.retry_command(text):
+        return None
+    for message in reversed(conv.get('messages', [])[-24:]):
+        if message.get('role') != 'user':
+            continue  # Assistant summaries cannot establish a booking target.
+        content = message.get('content', '')
+        if flow.retry_command(content):
+            continue
+        if not _class_signup(content):
+            return None
+        try:
+            created = datetime.fromisoformat(message['created_at'])
+        except (KeyError, ValueError, TypeError):
+            return None
+        return content if created.tzinfo and 0 <= time.time() - created.timestamp() < TTL else None
+    return None
+
+
 def _studio_details_reply(text):
     import workout_booking_chat as flow
     return re.fullmatch(
@@ -96,7 +117,7 @@ def candidate(text, conv):
         return False
     if pending(conv):
         return True
-    if _class_signup(text):
+    if _class_signup(text) or _retry_class_signup(text, conv):
         return True
     import workout_schedule_chat
     if workout_schedule_chat.class_references(conv):
@@ -186,6 +207,7 @@ async def resolve(user, conv, text, cancel, workspace_id):
     references = workout_schedule_chat.class_references(conv)
     destination = destination_reply(text) if prior else None
     signup = _class_signup(text)
+    signup_retry = _retry_class_signup(text, conv)
     signup_details = bool(prior and _class_signup(prior['request']))
     known_booking = flow.action(text, conv) == 'start'
     explicit_studio = _direct_studio_booking(text)
@@ -196,7 +218,7 @@ async def resolve(user, conv, text, cancel, workspace_id):
         # The owner's explicit destination goes to the existing review flow.
         # Date/time still come from owner messages and are verified there.
         result = {'action': destination, 'evidence': text}
-    elif signup and not references:
+    elif signup_retry or signup and not references:
         # An ordinary assistant reply may mention a workout, but only an
         # owner request or stored class lookup can supply the exact target.
         result = {'action': 'clarify', 'evidence': text}
@@ -230,15 +252,17 @@ async def resolve(user, conv, text, cancel, workspace_id):
         action = 'clarify'
     if action == 'none' and known_booking:
         action = 'clarify'
-    question = CLASS_DETAILS_QUESTION if signup or signup_details else QUESTION
-    if action == 'clarify' and not (signup or signup_details) and isinstance(result, dict) and result.get('question'):
+    class_details_needed = signup or signup_details or signup_retry
+    question = CLASS_DETAILS_QUESTION if class_details_needed else QUESTION
+    if action == 'clarify' and not class_details_needed and isinstance(result, dict) and result.get('question'):
         try:
             question = clarification_payload(result['question'])['content']
         except ValueError:
             pass
-    sources = [prior['request'], text] if prior else [text]
+    original_request = prior['request'] if prior else signup_retry
+    sources = [original_request, text] if original_request else [text]
     return {'action': action, 'sources': sources, 'question': question,
-            'request': prior['request'] if prior else text,
+            'request': original_request or text,
             'class_details': reference['details'] if reference and action in {'booking', 'calendar'} else None,
             'force_start': bool(reference) or bool(prior) or not known_booking}
 
