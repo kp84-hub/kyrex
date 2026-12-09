@@ -65,11 +65,14 @@ class CredentialContent(unittest.TestCase):
         # The fixture is random and generated at runtime so the tests themselves
         # do not teach the scanner to ignore another credential-shaped literal.
         token = "gh" + "p_" + "".join(secrets.choice("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") for _ in range(36))
-        generic_canary = secrets.token_hex(24)
-        for relative, canary in [("kyrex-chat/tests/connections.test.mjs", token),
-                                 ("kyrex-chat/tests/connections.test.mjs", generic_canary),
-                                 (".env.example", token)]:
-            with self.subTest(path=relative), tempfile.TemporaryDirectory() as directory:
+        # The generic rule depends on character entropy. Shuffle a balanced
+        # sample so every run exercises detection at the same entropy.
+        hex_digits = "0123456789abcdef" * 3
+        generic_canary = "".join(secrets.SystemRandom().sample(hex_digits, k=len(hex_digits)))
+        for relative, fixture, canary in [("kyrex-chat/tests/connections.test.mjs", "GitHub", token),
+                                          ("kyrex-chat/tests/connections.test.mjs", "generic", generic_canary),
+                                          (".env.example", "GitHub", token)]:
+            with self.subTest(path=relative, fixture=fixture), tempfile.TemporaryDirectory() as directory:
                 repo = Path(directory)
                 path = repo / relative
                 path.parent.mkdir(parents=True, exist_ok=True)
