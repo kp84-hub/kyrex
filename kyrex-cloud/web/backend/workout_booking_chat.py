@@ -252,7 +252,12 @@ def starts(text):
 REFRESH_OPTIONS = re.compile(
     r'(?:please )?(?:(?:check|show)(?: me)?(?: the)? (?:fresh|updated) (?:class |booking )?options'
     r'|refresh(?: the)? (?:class |booking )?options'
-    r'|try(?: the (?:portal|booking))? again|retry(?: the booking)?)[.!?]?', re.I)
+    r"|(?:(?:let'?s|let us|(?:can|could) (?:we|you)) )?try(?: the (?:portal|booking))? again"
+    r'|retry(?: the booking)?)[.!?]?', re.I)
+
+
+def retry_command(text):
+    return REFRESH_OPTIONS.fullmatch(booking_text(text)) is not None
 
 
 def refresh_entry(conv):
@@ -263,13 +268,13 @@ def refresh_entry(conv):
             return message['workout_booking']
         if message.get('role') == 'user':
             text = booking_text(message.get('content', '')).strip()
-            if not REFRESH_OPTIONS.fullmatch(text) and text.lower().rstrip('.!') not in restaurant.YES | restaurant.NO:
+            if not retry_command(text) and text.lower().rstrip('.!') not in restaurant.YES | restaurant.NO:
                 return {}
     return {}
 
 
 def refresh_requested(text, conv):
-    return bool(REFRESH_OPTIONS.fullmatch(booking_text(text)) and refresh_entry(conv))
+    return retry_command(text) and bool(refresh_entry(conv))
 
 
 def owner_context(conv, *, website_correction=False):

@@ -542,7 +542,7 @@ def test_fresh_options_reuses_absolute_class_and_never_enters_research_or_reuses
     assert len(chat.list_conversations('alice')) == 1
 
 
-@pytest.mark.parametrize('retry', ['Check fresh options', 'Try again'])
+@pytest.mark.parametrize('retry', ['Check fresh options', 'Try again', 'Lets try again'])
 def test_refresh_cannot_retry_an_unknown_outcome_or_unrelated_context(rig, retry):
     review(rig)
     rig[1]['outcome'] = 'unknown'
@@ -1222,8 +1222,8 @@ def test_slow_preparation_model_has_its_own_deadline_and_saved_stage(rig, monkey
     assert len(rig[1]['calls']) == (1 if phase == 'planner' else 0)
 
 
-@pytest.mark.parametrize('legacy_retry', [False, True])
-def test_overwatcher_try_again_reuses_the_timed_out_glofox_class(rig, monkeypatch, legacy_retry):
+@pytest.mark.parametrize('retry,legacy_retry', [('Try again', False), ('Lets try again', True)])
+def test_overwatcher_try_again_reuses_the_timed_out_glofox_class(rig, monkeypatch, retry, legacy_retry):
     from test_chat_bot_policy import _bot
     _bot('chief', owner='alice', model='openai:test-model', policy=serve.coordinator_preset_policy())
     conv = chat.get_conversation('alice', rig[0]); conv['bot_id'] = 'chief'; chat._write('alice', conv)
@@ -1262,7 +1262,7 @@ def test_overwatcher_try_again_reuses_the_timed_out_glofox_class(rig, monkeypatc
     monkeypatch.setattr(chat, '_stream_writable_bot_task', wrong_route)
     monkeypatch.setattr(choice, 'classify', wrong_route)
     BookingClock.day = 9
-    answer = turn(rig, 'Try again', 'retry-booking')[-1]
+    answer = turn(rig, retry, 'retry-booking')[-1]
     assert 'Reply **yes**' in answer['content'] and 'December 08, 2026 at 8:30 AM' in answer['content']
     assert {'2026-12-08'} == {call['details']['date'] for call in rig[1]['calls']}
     assert {'08:30'} == {call['details']['time'] for call in rig[1]['calls']}
@@ -1270,7 +1270,7 @@ def test_overwatcher_try_again_reuses_the_timed_out_glofox_class(rig, monkeypatc
     assert not chat._task_store().list_delegations(owner='alice')
     assert not rig[1]['posts']
     calls = len(rig[1]['calls'])
-    assert turn(rig, 'Try again', 'retry-booking')[-1] == answer
+    assert turn(rig, retry, 'retry-booking')[-1] == answer
     assert len(rig[1]['calls']) == calls
     assert 'Glofox confirmed' in turn(rig, 'yes', 'approve-retry')[-1]['content']
     assert rig[1]['posts'] == 1
@@ -1916,7 +1916,8 @@ def test_class_followup_can_change_time_before_exact_review(rig, conversational_
     assert not rig[1]['posts']
 
 
-def test_overwatcher_casual_class_booking_stays_out_of_calendar(rig, monkeypatch):
+@pytest.mark.parametrize('already_misrouted', [False, True])
+def test_overwatcher_casual_class_booking_stays_out_of_calendar(rig, monkeypatch, already_misrouted):
     from test_chat_bot_policy import _bot
     chief = _bot('chief', owner='alice', policy=serve.coordinator_preset_policy())
     conv = chat.get_conversation('alice', rig[0])
@@ -1928,6 +1929,12 @@ def test_overwatcher_casual_class_booking_stays_out_of_calendar(rig, monkeypatch
         ('assistant', "Tomorrow it's lower body ladder sets with Austin if you're feeling it."),
     ]:
         chat._append_message('alice', conv, role, content)
+    request = 'Yeah i think so can you go ahead and book the class for me'
+    if already_misrouted:
+        chat._append_message('alice', conv, 'user', request)
+        chat._append_message('alice', conv, 'assistant', 'Calendar Bot failed. The class was at 7 AM.')
+        chat._append_message('alice', conv, 'user', 'Try again')
+        chat._append_message('alice', conv, 'assistant', 'Calendar Bot failed again.')
     chat._write('alice', conv)
 
     def unavailable(*args, **kwargs):
@@ -1935,10 +1942,10 @@ def test_overwatcher_casual_class_booking_stays_out_of_calendar(rig, monkeypatch
 
     monkeypatch.setattr(chat, '_get_engine_session', unavailable)
     monkeypatch.setattr(choice, 'classify', unavailable)
-    request = 'Yeah i think so can you go ahead and book the class for me'
-    answer = turn(rig, request, 'casual-booking')[-1]['content']
+    current_text = 'Lets try again' if already_misrouted else request
+    answer = turn(rig, current_text, 'casual-booking')[-1]['content']
     assert answer == choice.CLASS_DETAILS_QUESTION
-    assert turn(rig, request, 'casual-booking')[-1]['content'] == answer
+    assert turn(rig, current_text, 'casual-booking')[-1]['content'] == answer
     assert not rig[1]['calls'] and not chat._task_store().list_tasks()
     history = chat.get_conversation('alice', rig[0])['messages']
     assert sum(message['content'] == answer for message in history) == 1
@@ -1948,6 +1955,18 @@ def test_overwatcher_casual_class_booking_stays_out_of_calendar(rig, monkeypatch
     assert rig[1]['calls'][-1]['details']['date'] == DAY
     assert rig[1]['calls'][-1]['details']['time'] == '08:30'
     assert not rig[1]['posts']
+
+
+@pytest.mark.parametrize('intervening', ['Show my email', 'stale'])
+def test_retry_does_not_pick_up_an_unrelated_or_stale_class_request(rig, intervening):
+    conv = chat.get_conversation('alice', rig[0])
+    original = chat._append_message('alice', conv, 'user', 'Book the class for me')
+    if intervening == 'stale':
+        original['created_at'] = '2020-01-01T00:00:00+00:00'
+    else:
+        chat._append_message('alice', conv, 'user', intervening)
+    chat._append_message('alice', conv, 'assistant', 'Something failed.')
+    assert not choice.candidate('Lets try again', conv)
 
 
 def test_explicit_class_signup_uses_verified_lookup_even_if_model_selects_calendar(rig, conversational_class):
