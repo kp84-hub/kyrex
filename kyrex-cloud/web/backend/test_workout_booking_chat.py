@@ -1916,6 +1916,48 @@ def test_class_followup_can_change_time_before_exact_review(rig, conversational_
     assert not rig[1]['posts']
 
 
+def test_overwatcher_casual_class_booking_stays_out_of_calendar(rig, monkeypatch):
+    from test_chat_bot_policy import _bot
+    chief = _bot('chief', owner='alice', policy=serve.coordinator_preset_policy())
+    conv = chat.get_conversation('alice', rig[0])
+    conv['bot_id'] = chief['id']
+    for role, content in [
+        ('user', 'Good morning'),
+        ('assistant', 'Hope you enjoyed the cardio rep ladders this morning.'),
+        ('user', "I skipped it. Wasn't feeling it today"),
+        ('assistant', "Tomorrow it's lower body ladder sets with Austin if you're feeling it."),
+    ]:
+        chat._append_message('alice', conv, role, content)
+    chat._write('alice', conv)
+
+    def unavailable(*args, **kwargs):
+        pytest.fail('An explicit class signup cannot fall through to generic coordination or Calendar.')
+
+    monkeypatch.setattr(chat, '_get_engine_session', unavailable)
+    monkeypatch.setattr(choice, 'classify', unavailable)
+    request = 'Yeah i think so can you go ahead and book the class for me'
+    answer = turn(rig, request, 'casual-booking')[-1]['content']
+    assert answer == choice.CLASS_DETAILS_QUESTION
+    assert turn(rig, request, 'casual-booking')[-1]['content'] == answer
+    assert not rig[1]['calls'] and not chat._task_store().list_tasks()
+    history = chat.get_conversation('alice', rig[0])['messages']
+    assert sum(message['content'] == answer for message in history) == 1
+
+    proposal = turn(rig, 'Level 6 tomorrow at 8:30 AM', 'casual-details')[-1]['content']
+    assert 'Reply **yes**' in proposal
+    assert rig[1]['calls'][-1]['details']['date'] == DAY
+    assert rig[1]['calls'][-1]['details']['time'] == '08:30'
+    assert not rig[1]['posts']
+
+
+def test_explicit_class_signup_uses_verified_lookup_even_if_model_selects_calendar(rig, conversational_class):
+    conversational_class[1]['action'] = 'calendar'
+    answer = turn(rig, 'Can you go ahead and book the class for me?', 'signup-not-calendar')[-1]['content']
+    assert 'Reply **yes**' in answer
+    assert rig[1]['calls'][-1]['details']['time'] == '08:30'
+    assert not rig[1]['posts'] and not chat._task_store().list_tasks()
+
+
 def test_owned_overwatcher_resolves_lookup_then_booking_with_its_model(rig, conversational_class):
     from test_chat_bot_policy import _bot
     chief = _bot('chief', owner='alice', policy=serve.coordinator_preset_policy())
@@ -1959,7 +2001,8 @@ def test_expired_class_reference_cannot_seed_generic_booking(rig, conversational
     for message in conv['messages']:
         message['created_at'] = '2020-01-01T00:00:00+00:00'
     assert not workout_schedule_chat.class_references(conv)
-    assert not choice.candidate('Book me for this class', conv)
+    result = asyncio.run(choice.resolve('alice', conv, 'Book me for this class', None, chat._WORKSPACE_UNSET))
+    assert result['action'] == 'clarify' and not result['class_details']
     assert flow.restaurant.action('Book me for this class', conv) is None
 
 

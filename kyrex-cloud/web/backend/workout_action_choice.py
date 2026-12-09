@@ -10,6 +10,12 @@ QUESTION = ("Do you want me to book a place through Level 6, or add the class "
 KEY = 'workout_action_choice'
 TTL = 30 * 60
 LEVEL6 = r'(?:level[ -]?(?:6|six)|l6|glofox)'
+CLASS_SIGNUP = re.compile(
+    r'(?:(?:yes|yeah|yep|sure|ok(?:ay)?)(?:[ ,]+i think so)?[ ,.]+)?'
+    r'(?:(?:please|(?:can|could|would) you|go ahead and)\s+){0,3}'
+    r'(?:book|reserve) (?:me (?:for |a (?:place|spot) (?:in|for) ))?'
+    r'(?:the|this|that) class(?: for me)?(?:,? please)?[.!?]*', re.I)
+CLASS_DETAILS_QUESTION = 'Which studio, date and time should I use to book the class?'
 
 
 def pending(conv):
@@ -55,6 +61,19 @@ def _direct_studio_booking(text):
         normalized, re.I) is not None
 
 
+def _class_signup(text):
+    from workout_booking_intent import booking_text
+    return CLASS_SIGNUP.fullmatch(' '.join(booking_text(text).split())) is not None
+
+
+def _studio_details_reply(text):
+    import workout_booking_chat as flow
+    return re.fullmatch(
+        rf'(?:yes[, ]+)?(?:at )?{LEVEL6}(?: training| gym| fitness)?[, ]+'
+        rf'(?:on |for )?{flow.DATE.pattern} (?:at )?{flow.TIME.pattern}[.!?]*',
+        ' '.join(flow.booking_text(text).split()), re.I) is not None
+
+
 def candidate(text, conv):
     import workout_cancellation_chat
     if workout_cancellation_chat.candidate(text, conv): return False
@@ -76,6 +95,8 @@ def candidate(text, conv):
                             or booking_text(text).lower().rstrip('.!') in flow.restaurant.YES | flow.restaurant.NO):
         return False
     if pending(conv):
+        return True
+    if _class_signup(text):
         return True
     import workout_schedule_chat
     if workout_schedule_chat.class_references(conv):
@@ -151,6 +172,7 @@ async def classify(user, conv, text, cancel):
 
 async def resolve(user, conv, text, cancel, workspace_id):
     import chat_service as chat
+    import workout_booking_chat as flow
     if not candidate(text, conv) or cancel is not None and cancel.is_set():
         return None
     if conv.get('bot_id'):
@@ -163,12 +185,21 @@ async def resolve(user, conv, text, cancel, workspace_id):
     import workout_schedule_chat
     references = workout_schedule_chat.class_references(conv)
     destination = destination_reply(text) if prior else None
-    if not prior and _direct_studio_booking(text):
+    signup = _class_signup(text)
+    signup_details = bool(prior and _class_signup(prior['request']))
+    known_booking = flow.action(text, conv) == 'start'
+    explicit_studio = _direct_studio_booking(text)
+    if (not prior and (explicit_studio or signup and known_booking)
+            or signup_details and (explicit_studio or _studio_details_reply(text))):
         destination = 'booking'
     if destination:
         # The owner's explicit destination goes to the existing review flow.
         # Date/time still come from owner messages and are verified there.
         result = {'action': destination, 'evidence': text}
+    elif signup and not references:
+        # An ordinary assistant reply may mention a workout, but only an
+        # owner request or stored class lookup can supply the exact target.
+        result = {'action': 'clarify', 'evidence': text}
     else:
         try:
             result = await classify(user, conv, text, cancel)
@@ -193,11 +224,14 @@ async def resolve(user, conv, text, cancel, workspace_id):
     if references and not destination and action in {'booking', 'calendar'} and not reference and not re.search(
             r'\b(?:level[\s-]*(?:6|six)|l6|glofox)\b', explicit_scope, re.I):
         action = 'clarify'  # A pronoun must bind to an actual owner class.
-    import workout_booking_chat as flow
-    if action == 'none' and flow.action(text, conv) == 'start':
+    if signup and action in {'calendar', 'none'}:
+        action = 'booking' if reference else 'clarify'
+    if signup_details and action == 'calendar' and not (destination == 'calendar' or flow.calendar_request(text)):
         action = 'clarify'
-    question = QUESTION
-    if action == 'clarify' and isinstance(result, dict) and result.get('question'):
+    if action == 'none' and known_booking:
+        action = 'clarify'
+    question = CLASS_DETAILS_QUESTION if signup or signup_details else QUESTION
+    if action == 'clarify' and not (signup or signup_details) and isinstance(result, dict) and result.get('question'):
         try:
             question = clarification_payload(result['question'])['content']
         except ValueError:
@@ -206,7 +240,7 @@ async def resolve(user, conv, text, cancel, workspace_id):
     return {'action': action, 'sources': sources, 'question': question,
             'request': prior['request'] if prior else text,
             'class_details': reference['details'] if reference and action in {'booking', 'calendar'} else None,
-            'force_start': bool(reference) or bool(prior) or flow.action(text, conv) is None}
+            'force_start': bool(reference) or bool(prior) or not known_booking}
 
 
 def calendar_draft(sources, *, initial_details=None):
