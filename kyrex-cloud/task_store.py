@@ -1957,10 +1957,10 @@ class CloudTaskStore:
         """Create a pending owner-scoped, task-bound dispatch request."""
         try:
             value = json.loads(task_text)
-            private_booking = isinstance(value, dict) and any(k in value for k in ('booking_browser', 'workout_browser'))
+            private_payload = isinstance(value, dict) and any(k in value for k in ('booking_browser', 'workout_browser', 'browser_visit'))
         except Exception:
-            private_booking = False
-        if private_booking:
+            private_payload = False
+        if private_payload:
             task_text = self._browser_private(task_text, seal=True)
         dispatch_id = dispatch_id or "bd-" + uuid.uuid4().hex[:16]
         now = _now_iso()
@@ -1988,9 +1988,9 @@ class CloudTaskStore:
                 (dispatch_id, task_id, owner, bot_id, host_id, session_id,
                  task_text, 'failed' if initial_error else 'pending', deadline, now, now,
                  str(profile_bot_id or bot_id),
-                 self._browser_private(initial_error, seal=True) if initial_error and private_booking else initial_error,
+                 self._browser_private(initial_error, seal=True) if initial_error and private_payload else initial_error,
                  now if initial_error else None,
-                 self._browser_private(json.dumps(initial_progress or []), seal=True) if private_booking else json.dumps(initial_progress or [])),
+                 self._browser_private(json.dumps(initial_progress or []), seal=True) if private_payload else json.dumps(initial_progress or [])),
             )
             self._conn.commit()
             if not inserted.rowcount:
@@ -2006,9 +2006,10 @@ class CloudTaskStore:
 
     def list_browser_dispatches(self, owner: str, *, limit: int = 10, diagnostic: bool = False) -> list[dict]:
         """Bounded owner-scoped history; callers must project private fields."""
+        where = "owner=? AND dispatch_id NOT LIKE 'bv-%'" if diagnostic else "owner=?"
         with self._lock:
             ids = self._conn.execute(
-                'SELECT dispatch_id FROM browser_dispatches WHERE owner=? '
+                f'SELECT dispatch_id FROM browser_dispatches WHERE {where} '
                 'ORDER BY created_at DESC, rowid DESC LIMIT ?',
                 (owner, max(1, min(int(limit), 50)))).fetchall()
         read = (lambda ident: self.get_browser_dispatch_diagnostic(owner, ident)) if diagnostic else self.get_browser_dispatch

@@ -403,6 +403,7 @@ class HostAgent:
             "protocol": PROTOCOL_VERSION,
             "messages_connector": True,
             "browser_diagnostics": True,
+            "browser_visit": True,
             "browser_reconnect": self._reconnect_ready(),
             "host_build": build_version(os.environ.get('KYREX_HOST_BUILD_SHA', '')),
         }))
@@ -460,9 +461,11 @@ class HostAgent:
         task_text = str(payload.get("task_text") or "")
         cloud_allow = payload.get("allowlist") or []
         try:
-            diagnostic = set(json.loads(task_text)) == {'browser_diagnostic'}
+            actions = set(json.loads(task_text))
         except (ValueError, TypeError):
-            diagnostic = False
+            actions = set()
+        diagnostic = actions == {'browser_diagnostic'}
+        visit = actions == {'browser_visit'}
         if diagnostic:
             self._emit(conn, 'progress', {'task_id': task_id, 'note': {
                 'browser_diagnostic': {'stage': 'dispatch', 'state': 'passed'}}})
@@ -545,8 +548,8 @@ class HostAgent:
                 })
 
             # Defense in depth: the HOST's own allowlist, intersected with Cloud's.
-            allow = host_allowlist.effective_allowlist(self.config.allowlist,
-                                                       cloud_allow)
+            allow = (host_allowlist.visit_allowlist(self.config.allowlist, cloud_allow)
+                     if visit else host_allowlist.effective_allowlist(self.config.allowlist, cloud_allow))
             ok, reason = host_allowlist.preflight(task_text, allow)
             if not ok:
                 fail(f"blocked on host: {reason}")

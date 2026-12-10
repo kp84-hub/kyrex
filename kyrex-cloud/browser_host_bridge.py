@@ -206,13 +206,14 @@ def request_browser_dispatch(*, owner, bot_id, host_id, task_text,
 
 
 def _dispatch_via_manager(manager, owner, bot_id, profile_bot_id, task_text,
-                          session_id, on_progress):
+                          session_id, on_progress, *, expected_host_id=None):
     """Call the EXISTING channel dispatch path; fail closed on any error."""
     try:
         result = manager.dispatch_browser_task(
             owner, bot_id, task_text,
             session_id=session_id, on_progress=on_progress,
             profile_bot_id=profile_bot_id,
+            **({"expected_host_id": expected_host_id} if expected_host_id else {}),
         )
     except Exception as exc:  # noqa: BLE001 — fail closed, never local
         return None, f"{type(exc).__name__}: {exc}"
@@ -238,7 +239,7 @@ def _admissible(store, dispatch_id):
 
 
 def _execute_and_persist(store, dispatch_id, manager, owner, bot_id,
-                         profile_bot_id, task_text, session_id=None):
+                         profile_bot_id, task_text, session_id=None, *, expected_host_id=None):
     """Execute one claimed request and persist its terminal result.
 
     Re-checks the durable request IMMEDIATELY before the host dispatch: if the
@@ -270,7 +271,7 @@ def _execute_and_persist(store, dispatch_id, manager, owner, bot_id,
 
     result, error = _dispatch_via_manager(
         manager, owner, bot_id, profile_bot_id, task_text, session_id,
-        on_progress)
+        on_progress, expected_host_id=expected_host_id)
     if error is not None:
         store.fail_browser_dispatch(dispatch_id, error)
     else:
@@ -394,6 +395,8 @@ class BrowserDispatchPoller:
                 row.get("owner"), row.get("bot_id"),
                 row.get("profile_bot_id") or row.get("bot_id"),
                 row.get("task_text"), row.get("session_id") or "",
+                expected_host_id=(row.get("host_id") if
+                                  str(row.get("task_id") or "").startswith("browser-visit-") else None),
             )
             ran += 1
         # Requests this socket owner CANNOT serve (no live channel): fail closed

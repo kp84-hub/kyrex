@@ -362,6 +362,28 @@ X/Chromium/VNC process groups) mean a hung websockify can never keep a host
    python3 browser-host/viewer_ctl.py reap     # clears dead records
    ```
 
+### Open websites from Kyrex Chat
+
+Update Kyrex Cloud and the Browser Host agent image. Use a running read-only
+Browser Bot bound to your Browser Host. The destination must be in the Bot’s
+Browser sites and covered by the Host’s allowlist. If multiple Bots qualify,
+use the chat for the Bot whose browser profile you want.
+
+- Say `Open https://example.com in the browser` in Overwatcher or Browser Bot.
+  The browser card shows the page title and numbered links when a preview is
+  available. The preview fetches the requested HTTPS document with scripts
+  disabled. Sites that rely on redirects, scripts, or URL parameters may need
+  the private browser.
+- Say `Follow browser link 1` to open a link from the latest browser card in
+  that conversation.
+- Select **Start private browser** on the card to use the same Bot profile on
+  your existing Tailscale viewer. You sign in, review the site’s forms, and
+  submit any changes in that window. The viewer needs the private reconnect
+  service and its existing viewer password.
+- Select **Finish and hand back** to close the private window and save the
+  profile. Say `Check this browser page again` to revisit the last page from
+  Chat with the saved session.
+
 ### Messages profile in manual Chrome
 
 `viewer_ctl.py start --owner <owner> --connector messages` opens regular

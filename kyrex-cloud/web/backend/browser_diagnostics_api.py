@@ -61,10 +61,12 @@ def status(request: Request):
     return {'bots': options, 'reports': reports[:10], 'cloud_build': diagnostics.build_version()}
 
 
-def _reconnect_channel(owner, bot_id):
+def _reconnect_channel(owner, bot_id, *, expected_host_id=None):
     bot = _bot(owner, bot_id)
     if bot.get('status') != 'running': raise HTTPException(409, 'Start your Browser Bot first.')
     host = browser_hosts.host_for(owner, bot_id)
+    if expected_host_id is not None and (not host or host.host_id != expected_host_id):
+        raise HTTPException(409, 'The Browser Host binding changed. Open the page again.')
     channel = browser_host_channel.default_manager().channel_for(host.host_id) if host else None
     if not channel or channel.closed or not getattr(channel, 'browser_reconnect', False):
         raise HTTPException(409, 'Private sign-in recovery is not configured on this Browser Host.')

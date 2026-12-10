@@ -174,11 +174,29 @@ def effective_allowlist(host_allowlist, cloud_allowlist) -> list[str]:
     return [e for e in host_entries if covered(e, cloud_entries)] or []
 
 
+def visit_allowlist(host_allowlist, cloud_allowlist):
+    """Use the more specific entry of each matching Host/Bot pair."""
+    host_entries = {normalize_host(value) for value in host_allowlist or []} - {None}
+    bot_entries = {normalize_host(value) for value in cloud_allowlist or []} - {None, '*'}
+    if '*' in host_entries:
+        return sorted(bot_entries)
+    return sorted({
+        specific
+        for host in host_entries
+        for bot in bot_entries
+        for specific, parent in ((host, bot), (bot, host))
+        if specific == parent or specific.endswith('.' + parent)
+    })
+
+
 def _spec_urls(task_text):
     """Extract the navigate/download URLs from a browser task spec, or raise."""
     spec = json.loads(task_text)
     if not isinstance(spec, dict):
         raise ValueError("browser task must be a JSON object")
+    if 'browser_visit' in spec:
+        import browser_visit
+        return [browser_visit.url_from_wire(task_text)]
     if 'member_bookings' in spec:
         import member_bookings_schema
         if set(spec) != {'member_bookings'}: raise ValueError('Invalid member-bookings read.')

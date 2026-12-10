@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { sanitizeAssistantText } from '../lib/sanitize.js';
+import BrowserVisitCard from './BrowserVisitCard.jsx';
 import MessageSendCard from './MessageSendCard.jsx';
 import EmailDraftCard from './EmailDraftCard.jsx';
 import { GmailCleanupCard } from './GmailCleanup.jsx';
@@ -201,6 +202,8 @@ export default function Message({ message, conversationId, onRetry, isLastAssist
             )}
           </div>
         )}
+        {!isUser && /^bv-[a-f0-9]{24}$/.test(message.browser_visit || '')
+          ? <BrowserVisitCard reference={message.browser_visit} /> : null}
         {!isUser && message.email_draft?.id ? <EmailDraftCard id={message.email_draft.id} /> : null}
         {!isUser && message.gmail_cleanup?.id ? <GmailCleanupCard id={message.gmail_cleanup.id} /> : null}
         {!isUser && message.calendar_suggestion?.id ? <EventSuggestionCard id={message.calendar_suggestion.id} onResolved={setResolvedSuggestion} /> : null}

@@ -991,6 +991,28 @@ select.bot-picker.is-working {
   padding: 10px 12px;
 }
 
+.browser-visit-card {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+
+.browser-visit-card p {
+  margin: 0 0 8px;
+}
+
+.browser-visit-card ol {
+  margin: 8px 0;
+  padding-left: 24px;
+}
+
+.browser-visit-card small {
+  display: block;
+  color: var(--text-dim);
+}
+
 .approval-summary {
   display: flex;
   align-items: baseline;
