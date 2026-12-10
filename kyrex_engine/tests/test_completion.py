@@ -342,6 +342,7 @@ class TestMeaningfulToolLessRound:
         ("[continue] No tool calls this round and task_complete was not called.", False),
         ("[Task Complete: done]", False),
         ("[called tools: delegation_status] [called tools: delegation_status", False),
+        (r"&#91;called tools: delegation\_status&#93; " * 4, False),
         ("[Task assumed complete after 2 empty rounds]", False),
         ("[Model produced reasoning but no display content. Check above output.]", False),
         ("[!] Task not verified complete — loop detected: repeating identical tool calls.", False),

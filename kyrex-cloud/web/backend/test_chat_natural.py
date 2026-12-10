@@ -164,6 +164,12 @@ def test_sanitize_removes_inline_tool_call_echoes_from_the_reply():
     assert chat_service.sanitize_assistant_text(reply) == 'The class starts at 8:30 AM.\n\nBring a mat.'
 
 
+def test_sanitize_removes_escaped_tool_echoes_without_decoding_answer_text():
+    marker = r'&#91;called tools: delegation\_status&#93;'
+    reply = f'{marker} {marker} Read [the schedule](https://example.com). A &amp; B.'
+    assert chat_service.sanitize_assistant_text(reply) == 'Read [the schedule](https://example.com). A &amp; B.'
+
+
 def test_summary_only_answer_survives_without_internal_marker():
     raw = "[Task Complete: Yes, I can delegate tasks to your available Bots.]"
     expected = "Yes, I can delegate tasks to your available Bots."

@@ -50,13 +50,14 @@ def claim(client,headers,takeover=True):
 def test_voice_delivers_progress_and_only_the_speakable_final_reply(client, monkeypatch):
     answer = "Tomorrow’s Level 6 class is at 8:30 a.m."
     marker = "[called tools: delegation_status]"
+    escaped_marker = r"&#91;called tools: delegation\_status&#93;"
 
     async def stream(*args, **kwargs):
         yield {'type': 'delta', 'content': 'Let me pull the latest schedule.'}
         yield {'type': 'progress', 'payload': {'stage': 'The bot is using a tool…'}}
         yield {'type': 'delta', 'content': marker}
         yield {'type': 'status', 'status': 'complete',
-               'content': f'{answer} {marker} {marker[:-1]}'}
+               'content': f'{answer} {escaped_marker} {escaped_marker} {marker[:-1]}'}
 
     monkeypatch.setattr(chat_service, 'stream_chat', stream)
     response = client.post('/api/voice/chat', headers=claim(client, browser()), json={

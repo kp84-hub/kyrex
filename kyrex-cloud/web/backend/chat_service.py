@@ -188,6 +188,11 @@ MODE_WORKSPACE = "workspace"
 MODE_BOT = "bot"
 
 MAX_MESSAGE_CHARS = 32_000
+_UNFINISHED_ENGINE_OUTCOMES = {
+    "loop": "I couldn't verify an answer because the bot got stuck repeating a tool call.",
+    "circuit_breaker": "I couldn't verify an answer because the bot's tool calls kept failing.",
+    "max_recursion": "I couldn't verify an answer before the bot reached its step limit.",
+}
 
 
 # ── user-facing assistant text ──────────────────────────────────────
@@ -1575,6 +1580,7 @@ class EngineSession:
         if not self._turn_lock.acquire(blocking=False):
             raise EngineSessionError("engine is busy with another turn")
         try:
+            self._turn_outcome = None
             self._observed_delegation_results = set()
             self._gmail_inline_cache = {}
             self._connected_handoffs = {}
@@ -1739,6 +1745,7 @@ class EngineSession:
                     break
                 elif t == "chat_done":
                     final = frame.get("content") or ""
+                    self._turn_outcome = frame.get("outcome")
                     saw_done = True
                 elif t == "phase" and frame.get("value") == "IDLE" and saw_done:
                     break
@@ -6902,6 +6909,13 @@ async def stream_chat(
         # touched (a real failure stays visible). Task-completion semantics
         # live in the engine and are unaffected by this sanitization.
         final_text = sanitize_assistant_text(final_text)
+        unfinished_notice = None
+        if outcome is _SENTINEL and engine_session is not None:
+            unfinished_notice = _UNFINISHED_ENGINE_OUTCOMES.get(getattr(engine_session, "_turn_outcome", None))
+            if unfinished_notice:
+                # An interrupted tool loop can contain only a model preamble
+                # and echoed status. Keep the durable tasks eligible for relay.
+                final_text = unfinished_notice
         if followup_turn and outcome is _SENTINEL:
             receipt = followup_turn.get('receipt')
             if receipt:
@@ -6930,7 +6944,7 @@ async def stream_chat(
             # Finalization is idempotent under the turn identity: a repeated
             # final event / retried turn cannot append the answer twice.
             conv_now = get_conversation(user, conversation_id) or conv
-            if coordinator_ctx is not None and engine_session is not None and not recovered_email:
+            if coordinator_ctx is not None and engine_session is not None and not (recovered_email or unfinished_notice):
                 _consume_coordinator_results(user, conversation_id, engine_session,
                                              conv_now, turn_anchor)
             assistant = _append_message(user, conv_now, "assistant", final_text,
