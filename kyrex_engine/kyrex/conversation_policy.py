@@ -3,7 +3,7 @@ import re
 
 
 _TOOL_CALL_MARKER = re.compile(
-    r"(?<![ \t])(?:(^[ \t]*)|[ \t]*)\[called tools:[ \t]*[a-z0-9_.-]+"
+    r"(?:(^[ \t]*)|(?<![ \t])[ \t]+)?\[called tools:[ \t]*[a-z0-9_.-]+"
     r"(?:[ \t]*,[ \t]*[a-z0-9_.-]+)*(?:\]|[ \t]*(?=\r?$))([ \t]*)",
     re.IGNORECASE | re.MULTILINE,
 )
