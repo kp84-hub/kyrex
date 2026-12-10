@@ -86,6 +86,7 @@ LEVEL6_POST_MARKER = "THE WEEKLY SIX"
 BOOKING_ACTION = "booking_browser"
 WORKOUT_ACTION = "workout_browser"
 DIAGNOSTIC_ACTION = "browser_diagnostic"
+VISIT_ACTION = "browser_visit"
 MEMBER_BOOKINGS_ACTION = "member_bookings"
 GOOGLE_MESSAGES_LEVEL6_ACTION = "google_messages_level6"
 GOOGLE_MESSAGES_BASE_URL = "https://messages.google.com/web/"
@@ -93,7 +94,7 @@ GOOGLE_MESSAGES_DELIVERY_TEST = "Kyrex delivery test — no workout update."
 
 # Actions that navigate somewhere, and therefore require an allowlist check.
 _URL_ACTIONS = ("navigate", "download", LEVEL6_WEEKLY_ACTION,
-                GOOGLE_MESSAGES_LEVEL6_ACTION, BOOKING_ACTION, WORKOUT_ACTION, DIAGNOSTIC_ACTION, MEMBER_BOOKINGS_ACTION)
+                GOOGLE_MESSAGES_LEVEL6_ACTION, BOOKING_ACTION, WORKOUT_ACTION, DIAGNOSTIC_ACTION, MEMBER_BOOKINGS_ACTION, VISIT_ACTION)
 
 VALID_ACTIONS = frozenset(
     {"navigate", "read", "click", "type", "upload", "download", "screenshot",
@@ -374,6 +375,12 @@ def parse_spec(task_text):
         raise SpecError("browser tasks must be JSON of the form {\"actions\": [...]}")
     if not isinstance(spec, dict):
         raise SpecError("browser task must be a JSON object")
+    if VISIT_ACTION in spec:
+        import browser_visit
+        try:
+            return [{'action': VISIT_ACTION, 'url': browser_visit.url_from_wire(task_text)}]
+        except ValueError as exc:
+            raise SpecError(str(exc)) from None
     if MEMBER_BOOKINGS_ACTION in spec:
         import member_bookings_schema
         if set(spec) != {MEMBER_BOOKINGS_ACTION}: raise SpecError('Member booking reads cannot include other actions.')
@@ -1185,6 +1192,8 @@ class PlaywrightDriver:
                 args=["--no-sandbox", *storage_options.pop('args', [])],
                 **storage_options,
                 **({'timeout': 15000, 'service_workers': 'block'} if getattr(self, 'diagnostic_mode', False) else {}),
+                **({'java_script_enabled': False, 'accept_downloads': False}
+                   if getattr(self, 'visit_mode', False) else {}),
             )
             pages = list(self._context.pages)
             self._page = pages[0] if pages else self._context.new_page()
@@ -1824,6 +1833,13 @@ def run_actions(actions, driver, *, root, allowlist, proto=None,
     sources: list[str] = []
     did_write = False
 
+    visit = len(actions) == 1 and actions[0]['action'] == VISIT_ACTION
+    if visit:
+        if not isinstance(driver, PlaywrightDriver) or not driver.managed or driver.endpoint:
+            return _result_error('Browser visits require a managed Browser Host profile.')
+        driver.diagnostic_mode = True
+        driver.visit_mode = True
+
     diagnostic = len(actions) == 1 and actions[0]['action'] == DIAGNOSTIC_ACTION
     member_bookings = len(actions) == 1 and actions[0]['action'] == MEMBER_BOOKINGS_ACTION
     workout_verification = (len(actions) == 1 and actions[0]['action'] == WORKOUT_ACTION
@@ -1866,6 +1882,9 @@ def run_actions(actions, driver, *, root, allowlist, proto=None,
         proto.progress({"browser": "managed", "ref": session_ref, "state": "connected"})
 
     try:
+        if visit:
+            import browser_visit_driver
+            return browser_visit_driver.run(driver, proto, actions[0]['url'], entries)
         if member_bookings:
             try:
                 import member_bookings_driver

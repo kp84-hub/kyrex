@@ -5019,6 +5019,22 @@ async def stream_chat(
             return
 
     selected_bot = bots.load_bots().get(conv.get('bot_id')) if conv.get('bot_id') else None
+    if not fitness_read_only and not image_ids:
+        import browser_visit_chat
+        visit = browser_visit_chat.command(user_content)
+        if visit:
+            if conv.get('bot_id') and (
+                    not selected_bot or selected_bot.get('owner') != user or not bots.is_running(selected_bot)
+                    or not (serve.coordinator_granted(selected_bot)
+                            or serve.is_browser_bot_policy(selected_bot.get('policy')))):
+                raise ChatUnavailable('Use your running Overwatcher or Browser Bot to open websites.')
+            if workspace_id not in (_WORKSPACE_UNSET, None, ''):
+                raise ChatUnavailable('Open websites from a chat without an attached workspace.')
+            async for frame in browser_visit_chat.stream(
+                    sys.modules[__name__], user, conv, selected_bot, user_content,
+                    request_id, visit, cancel_event):
+                yield frame
+            return
     if selected_bot and not fitness_read_only and not image_ids:
         import resy_notify_chat
         resy_request = resy_notify_chat.request(user_content, conv, request_id)

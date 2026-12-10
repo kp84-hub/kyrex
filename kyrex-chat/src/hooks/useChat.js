@@ -848,6 +848,7 @@ export function useChat() {
             ...(terminal.sleep_report ? { sleep_report: terminal.sleep_report } : {}),
             ...(terminal.email_draft ? { email_draft: terminal.email_draft } : {}),
             ...(terminal.gmail_cleanup ? { gmail_cleanup: terminal.gmail_cleanup } : {}),
+            ...(terminal.browser_visit ? { browser_visit: terminal.browser_visit } : {}),
             ...(terminal.maps_route ? { maps_route: terminal.maps_route } : {}),
             ...(terminal.budget_worksheet ? { budget_worksheet: terminal.budget_worksheet } : {}),
             ...(terminal.message_draft ? { message_draft: terminal.message_draft, persisted_id: terminal.persisted_id } : {}),

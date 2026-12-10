@@ -229,6 +229,7 @@ class HostChannel:
         self._lost = False
         self.messages_connector = False
         self.browser_diagnostics = False
+        self.browser_visit = False
         self.browser_reconnect = False
         self.host_build = 'unknown'
         # Optional callback invoked once, after a successful handshake. The
@@ -333,6 +334,7 @@ class HostChannel:
         self.authenticated = True
         self.messages_connector = payload.get("messages_connector") is True
         self.browser_diagnostics = payload.get('browser_diagnostics') is True
+        self.browser_visit = payload.get('browser_visit') is True
         self.browser_reconnect = payload.get('browser_reconnect') is True
         from browser_diagnostics import build_version
         self.host_build = build_version(payload.get('host_build', ''))
@@ -794,7 +796,7 @@ class HostManager:
 
     def dispatch_browser_task(self, owner, bot_id, task_text, *,
                               session_id="", on_progress=None,
-                              profile_bot_id=None):
+                              profile_bot_id=None, expected_host_id=None):
         """Route a managed browser task to the Bot's connected host.
 
         Resolves ``bot_id`` owner-scoped (its policy + site allowlist are the
@@ -828,6 +830,7 @@ class HostManager:
                 and _serve.is_calendar_bot_policy(policy)
             )
         except Exception:
+            parsed = []
             fixed_messages = False
         if fixed_messages:
             allowlist = ["messages.google.com"]
@@ -873,6 +876,10 @@ class HostManager:
                         f"Browser profile Bot {profile_bot_id!r} is not owned by you"
                     )
 
+        import browser_visit
+        visit = bool(parsed and parsed[0].get('action') == browser_visit.ACTION)
+        if visit:
+            allowlist = [item for item in allowlist if _bo.normalize_host(item) != '*']
         try:
             allowed, reason = _bo.preflight(task_text, allowlist)
         except Exception as exc:
@@ -885,6 +892,8 @@ class HostManager:
             raise _hosts.HostUnavailable(
                 f"no browser host is bound to Bot {profile_bot_id!r}"
             )
+        if expected_host_id is not None and host.host_id != expected_host_id:
+            raise ChannelError('The Browser Host binding changed. Open the page again.')
         channel = self.channel_for(host.host_id)
         if channel is None or not channel.authenticated:
             # TOPOLOGY, not liveness. This process holds no live channel for the
@@ -898,6 +907,16 @@ class HostManager:
             )
 
         booking_options = {}
+        if visit:
+            import bots
+            if expected_host_id is None or profile_bot_id != bot_id:
+                raise ChannelError('Browser visits require a chat-issued Browser Host binding.')
+            if not bots.is_running(bots.get_bot(bot_id)) or not _serve.is_browser_bot_policy(policy):
+                raise ChannelError('Browser visit permission is no longer active')
+            if not channel.browser_visit:
+                raise ChannelError('Update the Browser Host to inspect websites from chat.')
+            booking_options['timeout'] = min(channel._task_timeout, browser_visit.TIMEOUT - 5)
+
         import browser_diagnostics
         if browser_diagnostics.is_probe(task_text):
             import bots

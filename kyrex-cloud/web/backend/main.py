@@ -1007,6 +1007,8 @@ try:  # pragma: no cover — import guard so the app never hard-fails here
     app.include_router(browser_host_api.router)
     import browser_diagnostics_api
     app.include_router(browser_diagnostics_api.router)
+    import browser_visits_api
+    app.include_router(browser_visits_api.router)
 
     @asynccontextmanager
     async def _browser_host_lifespan(_app: "FastAPI"):

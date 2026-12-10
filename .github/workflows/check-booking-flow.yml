@@ -97,12 +97,14 @@ jobs:
           kyrex-cloud/web/backend/test_workout_cancellation_chat.py
           kyrex-cloud/web/backend/test_member_bookings_flow.py
           kyrex-cloud/web/backend/test_browser_diagnostics_api.py
+          kyrex-cloud/web/backend/test_browser_visits_api.py
           kyrex-cloud/web/backend/test_workout_class_reader.py
           browser-host/test_booking_driver.py
           browser-host/test_workout_booking_driver.py
           browser-host/test_workout_cancellation_driver.py
           browser-host/test_member_bookings_driver.py
           browser-host/test_browser_diagnostic_driver.py
+          browser-host/test_browser_visit_driver.py
           browser-host/test_glofox_session.py
           browser-host/test_browser_profile_storage.py
           kyrex-cloud/test_browser_operator_managed.py
@@ -118,9 +120,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Verify browser diagnostics in Connections
+      - name: Verify browser visits and diagnostics in Chat
         working-directory: kyrex-chat
         run: |
           npm ci --no-audit --no-fund
-          node --import ./tests/jsdomSetup.mjs --import ./dev/jsx-loader-register.mjs --test tests/browserConnection.test.mjs tests/privateBrowserReconnect.test.mjs tests/connectionsHub.test.mjs tests/connectionsConsent.test.mjs
+          node --import ./tests/jsdomSetup.mjs --import ./dev/jsx-loader-register.mjs --test tests/browserConnection.test.mjs tests/browserVisitCard.test.mjs tests/privateBrowserReconnect.test.mjs tests/connectionsHub.test.mjs tests/connectionsConsent.test.mjs
           npm run build

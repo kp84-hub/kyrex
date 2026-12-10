@@ -58,6 +58,8 @@ COPY kyrex-cloud/browser_operator.py /host/browser_operator.py
 COPY kyrex-cloud/browser_session_cookies.py /host/browser_session_cookies.py
 COPY kyrex-cloud/browser_diagnostics.py /host/browser_diagnostics.py
 COPY browser-host/browser_diagnostic_driver.py /host/browser_diagnostic_driver.py
+COPY kyrex-cloud/browser_visit.py /host/browser_visit.py
+COPY browser-host/browser_visit_driver.py /host/browser_visit_driver.py
 COPY kyrex-cloud/booking_schema.py /host/booking_schema.py
 COPY browser-host/booking_driver.py /host/booking_driver.py
 COPY kyrex-cloud/workout_booking_schema.py /host/workout_booking_schema.py
