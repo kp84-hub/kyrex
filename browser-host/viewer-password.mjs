@@ -3,36 +3,39 @@
 const CREDENTIAL_ID = 'kyrex-private-browser';
 
 export function installViewerPassword(ui, win) {
-  const manager = win.navigator.credentials;
   const origin = win.location;
   if (win.top !== win || origin.protocol !== 'https:' || !origin.hostname.endsWith('.ts.net')
-      || origin.search || origin.hash || typeof win.PasswordCredential !== 'function'
-      || !manager?.get || !manager?.store) return;
+      || origin.hash || [...new URLSearchParams(origin.search)].some(([name, value]) =>
+        name !== 'autoconnect' || !['0', '1', 'false', 'true'].includes(value))) return;
 
+  const manager = win.navigator.credentials;
+  const supportsSaving = typeof win.PasswordCredential === 'function' && manager?.get && manager?.store;
   const document = win.document;
   const passwordInput = () => document.getElementById('noVNC_password_input');
-  let localConnection;
+  let controls;
   let triedSaved = false;
 
-  const connect = ui.connect;
-  ui.connect = function (...args) {
-    if (ui.rfb) return connect.apply(this, args);
-    const host = ui.getSetting('host');
-    // Newer noVNC uses the page origin directly when the host field is blank.
-    const currentHost = !host || (ui.getSetting('encrypt') && host === origin.hostname
-      && String(ui.getSetting('port') || '443') === String(origin.port || '443'));
-    const sameViewer = currentHost && ui.getSetting('path') === 'websockify'
-      && !ui.getSetting('repeaterID');
-    const result = connect.apply(this, args);
-    localConnection = sameViewer ? ui.rfb : undefined;
-    return result;
-  };
+  function isPrivateViewer(rfb) {
+    // noVNC 1.3 and 1.6 keep the resolved WebSocket URL on the RFB instance.
+    // Use that endpoint so equivalent settings work and other hosts fail closed.
+    if (!rfb || rfb !== ui.rfb || rfb._repeaterID !== '' || !rfb._url) return false;
+    const expected = new URL('/websockify', origin.href);
+    expected.protocol = 'wss:';
+    try {
+      return new URL(rfb._url).href === expected.href;
+    } catch {
+      return false;
+    }
+  }
 
-  function saveChoice() {
+  function addControls() {
     const field = passwordInput();
     if (!field?.parentElement) return null;
-    let checkbox = document.getElementById('kyrex_save_viewer_password');
-    if (!checkbox) {
+    const panel = document.createElement('div');
+    const status = document.createElement('div');
+    status.setAttribute('role', 'status');
+    let checkbox;
+    if (supportsSaving) {
       checkbox = document.createElement('input');
       checkbox.id = 'kyrex_save_viewer_password';
       checkbox.type = 'checkbox';
@@ -43,41 +46,62 @@ export function installViewerPassword(ui, win) {
       useSaved.type = 'button';
       useSaved.textContent = 'Use saved viewer password';
       useSaved.addEventListener('click', () => {
-        if (localConnection && ui.rfb === localConnection) retrieve(localConnection, 'optional');
+        retrieve(ui.rfb, 'optional');
       });
-      field.parentElement.append(label, useSaved);
+      panel.append(label, useSaved);
+    } else {
+      status.textContent = 'Password saving is unavailable in this browser. You can still enter the viewer password to connect.';
     }
-    return checkbox;
+    panel.append(status);
+    field.parentElement.append(panel);
+    return {panel, checkbox, status};
   }
 
   const credentials = ui.credentials;
   ui.credentials = function (event) {
     credentials.call(this, event);
-    const rfb = localConnection;
-    if (!rfb || rfb !== ui.rfb || !event.detail.types.includes('password')
-        || event.detail.types.includes('username')) return;
-    saveChoice();
-    if (triedSaved) return;
+    const rfb = ui.rfb;
+    const eligible = isPrivateViewer(rfb) && event.detail.types.includes('password')
+      && !event.detail.types.includes('username');
+    if (controls) {
+      controls.panel.hidden = !eligible;
+      if (controls.checkbox) {
+        controls.checkbox.checked = false;
+        controls.status.textContent = '';
+      }
+    }
+    if (!eligible) return;
+    controls ??= addControls();
+    if (!supportsSaving || triedSaved) return;
     triedSaved = true;
     retrieve(rfb, 'silent');
   };
 
   function retrieve(rfb, mediation) {
+    if (!isPrivateViewer(rfb) || controls?.panel.hidden) return;
     Promise.resolve().then(() => manager.get({password: true, mediation})).then(saved => {
       const input = passwordInput();
       const dialog = document.getElementById('noVNC_credentials_dlg');
-      if (saved?.id !== CREDENTIAL_ID || !saved.password || rfb !== ui.rfb || input?.value
+      if (!isPrivateViewer(rfb) || controls?.panel.hidden || input?.value
           || !dialog?.classList.contains('noVNC_open')) return;
+      if (saved?.id !== CREDENTIAL_ID || !saved.password) {
+        if (mediation === 'optional') controls.status.textContent = 'No saved viewer password is available.';
+        return;
+      }
       rfb.sendCredentials({password: saved.password});
       dialog.classList.remove('noVNC_open');
-    }).catch(() => {}); // Original noVNC password entry remains available.
+    }).catch(() => {
+      if (mediation === 'optional' && isPrivateViewer(rfb)) {
+        controls.status.textContent = 'This browser could not open its password manager.';
+      }
+    });
   }
 
   const setCredentials = ui.setCredentials;
   ui.setCredentials = function (event) {
-    const rfb = localConnection;
-    const choice = document.getElementById('kyrex_save_viewer_password');
-    let password = rfb && rfb === ui.rfb && choice?.checked ? passwordInput()?.value : '';
+    const rfb = ui.rfb;
+    const choice = controls?.checkbox;
+    let password = isPrivateViewer(rfb) && !controls?.panel.hidden && choice?.checked ? passwordInput()?.value : '';
     if (choice) choice.checked = false;
     if (password) {
       const clear = () => {
