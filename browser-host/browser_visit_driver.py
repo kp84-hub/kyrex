@@ -94,10 +94,11 @@ def run(driver, proto, url, allowlist):
             return False
 
     sent = False
+    used_session = False
     failure = 'site_unreachable'
 
     def guard(route):
-        nonlocal sent, failure
+        nonlocal sent, used_session, failure
         request = route.request
         actual = urlsplit(request.url)
         requested = urlsplit(url)
@@ -109,7 +110,9 @@ def run(driver, proto, url, allowlist):
             return
         sent = True
         try:
-            result = fetch_page(request.url, request.all_headers())
+            headers = request.all_headers()
+            used_session = bool(headers.get('cookie') or headers.get('authorization'))
+            result = fetch_page(request.url, headers)
         except PrivateDestination:
             failure = 'private_destination'
             result = None
@@ -137,6 +140,15 @@ def run(driver, proto, url, allowlist):
         raw = {'url': landed, 'title': proto.redact(driver.title()), 'links': [
             {'url': link['url'], 'label': proto.redact(link['label'])} for link in driver.links()
         ]}
+        if not used_session:
+            # Prefer page content over the navigation and footer. Never pass
+            # visible content from an authenticated request into model context.
+            content = driver._page.locator('main, [role=main], article').first
+            try:
+                text = content.inner_text(timeout=1000) if content.count() and content.is_visible() else driver.text()
+                raw['excerpt'] = proto.redact(text[:2 * browser_visit.MAX_EXCERPT])
+            except Exception:
+                pass  # Empty or non-text pages can still return observed links.
         # A navigation that races page inspection cannot supply link evidence.
         if driver.current_url() != landed:
             return failed('site_unreachable')

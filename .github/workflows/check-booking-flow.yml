@@ -124,5 +124,5 @@ jobs:
         working-directory: kyrex-chat
         run: |
           npm ci --no-audit --no-fund
-          node --import ./tests/jsdomSetup.mjs --import ./dev/jsx-loader-register.mjs --test tests/browserConnection.test.mjs tests/browserVisitCard.test.mjs tests/privateBrowserReconnect.test.mjs tests/connectionsHub.test.mjs tests/connectionsConsent.test.mjs
+          node --import ./tests/jsdomSetup.mjs --import ./dev/jsx-loader-register.mjs --test tests/browserConnection.test.mjs tests/browserVisitCard.test.mjs tests/privateBrowserReconnect.test.mjs tests/viewerPassword.test.mjs tests/connectionsHub.test.mjs tests/connectionsConsent.test.mjs
           npm run build

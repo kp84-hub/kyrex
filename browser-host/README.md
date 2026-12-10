@@ -372,7 +372,11 @@ If multiple Bots qualify, use the chat for the Bot whose profile you want.
 
 - Say `Open https://example.com in the browser` in Overwatcher or Browser Bot.
   The browser card shows the page title and numbered links when a preview is
-  available. The host checks DNS and connects directly to the verified public
+  available. If the page loads without saved sign-in cookies, open **Read page
+  text**, ask **Summarize this page**, or send **Ask this page:** followed by a
+  question. Answers use the selected Chat model and the public excerpt from
+  the latest visit in the conversation.
+- The host checks DNS and connects directly to the verified public
   address over HTTPS. Chromium renders the result offline with scripts
   disabled. Sites that rely on redirects, scripts, or URL parameters may need
   the private browser.
@@ -381,7 +385,10 @@ If multiple Bots qualify, use the chat for the Bot whose profile you want.
 - Select **Start private browser** on the card to use the same Bot profile on
   your existing Tailscale viewer. You sign in, review the site’s forms, and
   submit any changes in that window. The viewer needs the private reconnect
-  service and its existing viewer password.
+  service and its existing viewer password. When your browser supports password
+  saving, choose **Save viewer password in this browser** from the viewer itself.
+  The browser password manager handles sign-in on this private viewer origin.
+  Rebuild the viewer/reconnect image to add this control.
 - Select **Finish and hand back** to close the private window and save the
   profile. Say `Check this browser page again` to revisit the last page from
   Chat with the saved session.
