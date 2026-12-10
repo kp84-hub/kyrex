@@ -9,6 +9,7 @@ ACTION = 'browser_visit'
 TIMEOUT = 60
 REFERENCE = re.compile(r'bv-[a-f0-9]{24}')
 MAX_LINKS = 12
+MAX_EXCERPT = 4800
 
 
 def target(value):
@@ -49,6 +50,9 @@ def page_result(value, allowed):
     title = value.get('title')
     links = value.get('links')
     page = {'url': url, 'title': title[:160] if isinstance(title, str) else '', 'links': []}
+    excerpt = value.get('excerpt')
+    if isinstance(excerpt, str) and excerpt.strip():
+        page['excerpt'] = excerpt.strip()[:MAX_EXCERPT]
     seen = {url}
     for link in links[:500] if isinstance(links, list) else []:
         if not isinstance(link, dict):

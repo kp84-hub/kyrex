@@ -91,6 +91,12 @@ RUN pip install --no-cache-dir websockify==0.13.0 numpy==1.26.4 playwright==1.58
 # ./profiles subdirectories so Chromium can open the persistent profile).
 RUN useradd -u 1000 -ms /bin/bash viewer
 
+COPY browser-host/viewer-password.mjs /usr/share/novnc/app/kyrex-viewer-password.mjs
+COPY browser-host/viewer-app.js /usr/share/novnc/app/kyrex-viewer.js
+RUN sed -i -e 's@src="app/ui.js"@src="app/kyrex-viewer.js"@' \
+    -e 's@from "./app/ui.js"@from "./app/kyrex-viewer.js"@' /usr/share/novnc/vnc.html \
+    && grep -Fq 'app/kyrex-viewer.js"' /usr/share/novnc/vnc.html
+
 WORKDIR /host
 COPY browser-host/viewer_ctl.py /host/viewer_ctl.py
 COPY browser-host/manual_mode.py /host/manual_mode.py

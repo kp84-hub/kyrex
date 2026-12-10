@@ -65,7 +65,7 @@ export default function PrivateBrowserReconnect({botId, url, available, visitRef
   if (!available) return <p>Private sign-in recovery requires the Browser Host reconnect service to be configured.</p>;
   const link = privateUrl(session.viewer_url);
   return <section aria-label={visitReference ? "Private browser" : "Private browser sign-in"}>
-    {visitReference ? <p>Open {url} privately to sign in, review a form, or submit a change yourself.</p> : <>
+    {!visitReference && <>
       <h4>Browser sign-in</h4>
       <p>Sign in in your Browser Host’s private window. Your password and browser cookies stay on that host.
         Saved sign-ins are preserved across task restarts; websites can still expire them.</p>
@@ -74,12 +74,12 @@ export default function PrivateBrowserReconnect({botId, url, available, visitRef
       onClick={() => act('start')}>{visitReference ? 'Start private browser' : 'Reconnect sign-in'}</button> : null}
     {waiting(session.state) ? <>
       <p role="status">{session.state === 'stopping' ? 'Closing the private window and saving your sign-in…'
-        : 'Private sign-in window requested. Connect Tailscale on this device and use your existing viewer password.'}</p>
+        : 'Connect Tailscale on this device to open your private browser.'}</p>
       {link && session.state === 'ready' ? <a className="connection-btn" href={link} target="_blank" rel="noopener noreferrer">{visitReference ? 'Open private browser' : 'Open private sign-in browser'}</a> : null}
       {session.lease && session.state !== 'stopping' ? <button className="connection-btn" disabled={busy}
         onClick={() => act('end')}>{visitReference ? 'Finish and hand back' : 'Finish sign-in and hand back'}</button> : null}
     </> : null}
-    {visitReference && session.state === 'ended' ? <p>Say “Check this browser page again” to inspect it with your saved session.</p> : null}
+    {visitReference && session.state === 'ended' ? <p>Say “Check this browser page again” to return to page reading in chat.</p> : null}
     {!visitReference && (session.state === 'ended' || session.state === 'idle') ? <p>After signing in and handing back, use Test browser connection to verify it. No booking is submitted by reconnecting.</p> : null}
     {session.state === 'unavailable' ? <p role="alert" className="message-error">The private sign-in window could not confirm that it saved successfully. Check the host status before retrying.</p> : null}
     {error ? <p role="alert" className="message-error">{error}</p> : null}

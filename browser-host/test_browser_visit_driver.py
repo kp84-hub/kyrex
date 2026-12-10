@@ -115,18 +115,19 @@ def chromium():
         browser.close()
 
 
-def inspect(chromium, monkeypatch, body, allowlist):
+def inspect(chromium, monkeypatch, body, allowlist, *, signed_in=True):
     context = chromium.new_context(service_workers='block', accept_downloads=False,
                                    java_script_enabled=False, offline=True)
-    context.add_cookies([
-        {'name': 'fixture_session', 'value': 'read', 'url': 'https://example.com'},
-        {'name': 'unrelated_session', 'value': 'ignored', 'url': 'https://other.com'},
-    ])
+    if signed_in:
+        context.add_cookies([
+            {'name': 'fixture_session', 'value': 'read', 'url': 'https://example.com'},
+            {'name': 'unrelated_session', 'value': 'ignored', 'url': 'https://other.com'},
+        ])
     page = context.new_page()
     fetched = []
 
     def fetch(url, headers):
-        assert headers.get('cookie') == 'fixture_session=read'
+        assert headers.get('cookie') == ('fixture_session=read' if signed_in else None)
         fetched.append(url)
         return {'status': 200, 'content_type': 'text/html', 'body': body.encode()}
 
@@ -167,3 +168,12 @@ def test_public_mode_discovers_links_to_other_public_sites(chromium, monkeypatch
     """, ['*'])
     assert fetched == [URL]
     assert result['page']['links'] == [{'url': 'https://other.com/', 'label': 'Next site'}]
+
+
+def test_credential_free_page_returns_main_text(chromium, monkeypatch):
+    result, fetched = inspect(chromium, monkeypatch, '''
+        <nav>Navigation</nav><main><h1>Fixture event</h1><p>It starts at noon.</p></main>
+    ''', ['*'], signed_in=False)
+    assert fetched == [URL]
+    assert 'It starts at noon.' in result['page']['excerpt']
+    assert 'Navigation' not in result['page']['excerpt']

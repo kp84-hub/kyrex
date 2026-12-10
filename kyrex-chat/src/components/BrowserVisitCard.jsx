@@ -35,6 +35,11 @@ export default function BrowserVisitCard({reference}) {
   return <section className="browser-visit-card" aria-label="Browser page">
     <p><strong>{page?.title || 'Website'}</strong><br />{page?.url || visit.url}</p>
     {visit.message && <p role="status">{visit.message}</p>}
+    {page?.excerpt ? <details>
+      <summary>Read page text</summary>
+      <p style={{whiteSpace: 'pre-wrap'}}>{page.excerpt}</p>
+      <p>Say “Summarize this page” or “Ask this page: your question”.</p>
+    </details> : null}
     {page?.links.length ? <>
       <ol>{page.links.map(link => <li key={link.url}>
         <span>{link.label || link.url}</span>{link.label ? <small>{link.url}</small> : null}
