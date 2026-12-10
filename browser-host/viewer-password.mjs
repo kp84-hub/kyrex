@@ -6,7 +6,7 @@ export function installViewerPassword(ui, win) {
   const origin = win.location;
   if (win.top !== win || origin.protocol !== 'https:' || !origin.hostname.endsWith('.ts.net')
       || origin.hash || [...new URLSearchParams(origin.search)].some(([name, value]) =>
-        name !== 'autoconnect' || !['0', '1'].includes(value))) return;
+        name !== 'autoconnect' || !['0', '1', 'false', 'true'].includes(value))) return;
 
   const manager = win.navigator.credentials;
   const supportsSaving = typeof win.PasswordCredential === 'function' && manager?.get && manager?.store;
@@ -21,7 +21,11 @@ export function installViewerPassword(ui, win) {
     if (!rfb || rfb !== ui.rfb || rfb._repeaterID !== '' || !rfb._url) return false;
     const expected = new URL('/websockify', origin.href);
     expected.protocol = 'wss:';
-    return rfb._url === expected.href;
+    try {
+      return new URL(rfb._url).href === expected.href;
+    } catch {
+      return false;
+    }
   }
 
   function addControls() {

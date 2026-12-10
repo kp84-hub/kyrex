@@ -63,6 +63,7 @@ test('viewer saves only after an opt-in password authenticates', async () => {
 test('viewer reuses the stored credential on its own WebSocket only', async () => {
   const saved = {id: 'kyrex-private-browser', password: 'test-saved'};
   const local = fixture({saved});
+  const explicitPort = fixture({endpoint: 'wss://kyrex.tail.ts.net:443/websockify', saved});
   const unsafe = [
     fixture({endpoint: 'wss://other.tail.ts.net/websockify', saved}),
     fixture({endpoint: 'ws://kyrex.tail.ts.net/websockify', saved}),
@@ -72,14 +73,16 @@ test('viewer reuses the stored credential on its own WebSocket only', async () =
     fixture({url: 'https://kyrex.tail.ts.net/vnc.html?host=other.tail.ts.net', saved}),
   ];
   await flush();
-  assert.deepEqual(local.sends, [{password: 'test-saved'}]);
-  assert.deepEqual(local.reads, [{password: true, mediation: 'silent'}]);
+  for (const f of [local, explicitPort]) {
+    assert.deepEqual(f.sends, [{password: 'test-saved'}]);
+    assert.deepEqual(f.reads, [{password: true, mediation: 'silent'}]);
+  }
   for (const f of unsafe) {
     assert.deepEqual(f.sends, []);
     assert.deepEqual(f.reads, []);
     assert.equal(f.document.getElementById('kyrex_save_viewer_password'), null);
   }
-  for (const f of [local, ...unsafe]) f.window.close();
+  for (const f of [local, explicitPort, ...unsafe]) f.window.close();
 });
 
 test('private viewer offers password saving with autoconnect enabled', () => {
