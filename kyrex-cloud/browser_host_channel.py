@@ -230,6 +230,7 @@ class HostChannel:
         self.messages_connector = False
         self.browser_diagnostics = False
         self.browser_visit = False
+        self.browser_visit_public = False
         self.browser_reconnect = False
         self.host_build = 'unknown'
         # Optional callback invoked once, after a successful handshake. The
@@ -335,6 +336,7 @@ class HostChannel:
         self.messages_connector = payload.get("messages_connector") is True
         self.browser_diagnostics = payload.get('browser_diagnostics') is True
         self.browser_visit = payload.get('browser_visit') is True
+        self.browser_visit_public = payload.get('browser_visit_public') is True
         self.browser_reconnect = payload.get('browser_reconnect') is True
         from browser_diagnostics import build_version
         self.host_build = build_version(payload.get('host_build', ''))
@@ -878,8 +880,6 @@ class HostManager:
 
         import browser_visit
         visit = bool(parsed and parsed[0].get('action') == browser_visit.ACTION)
-        if visit:
-            allowlist = [item for item in allowlist if _bo.normalize_host(item) != '*']
         try:
             allowed, reason = _bo.preflight(task_text, allowlist)
         except Exception as exc:
@@ -915,6 +915,11 @@ class HostManager:
                 raise ChannelError('Browser visit permission is no longer active')
             if not channel.browser_visit:
                 raise ChannelError('Update the Browser Host to inspect websites from chat.')
+            if not channel.browser_visit_public:
+                # The previous agent accepts individually approved sites only.
+                allowlist = [entry for entry in allowlist if _bo.normalize_host(entry) != '*']
+                if not _bo.domain_allowed(parsed[0]['url'], allowlist)[0]:
+                    raise ChannelError('Update the Browser Host to open all public sites from chat.')
             booking_options['timeout'] = min(channel._task_timeout, browser_visit.TIMEOUT - 5)
 
         import browser_diagnostics

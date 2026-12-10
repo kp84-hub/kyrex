@@ -1,7 +1,8 @@
 """Visit the exact allowed document in Chromium and return bounded link evidence."""
 import json
 import os
-from types import SimpleNamespace
+import socket
+from unittest.mock import MagicMock, Mock
 
 import pytest
 
@@ -33,10 +34,73 @@ def test_visit_preflight_is_read_only_and_requires_both_allowlists():
     assert not host_allowlist.preflight(browser_visit.wire(URL), allow)[0]
     assert host_allowlist.preflight(browser_visit.wire('https://docs.example.com'), allow)[0]
     assert not host_allowlist.visit_allowlist([], ['docs.example.com'])
-    assert not host_allowlist.visit_allowlist(['*'], ['*'])
+    assert host_allowlist.visit_allowlist(['*'], ['*']) == ['*']
+    assert host_allowlist.visit_allowlist(['*'], ['example.com']) == ['example.com']
+    assert host_allowlist.visit_allowlist(['example.com'], ['*']) == ['example.com']
+    assert not host_allowlist.visit_allowlist([], ['*'])
+    assert not host_allowlist.visit_allowlist(['*'], [])
     with pytest.raises(browser_operator.SpecError):
         browser_operator.parse_spec(json.dumps({
             'browser_visit': {'url': URL}, 'actions': [{'action': 'click'}]}))
+
+
+def dns_answers(*addresses):
+    return [(socket.AF_INET6 if ':' in value else socket.AF_INET,
+             socket.SOCK_STREAM, 6, '', (value, 443)) for value in addresses]
+
+
+@pytest.mark.parametrize('address', [
+    '127.0.0.1', '169.254.169.254', '10.0.0.5', '100.64.0.1', '224.0.0.1',
+    'fd00::1', 'fe80::1', '::ffff:127.0.0.1', 'ff02::1', '2002:a00:5::1',
+])
+def test_mixed_private_dns_is_blocked_before_connecting(monkeypatch, address):
+    resolve = Mock(return_value=dns_answers('93.184.216.34', address))
+    connect = Mock()
+    monkeypatch.setattr(socket, 'getaddrinfo', resolve)
+    monkeypatch.setattr(socket, 'create_connection', connect)
+    with pytest.raises(browser_visit_driver.PrivateDestination):
+        browser_visit_driver.fetch_page(URL, {})
+    resolve.assert_called_once_with('example.com.', 443, type=socket.SOCK_STREAM)
+    connect.assert_not_called()
+
+
+def test_tls_connects_to_the_checked_ip_and_verifies_the_site_hostname(monkeypatch):
+    resolve = Mock(return_value=dns_answers('93.184.216.34'))
+    connect = Mock()
+    context = Mock()
+    monkeypatch.setattr(socket, 'getaddrinfo', resolve)
+    monkeypatch.setattr(socket, 'create_connection', connect)
+    monkeypatch.setattr(browser_visit_driver.ssl, 'create_default_context', lambda: context)
+    address = browser_visit_driver.public_address('example.com')
+    connection = browser_visit_driver._PinnedHTTPSConnection('example.com', address)
+    connection.connect()
+    resolve.assert_called_once()
+    connect.assert_called_once_with(('93.184.216.34', 443), browser_visit_driver.FETCH_TIMEOUT)
+    context.wrap_socket.assert_called_once_with(connect.return_value, server_hostname='example.com')
+
+
+@pytest.mark.parametrize('status, disposition, body, accepted', [
+    (200, '', b'<title>Example</title>', True),
+    (302, '', b'', False),
+    (200, 'attachment', b'download', False),
+    (200, '', b'x' * 65, False),
+])
+def test_fetch_is_exact_bounded_and_does_not_follow_redirects(monkeypatch, status, disposition, body, accepted):
+    conn = MagicMock()
+    response = conn.getresponse.return_value.__enter__.return_value
+    response.status = status
+    response.getheader.side_effect = lambda name, default='': {
+        'Content-Type': 'text/html',
+        'Content-Disposition': disposition,
+    }.get(name, default)
+    response.read.return_value = body
+    monkeypatch.setattr(browser_visit_driver, 'public_address', lambda host: '93.184.216.34')
+    monkeypatch.setattr(browser_visit_driver, '_PinnedHTTPSConnection', Mock(return_value=conn))
+    monkeypatch.setattr(browser_visit_driver, 'MAX_DOCUMENT_BYTES', 64)
+    result = browser_visit_driver.fetch_page(URL, {'cookie': 'fixture=one', 'authorization': 'fixture'})
+    conn.request.assert_called_once_with('GET', '/start', headers={'cookie': 'fixture=one'})
+    conn.close.assert_called_once()
+    assert (result is not None) == accepted
 
 
 @pytest.fixture
@@ -51,40 +115,34 @@ def chromium():
         browser.close()
 
 
-def inspect(chromium, response_status, body):
+def inspect(chromium, monkeypatch, body, allowlist):
     context = chromium.new_context(service_workers='block', accept_downloads=False,
                                    java_script_enabled=False, offline=True)
+    context.add_cookies([
+        {'name': 'fixture_session', 'value': 'read', 'url': 'https://example.com'},
+        {'name': 'unrelated_session', 'value': 'ignored', 'url': 'https://other.com'},
+    ])
     page = context.new_page()
     fetched = []
 
-    class FixtureContext:
-        service_workers = context.service_workers
+    def fetch(url, headers):
+        assert headers.get('cookie') == 'fixture_session=read'
+        fetched.append(url)
+        return {'status': 200, 'content_type': 'text/html', 'body': body.encode()}
 
-        def route(self, pattern, callback):
-            def handle(route):
-                def fetch(*, max_redirects, timeout):
-                    assert max_redirects == 0 and timeout > 0
-                    fetched.append((route.request.method, route.request.url))
-                    return SimpleNamespace(status=response_status, headers={'location': 'https://other.com/'})
-                callback(SimpleNamespace(request=route.request, fetch=fetch, abort=route.abort,
-                    fulfill=lambda **_: route.fulfill(status=response_status, content_type='text/html', body=body)))
-            context.route(pattern, handle)
-
-        def route_web_socket(self, pattern, callback):
-            context.route_web_socket(pattern, callback)
-
+    monkeypatch.setattr(browser_visit_driver, 'fetch_page', fetch)
     driver = browser_operator.PlaywrightDriver.__new__(browser_operator.PlaywrightDriver)
-    driver._context = FixtureContext()
+    driver._context = context
     driver._page = page
     try:
-        result = browser_visit_driver.run(driver, browser_operator.FakeProto(), URL, ['example.com'])
+        result = browser_visit_driver.run(driver, browser_operator.FakeProto(), URL, allowlist)
         return result, fetched
     finally:
         context.close()
 
 
-def test_only_exact_document_is_fetched_and_only_safe_links_are_returned(chromium):
-    result, fetched = inspect(chromium, 200, '''
+def test_only_exact_document_is_fetched_and_only_safe_links_are_returned(chromium, monkeypatch):
+    result, fetched = inspect(chromium, monkeypatch, '''
       <title>Example site</title><body>
       Secret text stays on the Browser Host.
       <img src="https://example.com/side-effect">
@@ -92,15 +150,20 @@ def test_only_exact_document_is_fetched_and_only_safe_links_are_returned(chromiu
       <a href="/next">Next page</a><a href="/logout">Logout</a>
       <a href="/%64elete">Remove</a><a href="/reset?token=hidden">Reset</a>
       <a href="https://other.com/">Other site</a></body>
-    ''')
-    assert fetched == [('GET', URL)]
+    ''', ['example.com'])
+    assert fetched == [URL]
     assert result['status'] == 'no_changes'
     assert result['page'] == {'url': URL, 'title': 'Example site',
                               'links': [{'url': 'https://example.com/next', 'label': 'Next page'}]}
     assert 'Secret text' not in str(result)
 
 
-def test_redirect_is_not_fetched(chromium):
-    result, fetched = inspect(chromium, 302, '')
-    assert fetched == [('GET', URL)]
-    assert result['errors'] == ['site_unreachable']
+
+def test_public_mode_discovers_links_to_other_public_sites(chromium, monkeypatch):
+    result, fetched = inspect(chromium, monkeypatch, """
+        <a href="https://other.com/">Next site</a>
+        <a href="https://127.0.0.1/">Local</a>
+        <iframe src="https://other.com/embedded"></iframe>
+    """, ['*'])
+    assert fetched == [URL]
+    assert result['page']['links'] == [{'url': 'https://other.com/', 'label': 'Next site'}]

@@ -34,9 +34,7 @@ def command(text):
 
 
 def allowed(bot, url):
-    entries = [item for item in (bot.get('browser_allowlist') or [])
-               if browser_operator.normalize_host(item) != '*']
-    return browser_operator.domain_allowed(url, entries)[0]
+    return browser_operator.domain_allowed(url, bot.get('browser_allowlist') or [])[0]
 
 
 def row_for(store, owner, reference):
@@ -73,6 +71,8 @@ def describe(row):
         message = 'Opening the page on your Browser Host…'
     elif 'visit permission is no longer active' in str(row.get('error') or ''):
         message = 'The Browser Bot’s visit permission changed before this page opened.'
+    elif 'Update the Browser Host to open all public sites' in str(row.get('error') or ''):
+        message = 'Update the Browser Host to use all public sites from chat.'
     elif 'Update the Browser Host' in str(row.get('error') or ''):
         message = 'Update the Browser Host to inspect websites from chat.'
     elif 'binding changed' in str(row.get('error') or ''):

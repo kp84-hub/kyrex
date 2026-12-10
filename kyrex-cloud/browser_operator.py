@@ -1192,7 +1192,7 @@ class PlaywrightDriver:
                 args=["--no-sandbox", *storage_options.pop('args', [])],
                 **storage_options,
                 **({'timeout': 15000, 'service_workers': 'block'} if getattr(self, 'diagnostic_mode', False) else {}),
-                **({'java_script_enabled': False, 'accept_downloads': False}
+                **({'java_script_enabled': False, 'accept_downloads': False, 'offline': True}
                    if getattr(self, 'visit_mode', False) else {}),
             )
             pages = list(self._context.pages)
