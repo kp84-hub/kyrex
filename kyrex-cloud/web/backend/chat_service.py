@@ -5018,6 +5018,15 @@ async def stream_chat(
             yield {"type": "status", "status": "complete", "content": answer}
             return
 
+    if not fitness_read_only and not image_ids:
+        import linkedin_post_chat
+        linkedin_request = linkedin_post_chat.REQUEST.fullmatch(user_content.strip())
+        if linkedin_request:
+            async for frame in linkedin_post_chat.stream(
+                    sys.modules[__name__], user, conv, user_content, request_id,
+                    cancel_event, workspace_id, linkedin_request):
+                yield frame
+            return
     selected_bot = bots.load_bots().get(conv.get('bot_id')) if conv.get('bot_id') else None
     if selected_bot and not fitness_read_only and not image_ids:
         import resy_notify_chat

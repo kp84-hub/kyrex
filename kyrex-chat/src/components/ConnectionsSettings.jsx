@@ -4,6 +4,7 @@ import MessagesSetup from './MessagesSetup.jsx';
 import VoiceConnection from './VoiceConnection.jsx';
 import EmailInboxConnection from './EmailInboxConnection.jsx';
 import EmailAccountsConnection from './EmailAccountsConnection.jsx';
+import LinkedInConnection from './LinkedInConnection.jsx';
 import BrowserConnection from './BrowserConnection.jsx';
 import RemoteMCPConnection from './RemoteMCPConnection.jsx';
 import WebSearchConnection from './WebSearchConnection.jsx';
@@ -460,6 +461,7 @@ export default function ConnectionsSettings({ onClose }) {
 
           <EmailAccountsConnection onChange={refresh} />
           <EmailInboxConnection onChange={refresh} />
+          <LinkedInConnection />
           <BrowserConnection />
           <WebSearchConnection />
           <RemoteMCPConnection />
