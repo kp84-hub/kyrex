@@ -120,7 +120,7 @@ import research_completion  # durable read-only final-answer outbox
 # (retry/backoff, streaming callbacks) instead of re-implementing it.
 ENGINE_DIR = KYREX_CLOUD_DIR.parent / "kyrex_engine"
 from kyrex.providers import get_provider  # noqa: E402
-from kyrex.conversation_policy import CLARIFICATION_POLICY  # noqa: E402
+from kyrex.conversation_policy import CLARIFICATION_POLICY, strip_tool_call_markers  # noqa: E402
 from kyrex.providers.privacy import safe_provider_error
 from kyrex.providers.email_privacy import project_email
 
@@ -226,6 +226,7 @@ def sanitize_assistant_text(text) -> str:
         ``[continue] …``, ``[!] Task not verified complete …`` (loop detector /
         circuit breaker), ``[!] Max recursion depth reached.``, and the
         reasoning-only diagnostic;
+      * echoed ``[called tools: …]`` markers from older engine history;
       * the engine's inter-round divider, so multiple internal rounds read as
         one coherent response;
       * a paragraph that merely repeats the one directly above it (the engine
@@ -237,7 +238,8 @@ def sanitize_assistant_text(text) -> str:
     """
     if not text:
         return ""
-    cleaned = str(text).replace("\r\n", "\n")
+    text = strip_tool_call_markers(str(text)).replace("\r\n", "\n")
+    cleaned = text
     # Models sometimes emit the completion tool as XML rather than a call.
     # Keep its answer text, including orphan closing tags from a partial block.
     # Restrict removal to the known lifecycle wrapper, not arbitrary HTML.
@@ -280,7 +282,7 @@ def sanitize_assistant_text(text) -> str:
         # Keep that answer when it is the only display content; the marker
         # itself remains internal. Do not fabricate a reply from generic status.
         summaries = re.findall(r"^\s*\[Task Complete:\s*([^\]\n]+)\]\s*$",
-                               str(text), re.MULTILINE)
+                               text, re.MULTILINE)
         if terminal_summary:
             summaries.append(terminal_summary)
         for summary in reversed(summaries):
@@ -4895,6 +4897,7 @@ VOICE_REPLY_CONTEXT = (
     'This reply will be spoken aloud. Start with the answer and use natural, conversational sentences. '
     'For a simple question, prefer one to three short sentences. Avoid Markdown headings, tables, '
     'long lists, raw URLs and reading out code; the full text remains available in Chat. '
+    'Skip announcements about checking or polling and never repeat internal tool call markers. '
     'Give more detail when the owner asks for it or it is needed to explain the result accurately. '
     'Preserve exact names, amounts, dates, times, uncertainty and all required review/approval details. '
     'Never shorten a pending or unknown action into a claim of success. '

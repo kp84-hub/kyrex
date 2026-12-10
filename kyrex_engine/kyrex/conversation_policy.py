@@ -2,6 +2,18 @@
 import re
 
 
+_TOOL_CALL_MARKER = re.compile(
+    r"(?<![ \t])(?:(^[ \t]*)|[ \t]*)\[called tools:[ \t]*[a-z0-9_.-]+"
+    r"(?:[ \t]*,[ \t]*[a-z0-9_.-]+)*(?:\]|[ \t]*(?=\r?$))([ \t]*)",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def strip_tool_call_markers(text: str) -> str:
+    """Remove legacy compaction markers, including echoes cut off mid-reply."""
+    return _TOOL_CALL_MARKER.sub(lambda match: "" if match.group(1) is not None else match.group(2), text)
+
+
 _REPEAT_REQUEST = re.compile(
     r'\s*(?:please\s+)?(?:try(?:\s+that)?\s+again|retry|check\s+again)\s*[.!?]?\s*', re.I)
 

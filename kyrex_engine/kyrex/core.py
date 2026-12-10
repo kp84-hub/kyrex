@@ -16,7 +16,7 @@ from .mcp_connectors import ConnectorConfigurationError, ConnectorInstallationEr
 from .audit import ReasoningAuditLogger
 from .jev_shadow import JevShadowObserver
 from .toolbox import ToolBox, BUILTIN_TOOLS, _is_interactive, tracked_removal_available
-from .conversation_policy import CLARIFICATION_POLICY, clarification_payload
+from .conversation_policy import CLARIFICATION_POLICY, clarification_payload, strip_tool_call_markers
 
 
 _MCP_CONNECTOR_REQUIRED_KEYS = {
@@ -197,7 +197,7 @@ def _content_is_meaningful(content) -> bool:
     """
     if content is None:
         return False
-    text = str(content).strip()
+    text = strip_tool_call_markers(str(content)).strip()
     if not text:
         return False
     kept = []
@@ -588,6 +588,8 @@ class PlaneExecute:
                 tool_calls = msg.get("tool_calls")
                 if tool_calls:
                     m["tool_calls"] = tool_calls
+                    if isinstance(content, str):
+                        m["content"] = strip_tool_call_markers(content)
 
                 # Gemini requires the original signed parts on tool follow-ups.
                 if msg.get("_gemini"):
@@ -644,13 +646,12 @@ class PlaneExecute:
                     content = m.get("content", "") or ""
                     tool_calls = m.get("tool_calls")
                     if tool_calls:
-                        # Keep tool_calls but truncate content if present
-                        names = [tc["function"]["name"] for tc in tool_calls]
+                        # The structured calls already record what the model did.
+                        # A textual placeholder can be echoed in a later answer.
                         new_msg = dict(m)
-                        new_msg["content"] = f"[called tools: {', '.join(names)}]"
-                        if content:
+                        if isinstance(content, str):
+                            content = strip_tool_call_markers(content)
                             new_msg["content"] = (content[:100] + "...") if len(content) > 100 else content
-                        new_msg["tool_calls"] = tool_calls
                         compact.append(new_msg)
                     elif len(content) > 200:
                         new_msg = dict(m)

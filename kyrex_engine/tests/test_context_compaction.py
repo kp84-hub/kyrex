@@ -26,3 +26,25 @@ def test_compaction_applies_when_message_count_stays_the_same():
     assert engine._compaction_count == 1
     engine._check_context_compaction()
     assert engine._compaction_count == 1, "unchanged compaction should not be counted repeatedly"
+
+
+def test_compaction_keeps_empty_tool_rounds_in_structured_history_without_markers():
+    engine = object.__new__(PlaneExecute)
+    call = {"id": "call-1", "type": "function", "function": {"name": "delegation_status", "arguments": "{}"}}
+    result = {"role": "tool", "tool_call_id": "call-1", "content": "pending"}
+    legacy = {"role": "assistant", "content": "[called tools: delegation_status]",
+              "tool_calls": [call], "reasoning_content": "Required reasoning"}
+    engine.session = SimpleNamespace(history=[
+        legacy, result, *[{"role": "user", "content": "More context " * 20} for _ in range(15)],
+    ])
+    engine._deduplicate_file_trees = lambda: None
+    engine.context_limit = 100
+    engine._compaction_count = 0
+
+    messages = engine._build_api_messages()
+    assert messages[0] == {**legacy, "content": ""}
+    assert messages[1] == result
+
+    engine._check_context_compaction()
+    assert engine.session.history[0] == {**legacy, "content": ""}
+    assert engine.session.history[1] == result

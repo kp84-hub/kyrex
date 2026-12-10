@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse, Response
 from starlette.concurrency import run_in_threadpool
+from kyrex.conversation_policy import strip_tool_call_markers
 import chat_service
 import chat_api
 import voice_approval
@@ -303,6 +304,10 @@ async def chat(request: Request):
                 return
             delegated = False
             async for frame in source:
+                if frame.get('type') == 'delta':
+                    # Keep progress events, but let every voice client speak
+                    # only after the turn has a final reply or review.
+                    continue
                 if frame.get('type') == 'delegation':
                     delegated = True
                 if frame.get('type') == 'approval_request' and frame.get('tier') == 2:
@@ -325,6 +330,10 @@ async def chat(request: Request):
                                                         turn=f'turn-{request_id}-user')
                         if row:
                             frame = voice_approval.prompt(devices, user, cid, secret, request_id, row)
+                    if frame['status'] == 'complete' and not frame.get('voice_approval'):
+                        content = frame.get('content')
+                        if isinstance(content, str):
+                            frame = {**frame, 'content': strip_tool_call_markers(content).strip()}
                 yield frame
         try:
             source = chat_service.stream_chat(user, cid, text.strip(), cancel_event, request_id=request_id, voice_reply=True,
