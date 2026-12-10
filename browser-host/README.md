@@ -365,13 +365,15 @@ X/Chromium/VNC process groups) mean a hung websockify can never keep a host
 ### Open websites from Kyrex Chat
 
 Update Kyrex Cloud and the Browser Host agent image. Use a running read-only
-Browser Bot bound to your Browser Host. The destination must be in the Bot’s
-Browser sites and covered by the Host’s allowlist. If multiple Bots qualify,
-use the chat for the Bot whose browser profile you want.
+Browser Bot bound to your Browser Host. For public websites, choose **Use all
+public sites** in the Bot’s **Browser sites** and use `KYREX_HOST_ALLOWLIST=*`
+on the host. A narrower setting on either side limits the destinations.
+If multiple Bots qualify, use the chat for the Bot whose profile you want.
 
 - Say `Open https://example.com in the browser` in Overwatcher or Browser Bot.
   The browser card shows the page title and numbered links when a preview is
-  available. The preview fetches the requested HTTPS document with scripts
+  available. The host checks DNS and connects directly to the verified public
+  address over HTTPS. Chromium renders the result offline with scripts
   disabled. Sites that rely on redirects, scripts, or URL parameters may need
   the private browser.
 - Say `Follow browser link 1` to open a link from the latest browser card in

@@ -175,11 +175,13 @@ def effective_allowlist(host_allowlist, cloud_allowlist) -> list[str]:
 
 
 def visit_allowlist(host_allowlist, cloud_allowlist):
-    """Use the more specific entry of each matching Host/Bot pair."""
+    """Intersect independently configured site grants for a guarded visit."""
     host_entries = {normalize_host(value) for value in host_allowlist or []} - {None}
-    bot_entries = {normalize_host(value) for value in cloud_allowlist or []} - {None, '*'}
+    bot_entries = {normalize_host(value) for value in cloud_allowlist or []} - {None}
     if '*' in host_entries:
-        return sorted(bot_entries)
+        return ['*'] if '*' in bot_entries else sorted(bot_entries)
+    if '*' in bot_entries:
+        return sorted(host_entries)
     return sorted({
         specific
         for host in host_entries

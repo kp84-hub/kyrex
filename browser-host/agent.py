@@ -404,6 +404,7 @@ class HostAgent:
             "messages_connector": True,
             "browser_diagnostics": True,
             "browser_visit": True,
+            "browser_visit_public": True,
             "browser_reconnect": self._reconnect_ready(),
             "host_build": build_version(os.environ.get('KYREX_HOST_BUILD_SHA', '')),
         }))

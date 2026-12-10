@@ -50,7 +50,8 @@ def rig(tmp_path, monkeypatch):
         nonce = 'fixture-nonce'
         proof = hmac.new(enrollment['secret'].encode(), f'{ident}.{nonce}'.encode(), hashlib.sha256).hexdigest()
         channel.handle(channels.frame('hello', {'host_id': ident, 'nonce': nonce, 'proof': proof,
-                                                'browser_visit': True, 'browser_reconnect': True}))
+                                                'browser_visit': True, 'browser_visit_public': True,
+                                                'browser_reconnect': True}))
         return channel
 
     channel = host('ovh')
@@ -168,3 +169,40 @@ def test_browser_visit_permission_resolution(rig):
     opened = turn(c, conv, f'Open {URL} in browser', 'old-host')['browser_visit']
     assert browser_host_bridge.BrowserDispatchPoller(store, manager).tick() == 1
     assert 'Update the Browser Host' in c.get(f'/api/browser-visits/{opened}').json()['message']
+
+
+@pytest.mark.parametrize('public_host', [True, False])
+def test_all_public_sites_routes_unlisted_domain_and_requires_guarded_host(rig, public_host):
+    store, manager, channel, _ = rig
+    channel.browser_visit_public = public_host
+    bots.update_bot('browser-alice', browser_allowlist=['*'])
+    c = client()
+    conv = chat_service.create_conversation('alice')['conversation_id']
+    invalid = turn(c, conv, 'Open https://intranet.local in browser', 'local')
+    assert 'browser_visit' not in invalid
+    url = 'https://new.example.org/'
+    ref = turn(c, conv, f'Open {url} in browser', 'public')['browser_visit']
+    sent = []
+
+    def send(frame):
+        if frame['type'] != 'task':
+            return
+        sent.append(frame['payload'])
+        channel.handle(channels.frame('result', {'result': {
+            'status': 'no_changes', 'mode': 'browser_visit',
+            'page': {'url': url, 'title': 'New site', 'links': [
+                {'url': 'https://another.example.net/', 'label': 'Another site'},
+            ]},
+        }}))
+
+    channel._send_raw = send
+    assert browser_host_bridge.BrowserDispatchPoller(store, manager).tick() == 1
+    response = c.get(f'/api/browser-visits/{ref}').json()
+    if public_host:
+        assert sent[0]['allowlist'] == ['*']
+        assert response['page']['url'] == url
+        followed = turn(c, conv, 'Follow browser link 1', 'follow-public')['browser_visit']
+        assert browser_visit.url_from_wire(store.get_browser_dispatch(followed)['task_text']) == 'https://another.example.net/'
+    else:
+        assert sent == []
+        assert response['message'] == 'Update the Browser Host to use all public sites from chat.'
