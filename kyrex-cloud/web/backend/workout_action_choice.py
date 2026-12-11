@@ -193,7 +193,7 @@ def candidate(text, conv, *, has_studio_offer=False):
     if (workout_cancellation_chat.START.match(workout_cancellation_chat.booking_text(text))
             and workout_cancellation_chat.booking_text(text).lower().rstrip('.!') not in {'cancel', 'cancel it'}): return False
     import workout_booking_chat as flow
-    from workout_booking_intent import booking_text
+    from workout_booking_intent import WORKOUT, booking_text
     import serve
     if (str(text).lstrip().startswith('#L6Workout')
             or serve.natural_level6_preview_command(text) is not None):
@@ -225,8 +225,10 @@ def candidate(text, conv, *, has_studio_offer=False):
     # the owner means, including phrases with no booking verb.
     from fitness_delegation import is_read_request
     studio_named = re.search(rf'\b{LEVEL6}\b', text, re.I)
-    class_request = re.search(r'\b(?:class|session|workout)\b', text, re.I) and (
-        flow.starts(text) or flow.DATE.search(text) or flow.TIME.search(text))
+    class_request = (
+        flow.starts(text) and re.search(r'\b(?:class|session|workout)\b', text, re.I)
+        or WORKOUT.search(text) and flow.DATE.search(text) and flow.TIME.search(text)
+    )
     return bool((studio_named or has_studio_offer or class_request) and not is_read_request(text))
 
 
