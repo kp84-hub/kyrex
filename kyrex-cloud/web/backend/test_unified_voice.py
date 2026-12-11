@@ -47,6 +47,29 @@ def claim(client,headers,takeover=True):
     return {**headers,'X-Voice-Lease':value.json()['lease']}
 
 
+def test_voice_delivers_progress_and_only_the_speakable_final_reply(client, monkeypatch):
+    answer = "Tomorrow’s Level 6 class is at 8:30 a.m."
+    marker = "[called tools: delegation_status]"
+    escaped_marker = r"&#91;called tools: delegation\_status&#93;"
+
+    async def stream(*args, **kwargs):
+        yield {'type': 'delta', 'content': 'Let me pull the latest schedule.'}
+        yield {'type': 'progress', 'payload': {'stage': 'The bot is using a tool…'}}
+        yield {'type': 'delta', 'content': marker}
+        yield {'type': 'status', 'status': 'complete',
+               'content': f'{answer} {escaped_marker} {escaped_marker} {marker[:-1]}'}
+
+    monkeypatch.setattr(chat_service, 'stream_chat', stream)
+    response = client.post('/api/voice/chat', headers=claim(client, browser()), json={
+        'message': 'What is the class tomorrow at Level 6?', 'request_id': 'a' * 32,
+    })
+    assert response.status_code == 200
+    frames = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith('data: ')]
+    assert [frame['type'] for frame in frames] == ['progress', 'done']
+    assert frames[0]['payload']['stage'] == 'The bot is using a tool…'
+    assert frames[1]['content'] == answer
+
+
 def test_voice_reads_and_approves_only_the_presented_calendar_review(client, monkeypatch, tmp_path):
     headers = claim(client, browser())
     store = CloudTaskStore(db_path=tmp_path / 'voice-approval-tasks.db')
@@ -239,7 +262,7 @@ def test_voice_disconnect_keeps_detached_task_cancellable_until_producer_finishe
         producer = asyncio.get_running_loop().create_future()
         monkeypatch.setattr(workout_booking_chat, 'running', lambda user, request_id: producer)
         async def stream(*args, **kwargs):
-            yield {'type': 'delta', 'content': 'Working'}
+            yield {'type': 'progress', 'payload': {'stage': 'Working'}}
             if terminal: yield {'type': 'status', 'status': 'complete', 'content': 'Finished'}
         monkeypatch.setattr(chat_service, 'stream_chat', stream)
         async def receive():
@@ -268,7 +291,7 @@ def test_voice_final_event_disconnect_finishes_turn_without_another_http_read(cl
     monkeypatch.setattr(VoiceDevices, 'COOLDOWN_SECONDS', 0)
     async def source(*args, **kwargs):
         try:
-            yield {'type': 'delta', 'content': 'Working'}
+            yield {'type': 'progress', 'payload': {'stage': 'Working'}}
             yield {'type': 'status', 'status': status, 'content': 'Finished'}
         finally:
             closed.append(True)
@@ -297,7 +320,7 @@ def test_unknown_voice_disconnect_still_blocks_new_work(client, monkeypatch):
     headers = claim(client, browser()); rid = 'c' * 32; closed = []
     async def source(*args, **kwargs):
         try:
-            yield {'type': 'delta', 'content': 'Working'}
+            yield {'type': 'progress', 'payload': {'stage': 'Working'}}
         finally:
             closed.append(True)
     monkeypatch.setattr(chat_service, 'stream_chat', source)

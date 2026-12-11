@@ -2,6 +2,21 @@
 import re
 
 
+_TOOL_NAME = r"(?:[a-z0-9_.-]|\\[_.-])+"
+_TOOL_CALL_MARKER = re.compile(
+    r"(?:(^[ \t]*)|(?<![ \t])[ \t]+)?"
+    r"(?:\\?\[|&#0*91;|&#x0*5b;|&(?:lbrack|lsqb);)called tools:[ \t]*"
+    rf"{_TOOL_NAME}(?:[ \t]*,[ \t]*{_TOOL_NAME})*"
+    r"(?:\\?\]|&#0*93;|&#x0*5d;|&(?:rbrack|rsqb);|[ \t]*(?=\r?$))([ \t]*)",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def strip_tool_call_markers(text: str) -> str:
+    """Remove legacy compaction markers, including escaped or truncated echoes."""
+    return _TOOL_CALL_MARKER.sub(lambda match: "" if match.group(1) is not None else match.group(2), text)
+
+
 _REPEAT_REQUEST = re.compile(
     r'\s*(?:please\s+)?(?:try(?:\s+that)?\s+again|retry|check\s+again)\s*[.!?]?\s*', re.I)
 

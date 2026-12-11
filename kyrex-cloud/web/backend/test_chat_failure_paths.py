@@ -241,6 +241,26 @@ def _repo_stream_env(monkeypatch, tmp_path, sess):
     return ws
 
 
+def test_stream_chat_replaces_incomplete_tool_loop_with_a_clear_result(monkeypatch, tmp_path):
+    sess = _bare_session()
+    sess.workspace = _repo_stream_env(monkeypatch, tmp_path, sess)
+    preamble = "One more pull — let me grab it fresh."
+    marker = r"&#91;called tools: delegation\_status&#93;"
+    sess._frames.put({"type": "chat_done", "outcome": "loop",
+                      "content": preamble + " " + " ".join([marker] * 4)})
+    sess._frames.put({"type": "phase", "value": "IDLE"})
+
+    async def run():
+        return [frame async for frame in chat_service.stream_chat(
+            "disconnect", "", "What is tomorrow workout a level 6", workspace_id="testws")]
+
+    frames = asyncio.run(run())
+    expected = "I couldn't verify an answer because the bot got stuck repeating a tool call."
+    assert frames[-1] == {"type": "status", "status": "complete", "content": expected}
+    saved = chat_service.get_conversation("disconnect", frames[0]["conversation_id"])
+    assert saved["messages"][-1]["content"] == expected
+
+
 def test_stream_chat_closed_mid_turn_finalizes_promptly(monkeypatch, tmp_path):
     """Closing stream_chat mid-turn (client disconnect) must finalize
     promptly: it requests engine cancellation, bounds the worker join, and
