@@ -3489,6 +3489,7 @@ def _remember_selected_email(conv, selected) -> None:
             "date": headers.get("Date") or "",
             "snippet": str(selected.get("snippet") or ""),
             "facts": facts,
+            "truncated": bool(selected.get("truncated")),
         }
         if facts.get("date_ambiguous"):
             conv["gmail_selected"]["event_dates"] = email_event.source_event_dates(
@@ -6003,7 +6004,8 @@ async def stream_chat(
             email_calendar_route = (
                 not workout_calendar_followup
                 and dev_bot.email_calendar_route_ready(bot)
-                and email_event.is_add_to_calendar_request(user_content))
+                and (email_event.is_add_to_calendar_request(user_content)
+                     or email_event.is_calendar_source_reply(user_content, conv)))
         except Exception:
             email_calendar_route = False
         # Calendar WRITER: a Bot holding the EXACT, distinct cal:create write
@@ -6423,16 +6425,14 @@ async def stream_chat(
             return
         answer_event = email_event.previous_event_facts(
             selected, conv["messages"], turn_anchor["id"])
-        facts = answer_event or selected.get("facts")
-        if not isinstance(facts, dict) or not facts:
-            facts = email_event.extract_event_facts(
-                subject=selected.get("subject"), sender=selected.get("from"),
-                date=selected.get("date"), body=selected.get("body"))
+        facts = answer_event or email_event.selected_event_facts(selected)
         if email_event.required_needs(facts):
             content = (email_event.need_prompt(facts) + "\n\n"
                        + email_event.render_details(facts))
-            _append_message(user, conv, "assistant", content,
-                            identity=f"{turn_user_identity}-email-calendar-needs")
+            reply = _append_message(user, conv, "assistant", content,
+                                    identity=f"{turn_user_identity}-email-calendar-needs")
+            if selected.get("id"):
+                reply["email_calendar_source"] = selected["id"]
             _write(user, conv)
             yield {"type": "status", "status": "complete", "content": content}
             return

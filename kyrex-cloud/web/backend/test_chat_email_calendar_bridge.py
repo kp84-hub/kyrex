@@ -341,6 +341,43 @@ def test_handoff_completes_and_creates_event(rig):
     assert any("T1:" in s["text"] for s in sent)
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+def test_handoff_reviews_a_relative_lunch_and_recovers_a_legacy_missing_prompt(rig, legacy):
+    _mail_bot(rig["tmp"])
+    subject = "Reminder Community tasting lunch"
+    body = ("Our community tasting lunch is this Friday from 11:30-12:00. "
+            "Please fill out the form if you have not already.")
+    rig["fake"]._gmail = _FakeGmailRead(
+        hits=[{"owner": OWNER, "id": "m1", "thread_id": "t1"}],
+        reads={"m1": _read_message("m1", subject=subject, sender="school@example.org",
+                                   date="Mon, 29 Dec 2025 15:00:00 +0000", body=body)})
+    _, cid = _run(rig, "read the email about the community tasting lunch")
+    request = "Can you add that to my calendar"
+    if legacy:
+        conv = chat_service.get_conversation(OWNER, cid)
+        selected = conv["gmail_selected"]
+        selected.pop("truncated")
+        facts = selected["facts"]
+        facts.update(title=subject, date=None, start=None, end=None,
+                     missing=["date", "time"], needs=["date", "time"])
+        chat_service._append_message(OWNER, conv, "user", request, identity="turn-old-user")
+        content = (chat_service.email_event.need_prompt(facts) + "\n\n"
+                   + chat_service.email_event.render_details(facts))
+        chat_service._append_message(OWNER, conv, "assistant", content,
+                                     identity="turn-old-user-email-calendar-needs")
+        chat_service._write(OWNER, conv)
+        request = "Its in the email"
+    send, sent = _auto_send(BOT)
+    frames, _ = _run(rig, request, cid=cid, send=send, request_id="lunch-review")
+    assert [task["executor_prefix"] for task in rig["store"].submissions] == ["gmail", "email_calendar"]
+    assert json.loads(rig["store"].submissions[-1]["task_text"]) == {
+        "title": "Community tasting lunch", "start": "2026-01-02T11:30:00",
+        "end": "2026-01-02T12:00:00", "all_day": False}
+    assert any("T1:" in message["text"] for message in sent)
+    assert len(rig["fake"]._writer.events) == 1
+    assert "Created" in _terminal(frames)["content"]
+
+
 def test_handoff_denied_at_gate_creates_nothing(rig):
     _mail_bot(rig["tmp"])
     rig["fake"]._gmail = _FakeGmailRead(
