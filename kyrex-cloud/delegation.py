@@ -625,6 +625,13 @@ def _resolve_delegated_route(caller_prefix: str, target: dict, text: str):
     or the engine/LLM.
     """
     stripped = str(text or "").strip()
+    booking_text = _cal_writer.request_text(stripped)
+    if (re.match(r"(?:book|reserve|register|sign\s+\w+\s+up)\b", booking_text, re.I)
+            and re.search(r"\b(?:level[\s-]*(?:6|six)|l6|glofox)\b", booking_text, re.I)
+            and not re.search(r"\bcalendar\b", booking_text, re.I)):
+        raise DelegationError(
+            "Level 6 studio signup uses the native Glofox review in the owner's conversation. "
+            "No delegated booking task was created.")
 
     # The unified Calendar Bot accepts normal-language reads and still uses
     # the same fixed in-process executors. Creation-shaped requests remain on

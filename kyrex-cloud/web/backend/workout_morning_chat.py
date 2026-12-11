@@ -50,6 +50,15 @@ def _saved_time(items, day):
     return clocks.pop() if len(clocks) == 1 else None
 
 
+def saved_time(owner, day):
+    if not chat_memory.configured() or not chat_privacy.settings(owner)['share_saved_memory']:
+        return None
+    try:
+        return _saved_time(chat_memory.list_memories(owner), day)
+    except chat_memory.MemoryError:
+        return None
+
+
 def check_request(store, owner, bot, conversation_id, request_id, *, now=None):
     """Build a scoped member read from saved facts, with replay by owner turn."""
     identity = None
@@ -65,14 +74,9 @@ def check_request(store, owner, bot, conversation_id, request_id, *, now=None):
             if 'morning_time' not in payload:
                 raise member_bookings.FlowError('This request already belongs to another booking check.')
             return payload, identity
-    if not chat_memory.configured() or not chat_privacy.settings(owner)['share_saved_memory']:
-        return None
     current = (now or datetime.now(schema.TZ)).astimezone(schema.TZ)
-    try:
-        clock = _saved_time(chat_memory.list_memories(owner), current.date())
-    except chat_memory.MemoryError:
-        return None
     day = current.date()
+    clock = saved_time(owner, day)
     if clock is None or datetime.fromisoformat(f'{day}T{clock}').replace(tzinfo=schema.TZ) <= current:
         return None
     return {'operation': 'read', 'source_task': None, 'morning_time': clock,

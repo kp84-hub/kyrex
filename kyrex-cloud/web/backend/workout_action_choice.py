@@ -16,6 +16,53 @@ CLASS_SIGNUP = re.compile(
     r'(?:book|reserve) (?:me (?:for |a (?:place|spot) (?:in|for) ))?'
     r'(?:the|this|that) class(?: for me)?(?:,? please)?[.!?]*', re.I)
 CLASS_DETAILS_QUESTION = 'Which studio, date and time should I use to book the class?'
+_STUDIO_OFFER = re.compile(
+    r'\b(?:(?:do you )?want me to|would you like me to|should i|shall i|can i)\s+'
+    r'(?:go ahead and )?(?:book|reserve|sign you up|prepare (?:a|the|your) booking)'
+    r'\b[^?\n]{0,180}\?\s*$', re.I)
+
+
+def accepted_studio_offer(text, conv, *, owner=None, now=None):
+    """Acknowledge a recent conversational offer only as a request for review."""
+    import workout_booking_chat as flow
+    import workout_morning_chat as morning
+
+    if not morning.accepts(text):
+        return None
+    latest = next((m for m in reversed(conv.get('messages', []))
+                   if m.get('role') in {'user', 'assistant'} and not m.get('coordinator_notification')), {})
+    if latest.get('role') != 'assistant' or any(latest.get(key) for key in (
+            'workout_booking', 'workout_pending', 'booking', 'class_action_question', 'email_draft', 'delegation_id')):
+        return None
+    answer = str(latest.get('content', '')).replace('*', '').strip()
+    question = _STUDIO_OFFER.search(answer)
+    if (not question or not re.search(rf'\b{LEVEL6}\b', answer, re.I)
+            or re.search(r'\b(?:calendar|restaurant|dinner|table|appointment)\b', answer, re.I)
+            or re.search(r'\bor\b', question[0], re.I)):
+        return None
+    try:
+        created = datetime.fromisoformat(latest['created_at'])
+    except (KeyError, TypeError, ValueError):
+        return None
+    zone = flow.glofox_api.BRANCH_TZ
+    current = now or datetime.now(zone)
+    if not created.tzinfo or not 0 <= (current - created).total_seconds() < TTL:
+        return None
+    try:
+        # These are candidates from the offer the owner answered. The native
+        # portal flow verifies them and requires its own exact approval.
+        details = flow.explicit_details(answer, now=created.astimezone(zone))
+    except (flow.WorkoutClarification, ValueError):
+        return {}
+    if owner and details.get('date') and not details.get('time'):
+        short_times = re.findall(r'\b(\d{1,2}):(\d{2})\b', answer)
+        routine = re.search(r'\b(?:usual|regular)\b', answer, re.I)
+        if (len(short_times) == 1 or routine and not short_times) and not re.search(
+                r'\b(?:afternoon|evening|tonight|p\.?m\.?)\b', answer, re.I):
+            saved = morning.saved_time(owner, datetime.fromisoformat(details['date']).date())
+            if saved and (not short_times or saved == ':'.join((short_times[0][0].zfill(2), short_times[0][1]))):
+                details['time'] = saved
+    return details
 
 
 def pending(conv):
@@ -194,7 +241,10 @@ async def classify(user, conv, text, cancel):
 async def resolve(user, conv, text, cancel, workspace_id):
     import chat_service as chat
     import workout_booking_chat as flow
-    if not candidate(text, conv) or cancel is not None and cancel.is_set():
+    if cancel is not None and cancel.is_set():
+        return None
+    offer = accepted_studio_offer(text, conv, owner=user)
+    if offer is None and not candidate(text, conv):
         return None
     if conv.get('bot_id'):
         selected = chat.resolve_bot_for_user(user, conv['bot_id'])
@@ -202,6 +252,8 @@ async def resolve(user, conv, text, cancel, workspace_id):
             raise chat.ChatUnavailable('Class scheduling requires your own Bot.')
         if workspace_id is not chat._WORKSPACE_UNSET and str(workspace_id or '').strip():
             raise chat.ChatUnavailable('A Bot-bound class request cannot attach another workspace.')
+    if offer is not None:
+        return {'action': 'booking', 'sources': [text], 'force_start': True, 'class_details': offer}
     prior = pending(conv)
     import workout_schedule_chat
     references = workout_schedule_chat.class_references(conv)
