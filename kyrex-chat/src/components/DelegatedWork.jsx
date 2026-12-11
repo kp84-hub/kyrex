@@ -23,7 +23,7 @@ const STATUS_LABEL = {
 };
 
 function targetName(delegation) {
-  return delegation.target_bot_id || 'target Bot';
+  return delegation.target_bot_name || delegation.target_bot_id || 'target Bot';
 }
 
 function TaskReplies({ task, onReply }) {
@@ -161,7 +161,9 @@ export default function DelegatedWork({
   const isRoutine = (d) => ['gmail', 'browser'].includes(d.executor_prefix)
     && ['queued', 'running', 'done'].includes(d.status) && !d.error && !d.approval;
   const routineRows = visibleRows.filter(isRoutine);
-  const attentionRows = visibleRows.filter((d) => !isRoutine(d));
+  const isFinished = d => isTerminalDelegation(d.status) && !d.task_replies?.some(taskReplyPending);
+  const finishedRows = visibleRows.filter(d => !isRoutine(d) && isFinished(d));
+  const attentionRows = visibleRows.filter(d => !isRoutine(d) && !isFinished(d));
   const active = routineRows.some((d) => d.status !== 'done');
   const onlyEmail = routineRows.every((d) => d.executor_prefix === 'gmail');
   const activityLabel = active
@@ -177,7 +179,7 @@ export default function DelegatedWork({
     const compactDeveloper = hasDeveloperTarget(d) && onOpenConversation;
     const terminal = isTerminalDelegation(status);
     const update = d.reply_pending ? 'Preparing the result…' : status === 'awaiting_approval' ? 'Waiting for your approval.'
-      : status === 'running' ? updates.at(-1) || 'Working in the repository…' : label;
+      : status === 'running' ? updates.at(-1) || (compactDeveloper ? 'Working in the repository…' : 'Working…') : label;
     return (
       <li key={d.delegation_id} className="delegated-work-item">
         <div className={compactDeveloper ? 'developer-delegation-line' : 'delegated-work-head'}>
@@ -191,7 +193,9 @@ export default function DelegatedWork({
                 Open {d.target_bot_name || 'Developer Bot'}
               </button>
             </>
-          ) : <span className="delegated-work-target">{targetName(d)}</span>}
+          ) : <span role={isFinished(d) ? undefined : 'status'}>
+            <strong>{targetName(d)}</strong> · {update}
+          </span>}
           {terminal ? (
             // Every terminal row (done / failed / cancelled / rejected)
             // carries an actionable Done/Close control so the owner can
@@ -204,18 +208,9 @@ export default function DelegatedWork({
               aria-label={`Dismiss ${label.toLowerCase()} ${targetName(d)} delegation`}
               onClick={() => dismiss(d)}
             >{compactDeveloper ? 'Dismiss' : status === 'done' ? 'Done' : 'Close'}</button>
-          ) : !compactDeveloper && (
-            <span className={`delegated-work-status status-${status}`}>
-              {label}
-            </span>
-          )}
+          ) : null}
         </div>
         {d.taken_over ? <div className="delegated-work-task">Managed by Overwatcher</div> : null}
-        {!compactDeveloper && ['queued', 'running', 'awaiting_approval'].includes(status) && updates.length ? (
-          <div className="event-line event-progress" role="status" aria-live="polite">
-            {status === 'awaiting_approval' ? 'Waiting for your approval.' : updates.at(-1)}
-          </div>
-        ) : null}
         {!compactDeveloper && updates.length ? <details className="message-activity">
           <summary>Activity ({updates.length})</summary>
           {updates.map((text, index) => <div key={index} className="event-line">{text}</div>)}
@@ -327,10 +322,13 @@ export default function DelegatedWork({
   return (
     <section className="delegated-work" aria-label="Delegated work">
       {attentionRows.length > 0 ? (
-        <>
-          <div className="delegated-work-title">Delegated work</div>
-          <ul className="delegated-work-list">{attentionRows.map(renderRow)}</ul>
-        </>
+        <ul className="delegated-work-list">{attentionRows.map(renderRow)}</ul>
+      ) : null}
+      {finishedRows.length > 0 ? (
+        <details key={`${conversationId}-finished`} className="delegated-work-research">
+          <summary>Delegated activity · {finishedRows.length} finished</summary>
+          <ul className="delegated-work-list">{finishedRows.map(renderRow)}</ul>
+        </details>
       ) : null}
       {routineRows.length > 0 ? (
         <details key={conversationId} className="delegated-work-research">

@@ -281,10 +281,10 @@ export default function App() {
         ? [{ stage: targetActivity.progress_update }] : d.progress };
   });
   const deliveredNotices = new Set(messages.map(m => m.source_message_id || m.id));
-  const visibleDelegatedWork = currentDelegations.flatMap((d, index) => {
+  const visibleDelegatedWork = liveDelegations.flatMap(d => {
     if (!hasDeveloperTarget(d)) return [d];
     if (isTerminalActivity(d.status) && deliveredNotices.has(`delegation-${d.delegation_id}-result`)) return [];
-    return [liveDelegations[index]];
+    return [d];
   });
   const reviewBot = bots.find(bot => bot.id === activeBotId && (bot.repository_available === true
     || (bot.repository_available === undefined && bot.role?.id === 'developer')));
@@ -460,18 +460,6 @@ export default function App() {
             <Level6PreviewActions key={activeId} conversationId={activeId} messages={messages}
               onQueued={async id => { await refreshMessages(id); await refreshList({ silent: true }); }} />
           )}
-          <DelegatedWork
-            delegations={visibleDelegatedWork}
-            conversationId={activeId}
-            onRespondApproval={respondDelegatedApproval}
-            onApproveDelegated={approveDelegated}
-            onCancelTask={cancelDelegatedTask}
-            onReply={replyToResearch}
-            onTakeOver={!isGenerating && bots.some(bot => bot.id === activeBotId
-              && bot.coordinator && bot.manageable)
-              ? (taskId) => send(`Take over task ${taskId}`, [], [], null, activeId) : undefined}
-            onOpenConversation={selectConversation}
-          />
           {worksheetOpen ? <BudgetWorksheet key={activeId} refreshing={isGenerating} /> : <MessageList compact={kbotMode}
             messages={visibleMessages}
             conversationId={activeId}
@@ -484,7 +472,18 @@ export default function App() {
               await approveDelegatedTask(taskId);
               refreshMessages(activeId);
             }}
-            delegations={liveDelegations.filter(d => !hasDeveloperTarget(d))}
+            delegatedWork={visibleDelegatedWork.length > 0 && <DelegatedWork
+              delegations={visibleDelegatedWork}
+              conversationId={activeId}
+              onRespondApproval={respondDelegatedApproval}
+              onApproveDelegated={approveDelegated}
+              onCancelTask={cancelDelegatedTask}
+              onReply={replyToResearch}
+              onTakeOver={!isGenerating && bots.some(bot => bot.id === activeBotId
+                && bot.coordinator && bot.manageable)
+                ? (taskId) => send(`Take over task ${taskId}`, [], [], null, activeId) : undefined}
+              onOpenConversation={selectConversation}
+            />}
             onOpenConversation={selectConversation}
             onOpenBudgetWorksheet={openBudgetWorksheet}
             onReviewDeveloperChanges={reviewBot ? openWorkspaceReview : undefined}

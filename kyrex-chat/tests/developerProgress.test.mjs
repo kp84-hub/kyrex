@@ -16,11 +16,11 @@ const row = { delegation_id: 'progress', target_bot_id: 'dev', task_id: 'task',
 const render = props => act(async () => root.render(React.createElement(DelegatedWork,
   { conversationId: 'progress-chat', delegations: [row], ...props })));
 await render({});
-assert.equal(div.querySelector('[role="status"]').textContent, 'Running checks…');
+assert.equal(div.querySelector('[role="status"]').textContent, 'dev · Running checks…');
 assert.equal(div.querySelector('.message-activity').open, false);
 assert.equal(div.textContent.includes('MUST-NOT-DISPLAY'), false);
 await render({ delegations: [{ ...row, status: 'awaiting_approval' }] });
-assert.equal(div.querySelector('[role="status"]').textContent, 'Waiting for your approval.');
+assert.equal(div.querySelector('[role="status"]').textContent, 'dev · Waiting for your approval.');
 const instructions = 'Read-only investigation: inspect the progress flow. '.repeat(8);
 await render({ delegations: [{ ...row, text: instructions }] });
 assert.equal(div.querySelector('.delegated-task-details').open, false);

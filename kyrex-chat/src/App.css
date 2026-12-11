@@ -1388,15 +1388,11 @@ button:focus-visible,
 .bot-create .bot-config-field { display: grid; gap: 4px; margin-bottom: 12px; }
 .bot-create input, .bot-create select, .bot-create textarea { background: var(--bg-elevated); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 8px; font: inherit; width: 100%; box-sizing: border-box; }
 .bot-create .bot-config-hint { color: var(--text-dim); font-size: 12px; }
-/* Delegated work: a READ-ONLY status panel for Bot-to-Bot delegation. It has
-   no approve/cancel controls by design — approvals belong to the target task. */
-.delegated-work { margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-elevated); }
-.delegated-work-title { font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-dim); margin-bottom: 8px; }
+/* Delegation updates scroll with the conversation. Finished work is folded. */
+.delegated-work { max-width: 820px; margin: 4px auto; padding: 0 var(--pad-x); font-size: 13px; color: var(--text-dim); overflow-wrap: anywhere; }
 .delegated-work-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
-.delegated-work-item { border-top: 1px solid var(--border); padding-top: 8px; }
-.delegated-work-item:first-child { border-top: none; padding-top: 0; }
+.delegated-work-research > .delegated-work-list { margin-top: 6px; padding-inline-start: 12px; }
 .delegated-work-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
-.delegated-work-target { font-weight: 600; font-size: 13px; }
 .delegated-work-status { font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--text-dim); white-space: nowrap; }
 .delegated-work-status.status-done { color: var(--green, #3fb950); }
 .delegated-work-status.status-failed,
@@ -1415,35 +1411,10 @@ button:focus-visible,
 .delegated-task-replies textarea { min-height: 72px; resize: vertical; }
 .delegated-work-error { font-size: 12px; color: var(--red, #f85149); margin-top: 6px; }
 
-/* Keep delegated Gmail results and their Done/Close controls usable on phones.
-   Raw message ids can be one long token, so allow them to wrap instead of
-   expanding the chat column beyond the viewport. */
 @media (max-width: 560px) {
-  .delegated-work {
-    width: 100%;
-    min-width: 0;
-    max-height: 42vh;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-  }
-  .delegated-work-list,
-  .delegated-work-item {
-    min-width: 0;
-  }
   .delegated-work-head {
     flex-wrap: wrap;
     align-items: flex-start;
-  }
-  .delegated-work-target {
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-  .delegated-work-task,
-  .delegated-work-summary,
-  .delegated-work-error {
-    min-width: 0;
-    max-width: 100%;
-    overflow-wrap: anywhere;
   }
 }
 

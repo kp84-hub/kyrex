@@ -173,6 +173,52 @@ def test_yes_to_an_ordinary_level6_offer_prepares_then_waits_for_exact_approval(
     assert not chat._task_store().list_delegations(owner='alice')
 
 
+@pytest.mark.parametrize('message,offered', [
+    ('Could you fit me into the 8:30 AM at Level Six tomorrow?', False),
+    ('Count me in.', True),
+    ('I’m in if there’s room.', True),
+])
+def test_conversational_signup_uses_semantic_routing_and_exact_review(rig, monkeypatch, message, offered):
+    import booking_chat
+    conv = chat.get_conversation('alice', rig[0])
+    if offered:
+        chat._append_message('alice', conv, 'assistant',
+            'Level 6 has an 8:30 AM class tomorrow. Want me to book it?')
+        chat._write('alice', conv)
+    monkeypatch.setattr(choice, 'classify', _REAL_CLASSIFY)
+    classified = []
+    parse_json = booking_chat.model_json
+
+    async def model_json(provider, model, prompt, payload, cancel):
+        if 'current_reply' not in payload:
+            return await parse_json(provider, model, prompt, payload, cancel)
+        assert 'availability or current-booking question alone is a read' in prompt
+        assert payload['current_reply'] == message
+        assert payload['recent_studio_offer'] == ({'date': DAY, 'time': '08:30'} if offered else None)
+        classified.append(message)
+        return {'action': 'booking', 'evidence': message, 'reference_id': None}
+
+    monkeypatch.setattr(booking_chat, 'model_json', model_json)
+    answer = turn(rig, message, 'semantic-signup')[-1]['content']
+    assert 'Reply **yes**' in answer and DETAILS['trainer_name'] in answer
+    assert classified == [message] and rig[1]['calls'] and not rig[1]['posts']
+    assert all(c['details']['date'] == DAY and c['details']['time'] == '08:30' for c in rig[1]['calls'])
+
+
+def test_semantic_class_availability_question_does_not_start_preparation(rig, monkeypatch):
+    conv = chat.get_conversation('alice', rig[0])
+    question = 'Is there room at Level Six tomorrow at 8:30 AM?'
+    assert choice.candidate(question, conv)
+
+    async def availability(*args):
+        return {'action': 'none', 'evidence': question}
+
+    monkeypatch.setattr(choice, 'classify', availability)
+    decision = asyncio.run(choice.resolve('alice', conv, question, None, chat._WORKSPACE_UNSET))
+    assert decision['action'] == 'none'
+    assert not rig[1]['posts'] and not rig[1]['calls']
+
+
 @pytest.mark.parametrize('offer', [
     'Level 6 is at 8:30 AM tomorrow. Want me to add it to your calendar?',
     'Do you want me to book Level 6 or put the 8:30 AM class on your calendar?',

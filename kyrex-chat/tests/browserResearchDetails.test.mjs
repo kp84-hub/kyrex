@@ -12,12 +12,15 @@ await act(async () => root.render(React.createElement(DelegatedWork, {
   }, { delegation_id: 'calendar', target_bot_id: 'calendar', status: 'done',
     text: 'calendar: today', result_summary: 'Two calendar events' }],
 })));
-const details = div.querySelector('details');
-assert.ok(details);
-assert.equal(details.open, false);
+const [finished, research] = div.querySelectorAll('.delegated-work > details');
+assert.equal(finished.open, false);
+assert.equal(finished.querySelector('summary').textContent, 'Delegated activity · 1 finished');
+assert.match(finished.textContent, /Two calendar events/);
+assert.equal(research.open, false);
+assert.equal(research.querySelector('summary').textContent, 'Research activity · 1 check');
+const details = research.querySelector('details');
 assert.equal(details.querySelector('summary').textContent, 'Research details');
 assert.match(details.textContent, /Event evidence/);
 assert.ok(details.querySelector('.delegated-work-task'));
-assert.match(div.querySelectorAll('.delegated-work-item')[1].textContent, /Two calendar events/);
 await act(async () => root.unmount());
-console.log('Browser research is collapsed; Calendar receipts remain visible: passed');
+console.log('Research details and finished Calendar receipts remain available in collapsed activity: passed');

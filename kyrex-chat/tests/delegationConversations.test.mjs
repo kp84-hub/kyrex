@@ -20,13 +20,17 @@ const row = { delegation_id: 'delegation', task_id: 'existing-task', target_bot_
   target_bot_name: 'Developer Bot', executor_prefix: 'developer', parent_conversation_id: 'chief-chat',
   target_conversation_id: 'dev-chat', text: 'Inspect the progress flow', status: 'running',
   progress: [{ stage: 'Inspecting the relevant files…', event_id: 1 }] };
+const failedCalendar = Array.from({ length: 3 }, (_, index) => ({
+  delegation_id: `old-calendar-${index}`, target_bot_id: 'calendar', target_bot_name: 'Calendar Bot',
+  executor_prefix: 'calendar', status: 'failed', reply_pending: true, target_conversation_id: 'calendar-chat',
+}));
 const result = 'Recommendation: relay the target progress.\n\n' + 'Full technical evidence. '.repeat(80);
 globalThis.fetch = async (url, options = {}) => {
   if (url === '/api/chat/onboarding') return response({ required: false, step: 'ready' });
   if (options.method === 'POST') posts.push(url);
   if (url === '/api/bots/chief/conversation') return response({conversation_id:'chief-chat',bot_id:'chief'});
   if (url.startsWith('/api/delegations')) {
-    if (url.includes('chief-chat')) { discovered = true; return response({ delegations: [row], relayed: [] }); }
+    if (url.includes('chief-chat')) { discovered = true; return response({ delegations: [row, ...failedCalendar], relayed: [] }); }
     return response({ delegations: [], relayed: [] });
   }
   if (url === '/api/conversations') {
@@ -64,6 +68,12 @@ try {
   assert.match(div.querySelector('.sidebar').textContent, /Developer Bot/);
   assert.equal(div.querySelector('.conversation-item[aria-current="true"] .conversation-title').textContent, 'The Overwatcher');
   assert.match(div.querySelector('.developer-delegation-line').textContent, /Developer Bot · Inspecting the relevant files/);
+  const activity = div.querySelector('.message-list .delegated-work');
+  assert.ok(activity, 'delegation updates scroll with the transcript');
+  const finished = activity.querySelector('details');
+  assert.equal(finished.querySelector('summary').textContent, 'Delegated activity · 3 finished');
+  assert.equal(finished.open, false, 'old failures occupy one collapsed line');
+  assert.equal(finished.querySelectorAll('.delegated-chat-link').length, 3, 'chat links stay available inside activity');
   assert.equal(div.querySelector('.overwatcher-progress'), null, 'the parent shows one live status line');
   assert.equal(sources.filter(s => !s.closed).length, 1, 'both chats share the task stream');
   const source = sources.find(s => !s.closed);
