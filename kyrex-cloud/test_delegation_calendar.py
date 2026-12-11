@@ -82,6 +82,19 @@ def _provider(monkeypatch):
 
 # ── 1. normalization + no repo URL ─────────────────────────────────────
 
+def test_level6_studio_signup_cannot_create_a_delegated_calendar_task(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    chief = _register(monkeypatch, tmp_path, "chief", owner="alice", policy=COORD_POLICY)
+    _register(monkeypatch, tmp_path, "calendar", owner="alice", policy=serve.calendar_preset_policy())
+
+    with pytest.raises(delegation.DelegationError, match="native Glofox review"):
+        delegation.submit_delegation(
+            "alice", chief, "calendar", "Please book today's 8:30 AM Level 6 class through Glofox.",
+            store=store)
+    assert not store.list_tasks()
+    assert not store.list_delegations(owner="alice")
+
+
 def test_delegated_calendar_intent_routes_to_the_calendar_executor(
         tmp_path, monkeypatch):
     store = _store(tmp_path)

@@ -148,6 +148,57 @@ def turn(rig, text, request_id=None, owner='alice', cancel=None):
     return asyncio.run(run())
 
 
+def test_yes_to_an_ordinary_level6_offer_prepares_then_waits_for_exact_approval(rig, monkeypatch):
+    def no_delegation(*args, **kwargs):
+        pytest.fail('A supported Level 6 signup must not delegate to Calendar.')
+    monkeypatch.setattr(chat.delegation, 'submit_delegation', no_delegation)
+    conv = chat.get_conversation('alice', rig[0])
+    chat._append_message('alice', conv, 'user', 'What is the Level 6 class tomorrow?')
+    chat._append_message('alice', conv, 'assistant',
+        "Level 6 lists an 8:30 AM class tomorrow. Do you want me to book it?")
+    chat._write('alice', conv)
+
+    preview = turn(rig, 'Yes.', 'accept-offer')[-1]
+    assert preview['status'] == 'complete' and 'Reply **yes**' in preview['content'], preview
+    assert DETAILS['trainer_name'] in preview['content']
+    assert not rig[1]['posts']
+    assert {spec['stage'] for spec in rig[1]['calls']} == {'prepare'}
+    assert all(spec['details']['date'] == DAY and spec['details']['time'] == '08:30'
+               for spec in rig[1]['calls'])
+    assert turn(rig, 'Yes.', 'accept-offer')[-1]['content'] == preview['content']
+    assert not rig[1]['posts']
+
+    confirmed = turn(rig, 'yes', 'approve-exact-class')[-1]
+    assert 'Glofox confirmed' in confirmed['content'] and rig[1]['posts'] == 1
+    assert not chat._task_store().list_delegations(owner='alice')
+
+
+@pytest.mark.parametrize('offer', [
+    'Level 6 is at 8:30 AM tomorrow. Want me to add it to your calendar?',
+    'Do you want me to book Level 6 or put the 8:30 AM class on your calendar?',
+    'Level 6 is at 8:30 AM tomorrow. Do you want me to book dinner?',
+    'Glofox confirmed your Level 6 booking for tomorrow at 8:30 AM.',
+])
+def test_plain_yes_requires_one_specific_studio_signup_offer(offer):
+    from workout_action_choice import accepted_studio_offer
+    now = datetime.now(ZoneInfo('America/New_York'))
+    conv = {'messages': [{'role': 'assistant', 'content': offer, 'created_at': now.isoformat()}]}
+    assert accepted_studio_offer('Yes.', conv, now=now) is None
+
+
+@pytest.mark.parametrize('clock, expected', [('8:30', '08:30'), ('9:30', None)])
+def test_studio_offer_matches_a_shorthand_time_to_the_saved_routine(monkeypatch, clock, expected):
+    import workout_morning_chat as morning
+    now = datetime.now(ZoneInfo('America/New_York'))
+    monkeypatch.setattr(morning, 'saved_time', lambda owner, day: '08:30')
+    conv = {'messages': [{
+        'role': 'assistant', 'created_at': now.isoformat(),
+        'content': f'Do you want me to book your usual {clock} class at Level 6 today?',
+    }]}
+    offer = choice.accepted_studio_offer('Yes.', conv, owner='alice', now=now)
+    assert offer == {'date': now.date().isoformat(), **({'time': expected} if expected else {})}
+
+
 def test_trainer_followup_uses_booking_class_source_without_models_or_new_chats(rig, monkeypatch):
     review(rig)
     turn(rig, 'yes', 'confirm')
