@@ -2410,6 +2410,10 @@ def _recover_finished_bot_task_messages(user: str, conv: dict) -> dict:
             cleanup_ref = _gmail_cleanup_reference(user,conv,task)
             if cleanup_ref and not any(m.get('gmail_cleanup')==cleanup_ref for m in conv.get('messages',[])):
                 message['gmail_cleanup'] = cleanup_ref
+            if task.get('executor_prefix') == 'gmail_forwarding':
+                ref = {'id': task_id}
+                if not any(m.get('gmail_forwarding') == ref for m in conv.get('messages', [])):
+                    message['gmail_forwarding'] = ref
             message.update(_developer_presentation(_task_store(), task))
             result = task.get("result")
             if isinstance(result, str):
@@ -2632,6 +2636,7 @@ def _conversation_activity(user: str, conversation_id: str) -> Optional[dict]:
             "task_id": task.get("task_id"),
             "text": {
                 'gmail_cleanup': 'Review email cleanup',
+                'gmail_forwarding': 'Review Gmail forwarding',
                 'home_assistant': 'Check the Home Assistant switch',
             }.get(task.get('executor_prefix'), str(task.get('task_text') or '')[:_ACTIVITY_TEXT_LIMIT]),
         }
@@ -4017,6 +4022,13 @@ def _project_active_task_messages(user, conv):
     for task in tasks:
         if task.get("status") not in _ACTIVE_STATUSES:
             continue
+        if task.get('executor_prefix') == 'gmail_forwarding':
+            ref = {'id': task['task_id']}
+            if not any(m.get('gmail_forwarding') == ref for m in messages):
+                messages.append({'id': f'task-{task["task_id"]}-result', 'role': 'assistant',
+                    'content': 'Review Gmail forwarding', 'created_at': task.get('created_at'),
+                    'durable_active': True, 'gmail_forwarding': ref})
+            continue
         cleanup_ref = _gmail_cleanup_reference(user,conv,task)
         if cleanup_ref:
             if not any(m.get('gmail_cleanup')==cleanup_ref for m in messages):
@@ -5124,6 +5136,14 @@ async def stream_chat(
     dev_action = None
     if not fitness_read_only and not image_ids and can_delegate:
         dev_action = developer_requests.action(user_content, conv.get('messages', []))
+    import gmail_forwarding_chat
+    forwarding_intent = (gmail_forwarding_chat.intent(user_content)
+                         if not fitness_read_only and not image_ids and not dev_action else None)
+    if forwarding_intent is not None:
+        async for frame in gmail_forwarding_chat.stream(sys.modules[__name__], user, conv, user_content,
+                forwarding_intent, request_id, cancel_event, workspace_id):
+            yield frame
+        return
     import gmail_cleanup_chat
     cleanup_target = (gmail_cleanup_chat.target(user_content, conv)
                       if not fitness_read_only and not image_ids and not dev_action else None)

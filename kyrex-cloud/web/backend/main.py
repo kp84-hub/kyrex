@@ -956,6 +956,8 @@ import budget_worksheet_api
 app.include_router(budget_worksheet_api.router)
 import gmail_cleanup_api
 app.include_router(gmail_cleanup_api.router)
+import gmail_forwarding_api
+app.include_router(gmail_forwarding_api.router)
 import voice_api
 app.include_router(voice_api.router)
 import android_chat_api

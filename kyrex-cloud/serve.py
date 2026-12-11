@@ -1223,6 +1223,7 @@ def canonical_gmail_task(text: str) -> str | None:
 # supplies this; the host looks it up. Unknown ops are denied upstream.
 OPERATION_TIERS: dict[str, int] = {
     "mail:trash": 1,
+    "mail:forward": 1,
     "budget:read": 0,
     "maps:read": 0,
     "web:search": 0,
@@ -4862,6 +4863,8 @@ STATUS_LABELS = {
 
 
 def format_result(result: dict) -> str:
+    if result.get("mode") == "gmail_forwarding":
+        return str(result.get("final_response") or "")
     if result.get("mode") == "browser_read" and result.get("status") == "no_changes":
         # Keep the beginning of a read (often the requested address/time) and
         # the actual post-redirect source supplied by the host. No screenshot
@@ -5084,6 +5087,11 @@ def run_task(chat_id, repo_url, task_text, executor_prefix="repo",
             from rift_sandbox import run_task as run_sandbox_test
             run_sandbox_test(ctx, str(chat_id), task_text, task_id, conversation_id,
                              on_progress, on_result)
+            return
+        if executor_prefix == 'gmail_forwarding':
+            from gmail_forwarding import run as run_forwarding
+            run_forwarding(ctx, str(chat_id), task_text, task_id, send, on_result=on_result,
+                           on_approval=on_approval, on_approval_resolved=on_approval_resolved)
             return
         if executor_prefix == 'gmail_cleanup':
             from gmail_cleanup import run as run_cleanup

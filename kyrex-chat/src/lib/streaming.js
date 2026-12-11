@@ -59,6 +59,7 @@ export async function consumeStream(stream, handlers = {}) {
           ...(event.sleep_report ? { sleep_report: event.sleep_report } : {}),
           ...(event.email_draft ? { email_draft: event.email_draft } : {}),
           ...(event.gmail_cleanup ? { gmail_cleanup: event.gmail_cleanup } : {}),
+          ...(event.gmail_forwarding ? { gmail_forwarding: event.gmail_forwarding } : {}),
           ...(event.browser_visit ? { browser_visit: event.browser_visit } : {}),
           ...(event.maps_route ? { maps_route: event.maps_route } : {}),
           ...(event.budget_worksheet ? { budget_worksheet: event.budget_worksheet } : {}),

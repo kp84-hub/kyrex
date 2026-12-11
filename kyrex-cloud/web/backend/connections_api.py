@@ -442,6 +442,13 @@ def google_callback(request: Request):
         ), status_code=200)
 
     try:
+        if state.startswith('forward_'):
+            import gmail_forwarding
+            gmail_forwarding.complete(state, code, _configured_redirect_uri(), exchange_override)
+            return HTMLResponse(_redirect_page(
+                'Gmail forwarding connected',
+                'Return to Connections in Kyrex Chat to see your verified forwarding addresses.'),
+                status_code=200)
         if state.startswith('trash_'):
             import gmail_cleanup
             try:
