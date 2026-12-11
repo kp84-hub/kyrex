@@ -45,7 +45,7 @@ jobs:
           ./tests/delegatedLiveProgress.test.mjs
           ./tests/liveActivityProgress.test.mjs ./tests/activeWork.test.mjs
           ./tests/delegationConversations.test.mjs
-          ./tests/workoutPreviewSend.test.mjs ./tests/messagesSend.test.mjs ./tests/emailSend.test.mjs
+          ./tests/workoutPreviewSend.test.mjs ./tests/messagesSend.test.mjs ./tests/emailSend.test.mjs ./tests/linkedinPost.test.mjs
           ./tests/level6PreviewRunNow.test.mjs
           ./tests/emailInboxConnection.test.mjs ./tests/emailAccountsConnection.test.mjs ./tests/connectionsHub.test.mjs ./tests/connectionsConsent.test.mjs
           ./tests/remoteMCP.test.mjs ./tests/composioApps.test.mjs

@@ -5,6 +5,7 @@ import { sanitizeAssistantText } from '../lib/sanitize.js';
 import BrowserVisitCard from './BrowserVisitCard.jsx';
 import MessageSendCard from './MessageSendCard.jsx';
 import EmailDraftCard from './EmailDraftCard.jsx';
+import LinkedInPostCard from './LinkedInPostCard.jsx';
 import { GmailCleanupCard } from './GmailCleanup.jsx';
 import EventSuggestionCard from './EventSuggestionCard.jsx';
 import MessageDraftCard from './MessageDraftCard.jsx';
@@ -205,6 +206,7 @@ export default function Message({ message, conversationId, onRetry, isLastAssist
         {!isUser && /^bv-[a-f0-9]{24}$/.test(message.browser_visit || '')
           ? <BrowserVisitCard reference={message.browser_visit} /> : null}
         {!isUser && message.email_draft?.id ? <EmailDraftCard id={message.email_draft.id} /> : null}
+        {!isUser && message.linkedin_post?.id ? <LinkedInPostCard id={message.linkedin_post.id} /> : null}
         {!isUser && message.gmail_cleanup?.id ? <GmailCleanupCard id={message.gmail_cleanup.id} /> : null}
         {!isUser && message.calendar_suggestion?.id ? <EventSuggestionCard id={message.calendar_suggestion.id} onResolved={setResolvedSuggestion} /> : null}
         {!isUser && !message.streaming && isLastAssistant && onRouteFromHere
