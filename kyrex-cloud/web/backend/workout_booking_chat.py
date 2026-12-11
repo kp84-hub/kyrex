@@ -254,10 +254,18 @@ REFRESH_OPTIONS = re.compile(
     r'|refresh(?: the)? (?:class |booking )?options'
     r"|(?:(?:let'?s|let us|(?:can|could) (?:we|you)) )?try(?: the (?:portal|booking))? again"
     r'|retry(?: the booking)?)[.!?]?', re.I)
+CLASS_RETRY = re.compile(
+    r"(?:please )?(?:(?:let'?s|let us|(?:can|could) (?:we|you)) )?"
+    r"(?:try (?:to )?)?(?:book(?:ing)?|reserv(?:e|ing)) (?:my|the|that|this) "
+    r"(?:class|glass|workout) again(?:,? (?:shall we|please))?[.!?]*", re.I)
+
+
+def class_retry_command(text):
+    return CLASS_RETRY.fullmatch(' '.join(booking_text(text).split())) is not None
 
 
 def retry_command(text):
-    return REFRESH_OPTIONS.fullmatch(booking_text(text)) is not None
+    return REFRESH_OPTIONS.fullmatch(booking_text(text)) is not None or class_retry_command(text)
 
 
 def refresh_entry(conv):

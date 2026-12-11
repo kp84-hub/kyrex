@@ -593,7 +593,10 @@ def test_fresh_options_reuses_absolute_class_and_never_enters_research_or_reuses
     assert len(chat.list_conversations('alice')) == 1
 
 
-@pytest.mark.parametrize('retry', ['Check fresh options', 'Try again', 'Lets try again'])
+VOICE_BOOKING_RETRY = "Let's try to book that glass again, shall we?"
+
+
+@pytest.mark.parametrize('retry', ['Check fresh options', 'Try again', 'Lets try again', VOICE_BOOKING_RETRY])
 def test_refresh_cannot_retry_an_unknown_outcome_or_unrelated_context(rig, retry):
     review(rig)
     rig[1]['outcome'] = 'unknown'
@@ -607,6 +610,44 @@ def test_refresh_cannot_retry_an_unknown_outcome_or_unrelated_context(rig, retry
     chat._append_message('alice', conv, 'user', 'Show my email')
     assert not flow.refresh_requested(retry, conv)
     assert not flow.refresh_requested(retry, {'messages': []})
+
+
+@pytest.mark.parametrize('previous', ['offer', 'direct'])
+def test_spoken_retry_recovers_the_class_after_a_generic_booking_failure(rig, monkeypatch, previous):
+    def forbidden(*args, **kwargs):
+        pytest.fail('Retry reached Calendar or the generic Chat engine')
+    monkeypatch.setattr(chat.delegation, 'submit_delegation', forbidden)
+    monkeypatch.setattr(chat, '_get_engine_session', forbidden)
+    conv = chat.get_conversation('alice', rig[0])
+    if previous == 'offer':
+        chat._append_message('alice', conv, 'assistant',
+            'Your Level 6 8:30 AM class is tomorrow. Want me to book it?')
+        chat._append_message('alice', conv, 'user', 'Yes.')
+    else:
+        chat._append_message('alice', conv, 'user', 'Book my Level 6 workout tomorrow at 8:30 AM.')
+    chat._append_message('alice', conv, 'assistant',
+        'The delegated booking failed. Try the portal yourself.')
+    chat._write('alice', conv)
+
+    preview = turn(rig, VOICE_BOOKING_RETRY, 'voice-retry')[-1]
+    assert 'Reply **yes**' in preview['content']
+    assert rig[1]['calls'] and not rig[1]['posts']
+    assert all(spec['stage'] == 'prepare' and spec['details']['date'] == DAY
+               and spec['details']['time'] == '08:30' for spec in rig[1]['calls'])
+    saved = chat.get_conversation('alice', rig[0])
+    assert saved['messages'][-2]['content'] == VOICE_BOOKING_RETRY
+    assert 'Glofox confirmed' in turn(rig, 'yes', 'approve-voice-retry')[-1]['content']
+    assert rig[1]['posts'] == 1
+
+
+def test_spoken_retry_without_recent_class_context_asks_a_question_without_opening_the_portal(rig):
+    conv = chat.get_conversation('alice', rig[0])
+    chat._append_message('alice', conv, 'user', 'Book my Level 6 workout tomorrow at 8:30 AM.')
+    chat._append_message('alice', conv, 'user', 'Show my email.')
+    chat._write('alice', conv)
+    response = turn(rig, VOICE_BOOKING_RETRY, 'missing-context')[-1]
+    assert response['content'] == choice.CLASS_DETAILS_QUESTION
+    assert not rig[1]['calls'] and not rig[1]['posts']
 
 
 @pytest.mark.parametrize('owner,conversation', [('bob', 'foreign'), ('alice', 'other-thread')])

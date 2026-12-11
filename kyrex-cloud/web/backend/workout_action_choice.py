@@ -134,6 +134,47 @@ def _retry_class_signup(text, conv):
     return None
 
 
+def _retry_studio_details(user, text, conv):
+    """Recover an exact owner-confirmed target when no native review was created."""
+    import workout_booking_chat as flow
+    import workout_morning_chat as morning
+
+    if not flow.retry_command(text):
+        return None
+    messages = conv.get('messages', [])
+    now = datetime.now(flow.glofox_api.BRANCH_TZ)
+    for index in range(len(messages) - 1, max(-1, len(messages) - 25), -1):
+        message = messages[index]
+        if message.get('role') != 'user':
+            continue  # A delegated result or error cannot set a class target.
+        previous = str(message.get('content') or '')
+        if flow.retry_command(previous):
+            continue
+        try:
+            created = datetime.fromisoformat(message['created_at'])
+        except (KeyError, TypeError, ValueError):
+            return None
+        if not created.tzinfo or not 0 <= (now - created).total_seconds() < TTL:
+            return None
+        if morning.accepts(previous):
+            earlier = {**conv, 'messages': messages[:index]}
+            if conv.get('bot_id'):
+                import chat_service as chat
+                offer = morning.booking_offer(chat._task_store(), user, {'id': conv['bot_id']}, earlier)
+                if offer:
+                    return offer
+            return accepted_studio_offer(previous, earlier, owner=user, now=now)
+        if (flow.starts(previous) and re.search(rf'\b{LEVEL6}\b', previous, re.I)
+                and re.search(r'\b(?:book|reserve|sign me up)\b', previous, re.I)
+                and re.search(r'\b(?:class|workout|spot|place)\b', previous, re.I)):
+            try:
+                return flow.explicit_details(previous, now=created.astimezone(now.tzinfo))
+            except (flow.WorkoutClarification, ValueError):
+                return {}
+        return None
+    return None
+
+
 def _studio_details_reply(text):
     import workout_booking_chat as flow
     return re.fullmatch(
@@ -241,10 +282,14 @@ async def classify(user, conv, text, cancel):
 async def resolve(user, conv, text, cancel, workspace_id):
     import chat_service as chat
     import workout_booking_chat as flow
-    if cancel is not None and cancel.is_set():
+    if (cancel is not None and cancel.is_set()) or flow.pending(conv):
         return None
+    prior = pending(conv)
     offer = accepted_studio_offer(text, conv, owner=user)
-    if offer is None and not candidate(text, conv):
+    if offer is None and not prior:
+        offer = _retry_studio_details(user, text, conv)
+    class_retry = flow.class_retry_command(text)
+    if offer is None and not class_retry and not candidate(text, conv):
         return None
     if conv.get('bot_id'):
         selected = chat.resolve_bot_for_user(user, conv['bot_id'])
@@ -254,7 +299,8 @@ async def resolve(user, conv, text, cancel, workspace_id):
             raise chat.ChatUnavailable('A Bot-bound class request cannot attach another workspace.')
     if offer is not None:
         return {'action': 'booking', 'sources': [text], 'force_start': True, 'class_details': offer}
-    prior = pending(conv)
+    if class_retry and not prior:
+        return {'action': 'clarify', 'question': CLASS_DETAILS_QUESTION, 'request': text}
     import workout_schedule_chat
     references = workout_schedule_chat.class_references(conv)
     destination = destination_reply(text) if prior else None
