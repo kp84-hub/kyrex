@@ -95,6 +95,7 @@ jobs:
           kyrex-cloud/web/backend/test_budget_watch.py
           kyrex-cloud/web/backend/test_budget_bank.py
           kyrex-cloud/web/backend/test_gmail_cleanup.py
+          kyrex-cloud/web/backend/test_gmail_forwarding.py
           kyrex-cloud/web/backend/test_chat_coordinator.py
       - name: Check account onboarding and provider isolation
         run: >-

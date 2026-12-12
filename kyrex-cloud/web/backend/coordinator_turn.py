@@ -11,7 +11,7 @@ import chat_service as chat
 
 WORKER_ID = f"chat-web-{uuid.uuid4().hex}"
 INTERRUPTED = "The Overwatcher reply was interrupted. Check this chat and its delegated work for any saved results."
-REPLY_CARDS = ('email_draft', 'workout_report', 'sleep_report', 'gmail_cleanup',
+REPLY_CARDS = ('email_draft', 'workout_report', 'sleep_report', 'gmail_cleanup', 'gmail_forwarding',
                'maps_route', 'budget_worksheet', 'browser_visit')
 _running = {}
 
