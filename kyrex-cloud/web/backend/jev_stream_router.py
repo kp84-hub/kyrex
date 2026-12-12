@@ -216,7 +216,8 @@ def _shared_tools(dev_bot, bot: dict) -> list[str]:
     return tools
 
 
-def _coordinator_target_hint(chat_service, dev_bot, user, bot, user_content, *, previous_requests=None):
+def _coordinator_target_hint(chat_service, dev_bot, user, bot, user_content, *,
+                             previous_requests=None, voice_reply=False):
     """Build one turn's routing hint without mutating request/session context.
 
     Roster/connection reads and the synchronous Jev HTTP request run together
@@ -228,7 +229,8 @@ def _coordinator_target_hint(chat_service, dev_bot, user, bot, user_content, *, 
     current_id = str(bot.get("id") or "").strip()
     decision = jev_routing.decide_bot_target(
         user_content, candidates, current_id, shared_tools=shared,
-        **({'previous_requests': previous_requests} if previous_requests else {}))
+        **({'previous_requests': previous_requests} if previous_requests else {}),
+        **({'voice_reply': True} if voice_reply else {}))
     selected_id = decision.get("selected_bot_id") or current_id
     selected_meta = next(
         (c for c in candidates if c.get("id") == selected_id), {})
@@ -241,6 +243,7 @@ def _coordinator_target_hint(chat_service, dev_bot, user, bot, user_content, *, 
         "source": decision.get("source"),
         "reason": decision.get("reason"),
         "confidence": decision.get("confidence"),
+        **({"voice_effort": decision["voice_effort"]} if decision.get("voice_effort") else {}),
         "shared_tools": shared,
         # Per-turn only; never persisted to routing telemetry.
         "request_text": str(user_content or "")[:4000],
@@ -1056,9 +1059,11 @@ def install(chat_service, dev_bot) -> None:
                              and developer_action(user_content, (conv or {}).get('messages', [])))
         import daily_reminder_chat
         fixed_reminder = not image_ids and daily_reminder_chat.requested(user_content, conv, request_id)
-        # Native specialist routes do not need a second routing decision.
+        from voice_progress import is_greeting
+        quick_greeting = voice_reply and is_greeting(user_content) and _is_coordinator(chat_service, bot or {})
+        # Native specialist routes and standalone voice greetings bypass remote routing.
         if bot is not None and not (fixed_fitness or fixed_vision or fixed_maps or fixed_development
-                                    or fixed_reminder):
+                                    or fixed_reminder or quick_greeting):
             from kyrex.conversation_policy import routing_dialogue
             # Only prior owner asks are needed for Bot/source routing. Full
             # assistant/tool results stay with the answering Bot. Private
@@ -1097,7 +1102,8 @@ def install(chat_service, dev_bot) -> None:
             if _is_coordinator(chat_service, bot):
                 decisions.append(asyncio.to_thread(
                     _coordinator_target_hint,
-                    chat_service, dev_bot, user, bot, user_content, **context_args))
+                    chat_service, dev_bot, user, bot, user_content, **context_args,
+                    **({'voice_reply': True} if voice_reply else {})))
             decision, *target_hints = await asyncio.gather(*decisions)
             selected = decision.get("selected_route")
             if selected == "engine" and fallback in {"repo", "browser"}:
@@ -1105,6 +1111,8 @@ def install(chat_service, dev_bot) -> None:
 
             if target_hints:
                 bot_target_hint = target_hints[0]
+        if voice_reply and bot_target_hint and bot_target_hint.get("voice_effort"):
+            yield {"type": "voice_effort", "effort": bot_target_hint["voice_effort"]}
 
         route_token = _route_hint.set(route_hint)
         bot_token = _bot_target_hint.set(bot_target_hint)

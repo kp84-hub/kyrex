@@ -12,6 +12,7 @@ from kyrex.conversation_policy import strip_tool_call_markers
 import chat_service
 import chat_api
 import voice_approval
+from voice_progress import VoiceProgress
 from chat_api import _drive_stream, _with_chat_keepalive
 from voice_devices import VoiceDevices
 from voice_speech import VoiceSpeech, SpeechError
@@ -303,11 +304,19 @@ async def chat(request: Request):
                        else {'type': 'status', 'status': 'complete', 'content': voice_approval.NO_REVIEW})
                 return
             delegated = False
+            progress = VoiceProgress(text)
             async for frame in source:
-                if frame.get('type') == 'delta':
-                    # Keep progress events, but let every voice client speak
-                    # only after the turn has a final reply or review.
+                if frame.get('type') == 'voice_effort':
+                    progress.detailed |= frame.get('effort') == 'detailed'
                     continue
+                if frame.get('type') == 'delta':
+                    continue  # Provisional model text is never spoken.
+                if frame.get('type') == 'progress':
+                    payload = dict(frame.get('payload') or {})
+                    payload.pop('speech', None)
+                    if commentary := progress.presentation(payload):
+                        payload['speech'] = commentary
+                    frame = {**frame, 'payload': payload}
                 if frame.get('type') == 'delegation':
                     delegated = True
                 if frame.get('type') == 'approval_request' and frame.get('tier') == 2:

@@ -4,6 +4,8 @@ import asyncio
 import chat_service
 import delegation
 from task_store import NONTERMINAL_STATUSES
+from job_contracts import JobContractError, contract_for_task
+from overwatcher_workflow import is_browser_read_task
 
 APPROVE = {'approve', 'approve this request', 'confirm approval'}
 REVIEW = 'review approval'
@@ -33,6 +35,18 @@ def pending(store, owner, cid, task_id, approval_id=None):
     return row
 
 
+def could_wait_for_review(task):
+    """Fixed reads cannot enter the worker's action approval flow."""
+    if not task or task.get('status') not in NONTERMINAL_STATUSES:
+        return False
+    if is_browser_read_task(task):
+        return False
+    try:
+        return contract_for_task(task.get('executor_prefix'), task.get('task_text')) is None
+    except JobContractError:
+        return True
+
+
 async def find(store, owner, cid, cancel, *, turn=None):
     records = store.list_delegations(owner=owner, parent_conversation_id=cid, parent_task_id=turn,
                                     task_status='awaiting_approval' if turn is None else None, limit=100)
@@ -50,7 +64,7 @@ async def find(store, owner, cid, cancel, *, turn=None):
         if reviews:
             return reviews[0]
         if (turn is None or asyncio.get_running_loop().time() >= deadline
-                or not any(store.status(task_id) in NONTERMINAL_STATUSES for task_id in tasks)):
+                or not any(could_wait_for_review(store.get(task_id)) for task_id in tasks)):
             return None
         await asyncio.sleep(.25)
     return None
