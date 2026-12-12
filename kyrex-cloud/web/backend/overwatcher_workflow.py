@@ -35,6 +35,7 @@ def follow_browser_read(chat, bot_service, session, frame, submitted):
     started = time.monotonic()
     deadline = started + min(WAIT_SECONDS, max(0.0, remaining))
     cancelled = getattr(session, "_browser_follow_cancel", None)
+    progress = getattr(session, "_chat_progress", None)
     try:
         store = chat._task_store()
         while True:
@@ -64,6 +65,9 @@ def follow_browser_read(chat, bot_service, session, frame, submitted):
                 return view
             if time.monotonic() >= deadline:
                 return submitted
+            if callable(progress):
+                progress("Checking the source page…")
+                progress = None
             time.sleep(POLL_SECONDS)
     except Exception:
         # A convenience wait must never turn a successful submission into a

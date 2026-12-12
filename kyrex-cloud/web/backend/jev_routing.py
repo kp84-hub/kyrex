@@ -316,6 +316,7 @@ def _bot_result(
     model: str | None = None,
     available_bot_ids: Iterable[str] = (),
     shared_tools: Iterable[str] = (),
+    voice_effort: str | None = None,
 ) -> dict:
     selected = selected_bot_id or fallback_bot_id
     record = {
@@ -331,6 +332,8 @@ def _bot_result(
         "available_bot_ids": sorted(set(available_bot_ids)),
         "shared_tools": sorted(set(str(t) for t in shared_tools if str(t))),
     }
+    if voice_effort:
+        record["voice_effort"] = voice_effort
     _append(record)
     return record
 
@@ -344,6 +347,7 @@ def decide_bot_target(
     client: JevClient | None = None,
     enabled: bool | None = None,
     previous_requests=None,
+    voice_reply=False,
 ) -> dict:
     """Choose WHICH Bot receives a coordinator turn; do not solve the task.
 
@@ -438,9 +442,27 @@ def decide_bot_target(
             "criteria": criteria,
         },
     }
+    if voice_reply:
+        questions["target"]["instructions"] += (
+            " For voice, keep conversational questions and routine single lookups with the "
+            "current Bot when it has suitable tools. Choose a specialist when the source "
+            "requires it. A short question about live availability can still need a browser."
+        )
+        questions["voice_effort"] = {
+            "type": "choice",
+            "instructions": (
+                "Classify the amount of work requested in this voice turn. Use the most "
+                "recent relevant owner request when the new message is a follow-up. "
+                "This choice controls reply length and progress presentation only."
+            ),
+            "criteria": {
+                "quick": "A brief answer, a single clear fact or a routine single-source lookup.",
+                "detailed": "A comparison, multi-source verification, a multi-step task, or a requested detailed analysis.",
+            },
+        }
     state = {
         "request": str(request_text or "")[:4000],
-        "surface": "Kyrex Chat",
+        "surface": "Kyrex Voice" if voice_reply else "Kyrex Chat",
         "routing_only": True,
         "available_bot_ids": list(bot_ids),
         "shared_tools": tools,
@@ -462,7 +484,16 @@ def decide_bot_target(
             fallback_bot_id=fallback, source="deterministic",
             reason="jev_exception", available_bot_ids=bot_ids, shared_tools=tools)
 
-    answer = ((decision.get("answers") or {}).get("target") or {})
+    answers = decision.get("answers") or {}
+    voice_effort = None
+    if voice_reply:
+        response = answers.get("voice_effort") or {}
+        if isinstance(response, dict):
+            confidence = response.get("confidence")
+            choice = response.get("choice")
+            if choice in ("quick", "detailed") and type(confidence) in (float, int) and .65 <= confidence <= 1:
+                voice_effort = choice
+    answer = answers.get("target") or {}
     jev_bot_id = _safe_text(answer.get("choice"), 256)
     confidence = answer.get("confidence")
     confidence = float(confidence) if isinstance(confidence, (int, float)) else 0.0
@@ -473,7 +504,7 @@ def decide_bot_target(
             fallback_bot_id=fallback, source="deterministic",
             reason="illegal_bot", jev_bot_id=jev_bot_id or None,
             confidence=confidence, model=model, available_bot_ids=bot_ids,
-            shared_tools=tools)
+            shared_tools=tools, voice_effort=voice_effort)
 
     min_conf = _float_env(
         "KYREX_JEV_BOT_MIN_CONFIDENCE",
@@ -484,10 +515,10 @@ def decide_bot_target(
             fallback_bot_id=fallback, source="deterministic",
             reason="low_confidence", jev_bot_id=jev_bot_id,
             confidence=confidence, model=model, available_bot_ids=bot_ids,
-            shared_tools=tools)
+            shared_tools=tools, voice_effort=voice_effort)
 
     return _bot_result(
         fallback_bot_id=fallback, selected_bot_id=jev_bot_id,
         source="jev", reason="accepted", jev_bot_id=jev_bot_id,
         confidence=confidence, model=model, available_bot_ids=bot_ids,
-        shared_tools=tools)
+        shared_tools=tools, voice_effort=voice_effort)

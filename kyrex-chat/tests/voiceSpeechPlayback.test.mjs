@@ -225,3 +225,53 @@ test('oversized audio still stops before decode or playback', async () => {
   assert.deepEqual(f.errors, ['Reply audio was too large. Read it in voice chat.']);
   assert.equal(f.calls.filter(url => url.endsWith('/chat')).length, 1);
 });
+
+test('a trusted detailed update speaks while Chat is still waiting and yields to the final reply', async () => {
+  let send;
+  const chatStream = new ReadableStream({ start(controller) {
+    send = event => controller.enqueue(new TextEncoder().encode('data: ' + JSON.stringify(event) + '\n\n'));
+  } });
+  const f = fixture({ chatStream, holdPlayback: true });
+  const run = f.run();
+  await until(() => f.client.phase === 'working');
+  send({ type: 'delta', content: '[called tools: delegation_status]' });
+  send({ type: 'progress', payload: { stage: 'Searching the web…', speech: 'I’m looking up relevant sources.' } });
+  await until(() => f.played.length === 1);
+  assert.equal(f.client.phase, 'working');
+  send({ type: 'done', content: 'I found three options.' });
+  await until(() => f.parts.length === 2);
+  assert.equal(f.played.length, 1, 'the final audio is prepared without interrupting the sentence');
+  f.finishPlayback();
+  await until(() => f.played.length === 2);
+  f.finishPlayback();
+  await run;
+  assert.deepEqual(f.parts, ['I’m looking up relevant sources.', 'I found three options.']);
+  assert.deepEqual(f.errors, []);
+});
+
+test('slow commentary synthesis never holds up a ready answer', async () => {
+  let send;
+  const chatStream = new ReadableStream({ start(controller) {
+    send = event => controller.enqueue(new TextEncoder().encode('data: ' + JSON.stringify(event) + '\n\n'));
+  } });
+  const f = fixture({ chatStream });
+  const fetch = f.client.fetcher;
+  let signal;
+  f.client.fetcher = async (url, options) => {
+    if (url.endsWith('/speech') && JSON.parse(options.body).text === 'I’m checking the source directly.') {
+      signal = options.signal;
+      await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    }
+    return fetch(url, options);
+  };
+  const run = f.run();
+  await until(() => f.client.phase === 'working');
+  send({ type: 'progress', payload: { stage: 'Checking the source page…', speech: 'I’m checking the source directly.' } });
+  await until(() => !!signal);
+  send({ type: 'done', content: 'The source confirmed it.' });
+  await run;
+  assert.equal(signal.aborted, true);
+  assert.deepEqual(f.parts, ['The source confirmed it.']);
+  assert.equal(f.played.length, 1);
+  assert.deepEqual(f.errors, []);
+});

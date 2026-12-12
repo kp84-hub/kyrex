@@ -264,3 +264,42 @@ def test_fixed_fitness_route_does_not_start_jev_work(chat, monkeypatch):
     monkeypatch.setattr(jev_routing, "decide_bot_target", unexpected)
     asyncio.run(consume(service, fitness_read_only=True))
     assert observed[0]["hint"] is None
+
+
+def test_voice_greeting_skips_jev_but_still_executes_native_chat(chat, monkeypatch):
+    service, observed, _, _ = chat
+
+    def forbidden(*args, **kwargs):
+        pytest.fail('A standalone greeting has no remote routing ambiguity')
+
+    monkeypatch.setattr(jev_routing, 'decide_route', forbidden)
+    monkeypatch.setattr(jev_routing, 'decide_bot_target', forbidden)
+
+    async def greeting():
+        return [frame async for frame in service.stream_chat(
+            'alice', 'alice-conversation', 'Good morning, Kyrex!', voice_reply=True)]
+
+    frames = asyncio.run(greeting())
+    assert [frame['type'] for frame in frames] == ['status']
+    assert len(observed) == 1 and observed[0]['hint'] is None
+
+
+def test_voice_detail_classification_shares_one_jev_decision_with_routing(chat, monkeypatch):
+    service, observed, _, _ = chat
+    requests = []
+
+    def decide(state, questions):
+        requests.append((state, questions))
+        return {'answers': {'target': {'choice': 'alice-mail', 'confidence': 0.9},
+                            'voice_effort': {'choice': 'detailed', 'confidence': 0.85}}}
+
+    monkeypatch.setenv('KYREX_JEV_ROUTING', '1')
+    monkeypatch.setenv('TYPESAFE_API_KEY', 'offline-fixture-key')
+    monkeypatch.delenv('KYREX_JEV_ROUTER_URL', raising=False)
+    monkeypatch.setattr(jev_routing, '_active_jev_client', lambda **kwargs: SimpleNamespace(decide=decide))
+    frames = asyncio.run(consume(service, voice_reply=True))
+    assert len(requests) == 1
+    assert requests[0][0]['surface'] == 'Kyrex Voice'
+    assert set(requests[0][1]) == {'target', 'voice_effort'}
+    assert observed[0]['hint']['selected_bot_id'] == 'alice-mail'
+    assert frames[0] == {'type': 'voice_effort', 'effort': 'detailed'}

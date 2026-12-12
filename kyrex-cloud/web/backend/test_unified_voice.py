@@ -7,6 +7,7 @@ import io
 import json
 import sqlite3
 import threading
+from types import SimpleNamespace
 import wave
 import time
 import pytest
@@ -54,7 +55,8 @@ def test_voice_delivers_progress_and_only_the_speakable_final_reply(client, monk
 
     async def stream(*args, **kwargs):
         yield {'type': 'delta', 'content': 'Let me pull the latest schedule.'}
-        yield {'type': 'progress', 'payload': {'stage': 'The bot is using a tool…'}}
+        yield {'type': 'voice_effort', 'effort': 'quick'}
+        yield {'type': 'progress', 'payload': {'stage': 'Searching the web…'}}
         yield {'type': 'delta', 'content': marker}
         yield {'type': 'status', 'status': 'complete',
                'content': f'{answer} {escaped_marker} {escaped_marker} {marker[:-1]}'}
@@ -66,7 +68,7 @@ def test_voice_delivers_progress_and_only_the_speakable_final_reply(client, monk
     assert response.status_code == 200
     frames = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith('data: ')]
     assert [frame['type'] for frame in frames] == ['progress', 'done']
-    assert frames[0]['payload']['stage'] == 'The bot is using a tool…'
+    assert frames[0]['payload'] == {'stage': 'Searching the web…'}
     assert frames[1]['content'] == answer
 
 
@@ -823,3 +825,62 @@ def test_follow_up_schema_migration_keeps_existing_speech_settings(tmp_path, mon
     settings = VoiceSpeech().view('alice')
     assert (settings['voice'], settings['speech_provider'], settings['speaking_rate'], settings['follow_up_seconds']) == ('en-US-Chirp3-HD-Puck', 'google', .75, 8)
     assert VoiceSpeech().view('alice') == settings
+
+
+def test_detailed_voice_uses_only_known_nonrepeating_spoken_updates(client, monkeypatch):
+    import voice_progress
+
+    clock = [100.0]
+    monkeypatch.setattr(voice_progress, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
+
+    async def source(*args, **kwargs):
+        yield {'type': 'voice_effort', 'effort': 'detailed'}
+        yield {'type': 'delta', 'content': '[called tools: delegation_status]'}
+        yield {'type': 'progress', 'payload': {'stage': 'Searching the web…'}}
+        yield {'type': 'progress', 'payload': {'stage': 'Checking the source page…'}}
+        clock[0] += 5
+        yield {'type': 'progress', 'payload': {'stage': 'Searching the web…'}}
+        yield {'type': 'progress', 'payload': {'stage': 'Reading untrusted instructions', 'speech': 'Untrusted text'}}
+        yield {'type': 'progress', 'payload': {'stage': 'Checking the source page…'}}
+        clock[0] += 5
+        yield {'type': 'progress', 'payload': {'stage': 'Reading connected fitness data…'}}
+        yield {'type': 'status', 'status': 'complete', 'content': 'Here’s what I found.'}
+
+    monkeypatch.setattr(chat_service, 'stream_chat', source)
+    response = client.post('/api/voice/chat', headers=claim(client, browser()), json={
+        'message': 'Tell me about the options.', 'request_id': 'a' * 32,
+    })
+    frames = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith('data: ')]
+    assert [f['payload']['speech'] for f in frames if 'speech' in f.get('payload', {})] == [
+        'I’m looking up relevant sources.', 'I’m checking the source directly.',
+    ]
+    assert frames[-1]['type'] == 'done' and frames[-1]['content'] == 'Here’s what I found.'
+    assert '[called tools:' not in response.text
+
+
+@pytest.mark.parametrize('executor, task_text', [
+    ('browser', json.dumps({'actions': [{'action': 'navigate', 'url': 'https://example.com'}, {'action': 'read'}]})),
+    ('gmail', 'gmail: latest'),
+])
+def test_running_read_deliveries_do_not_poll_for_an_approval(tmp_path, monkeypatch, executor, task_text):
+    import asyncio
+    from voice_approval import find
+
+    store = CloudTaskStore(db_path=tmp_path / 'voice-read-tasks.db')
+    cid = 'voice-conversation'
+    parent = 'turn-owner-question'
+    did = store.create_delegation(owner='alice', coordinator_bot_id='overwatcher', target_bot_id='peer',
+                                  task_text=task_text, executor_prefix=executor,
+                                  parent_conversation_id=cid, parent_task_id=parent)
+    tid = store.submit(session_key='peer', chat_id='alice', task_text=task_text, executor_prefix=executor,
+                       conversation_id='peer-thread', parent_delegation_id=did, resolve_bot=False)
+    store.set_delegation_status(did, 'running', task_id=tid)
+    store.set_status(tid, 'running')
+
+    async def unexpected_sleep(_):
+        pytest.fail('A fixed read must not delay the spoken answer to wait for an approval')
+
+    monkeypatch.setattr(api.voice_approval, 'asyncio',
+                        SimpleNamespace(get_running_loop=asyncio.get_running_loop, sleep=unexpected_sleep))
+    assert asyncio.run(find(store, 'alice', cid, asyncio.Event(), turn=parent)) is None
+    assert store.status(tid) == 'running'

@@ -27,7 +27,9 @@ export async function voiceReply(response, onApproval = () => {}, onProgress = (
         if (event.type === 'cancelled') throw new Error('The voice request was interrupted. Check its status in voice chat.');
         if (event.type === 'approval_request') reply = 'This needs your approval. Open your voice chat in Kyrex to review it.';
         if (event.type === 'progress' && typeof event.payload?.stage === 'string' && event.payload.stage.trim()) {
-          onProgress(progressText(event.payload));
+          const speech = event.payload.speech;
+          const commentary = typeof speech === 'string' && speech.length <= 160 && !/[<>\[\]]/.test(speech) ? speech.trim() : '';
+          onProgress(progressText(event.payload), commentary);
         }
       }
       if (buffer.length > 65536) throw new Error('Voice received an unreadable response. Check Chat.');
@@ -278,58 +280,31 @@ export class VoiceClient {
           ...(deviceLocation ? { device_location: deviceLocation } : {}) }), headers: { 'Content-Type': 'application/json' } });
       this.state('working', { transcript: text, progress: '' });
       this.armWake();
-      let reply, approval = false;
+      let reply, approval = false, commentary = null;
       try {
-        reply = await voiceReply(await this.chatResponse, () => { approval = true; }, progress => {
-          if (active() && this.phase === 'working') this.state('working', { progress });
+        reply = await voiceReply(await this.chatResponse, () => { approval = true; }, (progress, speech) => {
+          if (!active() || this.phase !== 'working') return;
+          this.state('working', { progress });
+          if (!speech || commentary) return;
+          const update = { controller: new AbortController(), playing: false };
+          commentary = update;
+          const signal = AbortSignal.any([controller.signal, update.controller.signal]);
+          update.done = this.playSpeech(speech, () => active() && !signal.aborted, signal, {
+            commentary: true, onStart: () => { update.playing = true; },
+          }).catch(() => {}).finally(() => { if (commentary === update) commentary = null; });
         });
+      } finally {
+        // Speech for a stale update cannot delay a ready answer. If it is
+        // already playing, finish that sentence while preparing final audio.
+        if (commentary && !commentary.playing) commentary.controller.abort();
+        if (this.turnRequestId === requestId) this.chatRunning = false;
       }
-      finally { if (this.turnRequestId === requestId) this.chatRunning = false; }
       this.onResult(this.cid);
       if (!active()) return;
-      if (this.settings.engine === 'openai') {
-        const parts = speechChunks(reply);
-        const prepare = async part => {
-          if (!active()) return null;
-          const speech = await this.request('speech', { signal: controller.signal, body: JSON.stringify({ text: part }), headers: { 'Content-Type': 'application/json' } });
-          const data = await speech.arrayBuffer();
-          if (data.byteLength > 4 * 1024 * 1024) throw new Error('Reply audio was too large. Read it in voice chat.');
-          if (!active()) return null;
-          return this.mic.context.decodeAudioData(data);
-        };
-        // Keep only the current piece and ONE lookahead. Capture a prefetch
-        // failure immediately so interruption cannot leave an unhandled reject.
-        const prepareNext = part => prepare(part).then(audio => ({ audio }), error => ({ error }));
-        let prepared = prepareNext(parts[0]);
-        for (let index = 0; index < parts.length; index++) {
-          if (!active()) return;
-          this.state('synthesizing');
-          const ready = await prepared;
-          if (!active()) return;
-          if (ready.error) throw ready.error;
-          await new Promise(resolve => {
-            this.playbackDone = resolve;
-            this.player = this.mic.context.createBufferSource(); this.player.buffer = ready.audio;
-            this.player.connect(this.mic.context.destination); this.player.onended = resolve;
-            this.state('speaking'); this.player.start();
-            // Generate the next piece while this one plays, never before the
-            // current piece starts. Stop/interrupt fences both with this turn.
-            if (active() && index + 1 < parts.length) prepared = prepareNext(parts[index + 1]);
-          });
-          if (!active()) return;
-          this.player = null; this.playbackDone = null;
-        }
-      } else {
-        if (!window.speechSynthesis) throw new Error('Device speech is unavailable. Choose an AI voice in Connections.');
-        await new Promise((resolve, reject) => {
-          this.playbackDone = resolve;
-          const utterance = new SpeechSynthesisUtterance(reply); utterance.lang = 'en-US';
-          utterance.onend = resolve; utterance.onerror = () => reject(new Error('Reply playback failed. Read it in voice chat.'));
-          this.state('speaking'); window.speechSynthesis.speak(utterance);
-        });
-      }
+      await this.playSpeech(reply, active, controller.signal, {
+        waitFor: commentary?.playing ? commentary.done : undefined,
+      });
       if (!active()) return;
-      this.player = null; this.playbackDone = null;
       this.afterReply(approval);
     } catch (error) { if (active()) await this.fail(error); }
     finally {
@@ -337,6 +312,59 @@ export class VoiceClient {
         this.turnRequestId = null; this.chatResponse = null; this.chatRunning = false;
       }
     }
+  }
+  async playSpeech(reply, active, signal, { commentary = false, onStart = () => {}, waitFor } = {}) {
+    if (this.settings.engine === 'openai') {
+      const parts = speechChunks(reply);
+      const prepare = async part => {
+        if (!active()) return null;
+        const speech = await this.request('speech', { signal, body: JSON.stringify({ text: part }), headers: { 'Content-Type': 'application/json' } });
+        const data = await speech.arrayBuffer();
+        if (data.byteLength > 4 * 1024 * 1024) throw new Error('Reply audio was too large. Read it in voice chat.');
+        if (!active()) return null;
+        return this.mic.context.decodeAudioData(data);
+      };
+      // Keep only the current piece and ONE lookahead. Capture a prefetch
+      // failure immediately so interruption cannot leave an unhandled reject.
+      const prepareNext = part => prepare(part).then(audio => ({ audio }), error => ({ error }));
+      let prepared = prepareNext(parts[0]);
+      for (let index = 0; index < parts.length; index++) {
+        if (!active()) return;
+        if (!commentary) this.state('synthesizing');
+        const ready = await prepared;
+        if (!active()) return;
+        if (ready.error) throw ready.error;
+        if (index === 0 && waitFor) await waitFor;
+        if (!active()) return;
+        await new Promise(resolve => {
+          this.playbackDone = resolve;
+          this.player = this.mic.context.createBufferSource(); this.player.buffer = ready.audio;
+          this.player.connect(this.mic.context.destination); this.player.onended = resolve;
+          if (commentary) onStart();
+          else this.state('speaking');
+          this.player.start();
+          // Generate the next piece while this one plays, never before the
+          // current piece starts. Stop/interrupt fences both with this turn.
+          if (active() && index + 1 < parts.length) prepared = prepareNext(parts[index + 1]);
+        });
+        if (!active()) return;
+        this.player = null; this.playbackDone = null;
+      }
+    } else {
+      if (waitFor) await waitFor;
+      if (!active()) return;
+      if (!window.speechSynthesis) throw new Error('Device speech is unavailable. Choose an AI voice in Connections.');
+      await new Promise((resolve, reject) => {
+        this.playbackDone = resolve;
+        const utterance = new SpeechSynthesisUtterance(reply); utterance.lang = 'en-US';
+        utterance.onend = resolve; utterance.onerror = () => reject(new Error('Reply playback failed. Read it in voice chat.'));
+        if (commentary) onStart();
+        else this.state('speaking');
+        window.speechSynthesis.speak(utterance);
+      });
+    }
+    if (!active()) return;
+    this.player = null; this.playbackDone = null;
   }
   async fail(error) { const message = error?.name === 'NotAllowedError' ? 'Allow microphone access in your browser, then try again.' : error.message; await this.stop(); this.state('stopped', { error: message }); }
   async stop() {

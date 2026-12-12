@@ -1201,6 +1201,7 @@ class EngineSession:
         if getattr(self, '_web_search_calls', 0) >= 3:
             return False, {'error': 'This turn has used its search budget. Use the existing results.', 'error_type': 'rate_limited'}
         self._web_search_calls = getattr(self, '_web_search_calls', 0) + 1
+        self._chat_progress('Searching the web…')
         try:
             return True, web_search.SearchConnection().search(owner, frame.get('query'),
                 frame.get('count', 5), authorize=allowed)
@@ -4919,7 +4920,10 @@ VOICE_REPLY_CONTEXT = (
     'This reply will be spoken aloud. Start with the answer and use natural, conversational sentences. '
     'For a simple question, prefer one to three short sentences. Avoid Markdown headings, tables, '
     'long lists, raw URLs and reading out code; the full text remains available in Chat. '
-    'Skip announcements about checking or polling and never repeat internal tool call markers. '
+    'For a single-source lookup, use the direct '
+    'connected read or web search when it provides enough evidence. Use a browser when the exact '
+    'page or current availability needs verification. Avoid redundant lookups and polling. '
+    'The host speaks progress during longer work. Never repeat internal tool call markers. '
     'Give more detail when the owner asks for it or it is needed to explain the result accurately. '
     'Preserve exact names, amounts, dates, times, uncertainty and all required review/approval details. '
     'Never shorten a pending or unknown action into a claim of success. '
