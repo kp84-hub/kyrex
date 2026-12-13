@@ -99,6 +99,7 @@ import device_messages  # explicit SMS read intent
 import messages_send
 import web_messages  # read-only paired Google Messages
 import chat_memory  # noqa: E402 — explicit owner-scoped Firestore memory
+import chat_identity
 import chat_privacy
 import account_store
 # Per-Bot LLM configuration: resolves a Bot's owner-scoped provider profile
@@ -177,7 +178,7 @@ CHAT_SYSTEM_PROMPT = (
     "independent work. Keep logs, internal identifiers and lengthy technical "
     "details out of the answer unless requested. Never treat queued work as "
     "completed work, or a proposed action as an action already taken."
-) + "\n\n" + KYREX_PRODUCT_CONTEXT + "\n\n" + CLARIFICATION_POLICY
+) + "\n\n" + chat_identity.GUIDANCE + "\n\n" + KYREX_PRODUCT_CONTEXT + "\n\n" + CLARIFICATION_POLICY
 
 # Conversation modes surfaced to an ordinary (non-Bot) turn's dynamic system
 # context. These are descriptive labels ONLY — they never select routing and
@@ -2875,6 +2876,8 @@ def build_system_context(user: str, mode: str = MODE_ORDINARY) -> str:
         KYREX_PRODUCT_CONTEXT,
         CLARIFICATION_POLICY,
     ]
+    if mode != MODE_BOT:
+        parts.insert(1, chat_identity.GUIDANCE)
 
     if mode == MODE_WORKSPACE:
         parts.append(
@@ -2991,7 +2994,7 @@ def build_coordinator_context(owner: str, coordinator_bot: dict) -> str:
         roster = "(no other Bots are available to delegate to)"
 
     return (
-        "You are a COORDINATOR Bot (shown in Chat as \"The Overwatcher\"). "
+        f"{chat_identity.GUIDANCE}\n\n"
         f"{current_time_context(owner)}\n\n"
         "When the owner is just sharing a photo or personal update, or asks for a quick reaction, "
         "respond warmly in one or two short sentences. Acknowledge what they shared "
@@ -4916,11 +4919,9 @@ async def _stream_coordinator_takeover(user, conv, coordinator, text, command,
     yield {"type": "status", "status": "complete", "content": answer}
 
 
-VOICE_INTRODUCTION = "I'm Kyrex, the Overwatcher's assistant."
 VOICE_REPLY_CONTEXT = (
     '\n\nSPOKEN REPLY PRESENTATION FOR THIS TURN:\n'
     'This reply will be spoken aloud. Start with the answer and use natural, conversational sentences. '
-    f'When introducing yourself or answering who you are, say "{VOICE_INTRODUCTION}" '
     'Keep ordinary replies focused on the user’s request without a recurring introduction. '
     'For a simple question, prefer one to three short sentences. Avoid Markdown headings, tables, '
     'long lists, raw URLs and reading out code; the full text remains available in Chat. '
@@ -5052,6 +5053,30 @@ async def stream_chat(
             return
 
     selected_bot = bots.load_bots().get(conv.get('bot_id')) if conv.get('bot_id') else None
+    if (not fitness_read_only and not image_ids and not conv.get('workspace_id')
+            and workspace_id in (_WORKSPACE_UNSET, None, '') and chat_identity.is_question(user_content)
+            and (not conv.get('bot_id') or serve.coordinator_granted(selected_bot or {}))):
+        if selected_bot:
+            try:
+                resolve_bot_for_user(user, conv['bot_id'])
+            except (BotUnavailable, BotRegistryError) as exc:
+                raise ChatUnavailable(str(exc)) from exc
+        if cancel_event is not None and cancel_event.is_set():
+            yield {'type': 'status', 'status': 'cancelled', 'content': ''}
+            return
+        with _bot_conversation_lock(user, conversation_id):
+            conv = get_conversation(user, conversation_id)
+            if conv is None:
+                raise ChatUnavailable('This conversation is no longer available.')
+            anchor = _append_message(user, conv, 'user', user_content, identity=turn_user_identity)
+            if anchor['content'] != user_content:
+                raise ChatUnavailable('This request ID already belongs to another message.')
+            reply = _append_message(user, conv, 'assistant', chat_identity.INTRODUCTION,
+                                    identity=turn_assistant_identity)
+            _write(user, conv)
+        yield {'type': 'conversation', 'conversation_id': conversation_id}
+        yield {'type': 'status', 'status': 'complete', 'content': reply['content']}
+        return
     if not fitness_read_only and not image_ids:
         import browser_visit_chat
         visit = browser_visit_chat.command(user_content)

@@ -266,20 +266,25 @@ def test_fixed_fitness_route_does_not_start_jev_work(chat, monkeypatch):
     assert observed[0]["hint"] is None
 
 
-def test_voice_greeting_skips_jev_but_still_executes_native_chat(chat, monkeypatch):
+@pytest.mark.parametrize('text,voice_reply', [
+    ('Good morning, Kyrex!', True),
+    ('Who are you?', False),
+    ('Who are you?', True),
+])
+def test_short_native_chat_requests_skip_jev(chat, monkeypatch, text, voice_reply):
     service, observed, _, _ = chat
 
     def forbidden(*args, **kwargs):
-        pytest.fail('A standalone greeting has no remote routing ambiguity')
+        pytest.fail('A native greeting or identity reply needs no remote routing')
 
     monkeypatch.setattr(jev_routing, 'decide_route', forbidden)
     monkeypatch.setattr(jev_routing, 'decide_bot_target', forbidden)
 
-    async def greeting():
+    async def request():
         return [frame async for frame in service.stream_chat(
-            'alice', 'alice-conversation', 'Good morning, Kyrex!', voice_reply=True)]
+            'alice', 'alice-conversation', text, voice_reply=voice_reply)]
 
-    frames = asyncio.run(greeting())
+    frames = asyncio.run(request())
     assert [frame['type'] for frame in frames] == ['status']
     assert len(observed) == 1 and observed[0]['hint'] is None
 

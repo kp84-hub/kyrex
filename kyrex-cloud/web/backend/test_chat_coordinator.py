@@ -188,6 +188,7 @@ class _StubSession:
 def test_ordinary_turn_system_message_identifies_kyrex_chat_and_limits():
     text = _ordinary_system_prompt()
     assert "You are Kyrex Chat" in text
+    assert "I'm Kyrex, your AI assistant." in text
     low = text.lower()
     assert "ordinary chat" in low
     assert "cannot" in low
@@ -211,16 +212,48 @@ def test_voice_style_reaches_provider_only_for_the_voice_turn():
     conv = chat_service.create_conversation('alice')
     with patch('chat_service.get_provider', return_value=provider):
         frames = asyncio.run(_frames(chat_service.stream_chat(
-            'alice', conv['conversation_id'], 'Who are you?', voice_reply=True)))
+            'alice', conv['conversation_id'], 'Explain the result', voice_reply=True)))
         assert _terminal(frames)['status'] == 'complete'
         assert chat_service.VOICE_REPLY_CONTEXT in provider.messages[0]['content']
-        assert "I'm Kyrex, the Overwatcher's assistant." in provider.messages[0]['content']
-        assert provider.messages[-1] == {'role': 'user', 'content': 'Who are you?'}
+        assert "I'm Kyrex, your AI assistant." in provider.messages[0]['content']
+        assert provider.messages[-1] == {'role': 'user', 'content': 'Explain the result'}
         frames = asyncio.run(_frames(chat_service.stream_chat(
-            'alice', conv['conversation_id'], 'Show the details')))
+            'alice', conv['conversation_id'], 'Who are you, and can you show the details?')))
         assert _terminal(frames)['status'] == 'complete'
         assert chat_service.VOICE_REPLY_CONTEXT not in provider.messages[0]['content']
-        assert "I'm Kyrex, the Overwatcher's assistant." not in provider.messages[0]['content']
+        assert "I'm Kyrex, your AI assistant." in provider.messages[0]['content']
+        assert provider.messages[-1]['content'] == 'Who are you, and can you show the details?'
+
+
+@pytest.mark.parametrize('bot_bound', [False, True])
+@pytest.mark.parametrize('voice_reply,question', [
+    (False, 'Who are you?'),
+    (True, 'Kyrex, what’s your name?'),
+])
+def test_main_chat_identity_is_direct_even_with_an_old_introduction(bot_bound, voice_reply, question):
+    bot = _bot('chief', owner='alice', policy={'bot:delegate': 0}) if bot_bound else None
+    conv = chat_service.create_conversation('alice', bot_id=bot['id'] if bot else None)
+    chat_service._append_message('alice', conv, 'assistant', "I'm The Overwatcher.")
+    chat_service._write('alice', conv)
+    with (patch('chat_service.get_provider', side_effect=AssertionError('Identity needs no provider')),
+          patch('chat_service._get_engine_session', side_effect=AssertionError('Identity needs no engine'))):
+        for _ in range(2):
+            frames = asyncio.run(_frames(chat_service.stream_chat(
+                'alice', conv['conversation_id'], question, request_id='identity-test', voice_reply=voice_reply)))
+            assert _terminal(frames)['status'] == 'complete'
+            assert _terminal(frames)['content'] == "I'm Kyrex, your AI assistant."
+    saved = chat_service.get_conversation('alice', conv['conversation_id'])['messages']
+    assert [row['content'] for row in saved] == [
+        "I'm The Overwatcher.", question, "I'm Kyrex, your AI assistant."]
+
+
+def test_a_specialist_identity_question_stays_with_the_selected_bot():
+    bot = _bot('qa', owner='alice', policy={'fs:read': 0}, system_prompt='You are the QA Bot.')
+    conv = chat_service.create_conversation('alice', bot_id=bot['id'])
+    with patch.object(chat_service, 'EngineSession', _StubSession):
+        frames = asyncio.run(_frames(chat_service.stream_chat(
+            'alice', conv['conversation_id'], 'Who are you?')))
+    assert _terminal(frames)['content'] == 'ok'
 
 
 def test_voice_style_is_cleared_on_the_next_turn_of_a_reused_engine(monkeypatch, tmp_path):
