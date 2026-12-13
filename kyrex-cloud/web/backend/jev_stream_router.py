@@ -1059,11 +1059,13 @@ def install(chat_service, dev_bot) -> None:
                              and developer_action(user_content, (conv or {}).get('messages', [])))
         import daily_reminder_chat
         fixed_reminder = not image_ids and daily_reminder_chat.requested(user_content, conv, request_id)
+        import local_project_chat
+        fixed_local_project = not image_ids and not fitness_read_only and local_project_chat.requested(user_content)
         from voice_progress import is_greeting
         quick_greeting = voice_reply and is_greeting(user_content) and _is_coordinator(chat_service, bot or {})
         # Native specialist routes and standalone voice greetings bypass remote routing.
         if bot is not None and not (fixed_fitness or fixed_vision or fixed_maps or fixed_development
-                                    or fixed_reminder or quick_greeting):
+                                    or fixed_reminder or fixed_local_project or quick_greeting):
             from kyrex.conversation_policy import routing_dialogue
             # Only prior owner asks are needed for Bot/source routing. Full
             # assistant/tool results stay with the answering Bot. Private

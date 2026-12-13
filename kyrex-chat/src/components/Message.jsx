@@ -7,6 +7,7 @@ import MessageSendCard from './MessageSendCard.jsx';
 import EmailDraftCard from './EmailDraftCard.jsx';
 import { GmailCleanupCard } from './GmailCleanup.jsx';
 import { GmailForwardingCard } from './GmailForwarding.jsx';
+import { LocalProjectCard } from './LocalProjects.jsx';
 import EventSuggestionCard from './EventSuggestionCard.jsx';
 import MessageDraftCard from './MessageDraftCard.jsx';
 import DeveloperActivity from './DeveloperActivity.jsx';
@@ -208,6 +209,7 @@ export default function Message({ message, conversationId, onRetry, isLastAssist
         {!isUser && message.email_draft?.id ? <EmailDraftCard id={message.email_draft.id} /> : null}
         {!isUser && message.gmail_cleanup?.id ? <GmailCleanupCard id={message.gmail_cleanup.id} /> : null}
         {!isUser && message.gmail_forwarding?.id ? <GmailForwardingCard id={message.gmail_forwarding.id} /> : null}
+        {!isUser && message.local_project?.id ? <LocalProjectCard id={message.local_project.id} /> : null}
         {!isUser && message.calendar_suggestion?.id ? <EventSuggestionCard id={message.calendar_suggestion.id} onResolved={setResolvedSuggestion} /> : null}
         {!isUser && !message.streaming && isLastAssistant && onRouteFromHere
           && message.maps_route?.status === 'needs_origin' && typeof message.maps_route.request === 'string'

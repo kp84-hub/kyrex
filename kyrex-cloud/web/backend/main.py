@@ -960,6 +960,8 @@ import gmail_forwarding_api
 app.include_router(gmail_forwarding_api.router)
 import voice_api
 app.include_router(voice_api.router)
+import local_projects_api
+app.include_router(local_projects_api.router)
 import android_chat_api
 app.include_router(android_chat_api.router)
 
