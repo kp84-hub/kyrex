@@ -40,7 +40,7 @@ def main():
             kwsWorker.onmessage = event => { wakeEvents.push(event.data); if (event.data.type === 'ready') { clearTimeout(timer); resolve(); } else if (event.data.type === 'error') reject(new Error(event.data.error)); };
           });
         }''')
-        for index, (samples, expected) in enumerate(cases):
+        for phrase, speed, samples, expected in cases:
             actual = page.evaluate('''async samples => {
               kwsWorker.postMessage({ type: 'resume' }); let matched = false;
               for (let offset = 0; offset < samples.length; offset += 1600) {
@@ -58,8 +58,10 @@ def main():
               }
               return matched;
             }''', samples.tolist())
-            if expected is not None: assert actual is expected, (index + 1, actual, expected)
-            print(f'WASM synthetic case {index+1}: wake={actual}, expected={expected}', flush=True)
+            label = f'{phrase!r} (length_scale={speed})'
+            if expected is not None:
+                assert actual is expected, (label, actual, expected)
+            print(f'WASM synthetic case {label}: wake={actual}, expected={expected}', flush=True)
         page.evaluate('kwsWorker.terminate()')
         # UI boot does not request microphone access or start a voice session.
         requested = []

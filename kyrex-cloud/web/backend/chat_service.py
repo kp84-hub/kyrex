@@ -4916,9 +4916,12 @@ async def _stream_coordinator_takeover(user, conv, coordinator, text, command,
     yield {"type": "status", "status": "complete", "content": answer}
 
 
+VOICE_INTRODUCTION = "I'm Kyrex, the Overwatcher's assistant."
 VOICE_REPLY_CONTEXT = (
     '\n\nSPOKEN REPLY PRESENTATION FOR THIS TURN:\n'
     'This reply will be spoken aloud. Start with the answer and use natural, conversational sentences. '
+    f'When introducing yourself or answering who you are, say "{VOICE_INTRODUCTION}" '
+    'Keep ordinary replies focused on the user’s request without a recurring introduction. '
     'For a simple question, prefer one to three short sentences. Avoid Markdown headings, tables, '
     'long lists, raw URLs and reading out code; the full text remains available in Chat. '
     'For a single-source lookup, use the direct '

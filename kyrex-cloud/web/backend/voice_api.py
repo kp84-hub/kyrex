@@ -174,7 +174,8 @@ async def preview(request: Request):
     same_origin(request)
     user = owner(request)
     try:
-        audio = await run_in_threadpool(VoiceSpeech().speak, user, "Hi, I'm Kyrex. This is your saved reply voice.")
+        audio = await run_in_threadpool(
+            VoiceSpeech().speak, user, f'Hi, {chat_service.VOICE_INTRODUCTION} This is your saved reply voice.')
     except SpeechError as exc:
         raise HTTPException(400, str(exc)) from None
     return Response(audio, media_type='audio/wav', headers={'Cache-Control': 'no-store'})
