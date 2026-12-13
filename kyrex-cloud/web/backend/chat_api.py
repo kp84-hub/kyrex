@@ -197,6 +197,7 @@ async def _drive_stream(gen, request_id: str, conversation_id: str):
                                       **({'email_draft':frame['email_draft']} if frame.get('email_draft') else {}),
                                       **({'gmail_cleanup':frame['gmail_cleanup']} if frame.get('gmail_cleanup') else {}),
                                       **({'gmail_forwarding':frame['gmail_forwarding']} if frame.get('gmail_forwarding') else {}),
+                                      **({'local_project': frame['local_project']} if frame.get('local_project') else {}),
                                       **({'browser_visit': frame['browser_visit']} if frame.get('browser_visit') else {}),
                                       **({'maps_route': frame['maps_route']} if frame.get('maps_route') else {}),
                                       **({'budget_worksheet': frame['budget_worksheet']} if frame.get('budget_worksheet') else {}),

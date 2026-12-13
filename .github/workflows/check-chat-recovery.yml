@@ -33,6 +33,7 @@ jobs:
           ./tests/bankBudgetSettings.test.mjs
           ./tests/gmailCleanup.test.mjs
           ./tests/gmailForwarding.test.mjs
+          ./tests/localProjects.test.mjs
           ./tests/location.test.mjs
           ./tests/mapsRouteReply.test.mjs
           ./tests/visionImages.test.mjs

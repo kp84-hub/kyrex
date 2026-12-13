@@ -908,7 +908,7 @@ class CloudTaskStore:
 
     # ── Atomic claiming ──────────────────────────────────────────────────
 
-    def claim_next(self, worker_id: str) -> Optional[dict]:
+    def claim_next(self, worker_id: str, *, local_project: tuple[str, str] | None = None) -> Optional[dict]:
         """Atomically claim the next eligible task and mark it running.
 
         Takeovers get queue priority without changing their execution context.
@@ -918,6 +918,14 @@ class CloudTaskStore:
 
         Returns the claimed task dict, or ``None`` if nothing is claimable.
         """
+        from local_project_protocol import EXECUTOR as local_executor
+        if local_project is None:
+            scope = "AND next.executor_prefix != ?"
+            scope_args = (local_executor,)
+        else:
+            owner, project = local_project
+            scope = "AND next.executor_prefix = ? AND next.chat_id = ? AND next.session_key = ?"
+            scope_args = (local_executor, owner, project)
         run_id = uuid.uuid4().hex
         now = _now_iso()
         with self._lock:
@@ -926,10 +934,11 @@ class CloudTaskStore:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 rows = self._conn.execute(
-                    """
+                    f"""
                     SELECT next.task_id FROM tasks next
                     WHERE next.status = ?
                       AND next.cancel_requested = 0
+                      {scope}
                       AND NOT EXISTS (
                           SELECT 1 FROM tasks active WHERE active.status IN (?, ?)
                             AND (
@@ -945,7 +954,7 @@ class CloudTaskStore:
                              next.created_at ASC, next.rowid ASC
                     LIMIT 1
                     """,
-                    (STATUS_QUEUED, STATUS_RUNNING, STATUS_AWAITING_APPROVAL),
+                    (STATUS_QUEUED, *scope_args, STATUS_RUNNING, STATUS_AWAITING_APPROVAL),
                 ).fetchall()
                 if not rows:
                     self._conn.execute("COMMIT")
@@ -1037,7 +1046,8 @@ class CloudTaskStore:
             self._conn.commit()
             return cur.rowcount
 
-    def complete(self, task_id: str, result: dict, *, publish_result: bool = False) -> Optional[str]:
+    def complete(self, task_id: str, result: dict, *, publish_result: bool = False,
+                 expected_run: str | None = None) -> Optional[str]:
         """Persist a result and finalise the task.
 
         Atomically re-checks ``cancel_requested`` under the same lock as the
@@ -1061,10 +1071,11 @@ class CloudTaskStore:
             self._conn.execute("BEGIN IMMEDIATE")
             row = self._conn.execute(
                 "SELECT status, cancel_requested, executor_prefix, task_text, "
-                "job_contract, chat_id, session_key FROM tasks WHERE task_id = ?",
+                "job_contract, chat_id, session_key, run_id FROM tasks WHERE task_id = ?",
                 (task_id,),
             ).fetchone()
-            if row is None:
+            if row is None or expected_run is not None and (
+                    row[0] != STATUS_RUNNING or row[7] != expected_run):
                 return None
             cur_status, cancel_requested = row[0], bool(row[1])
             if cur_status in TERMINAL_STATUSES:

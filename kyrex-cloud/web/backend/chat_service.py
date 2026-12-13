@@ -2358,8 +2358,8 @@ def _recover_finished_bot_task_messages(user: str, conv: dict) -> dict:
 
     changed = False
     for task in tasks:
-        if task.get('executor_prefix') == 'chat_followup':
-            continue  # The due notice has its own same-thread projection.
+        if task.get('executor_prefix') in {'chat_followup', 'local_project'}:
+            continue  # These native features render their own status.
         # Delegated outcomes have a separate one-time relay/summary path.
         # Recovering them here too creates both a raw task reply and a second
         # [Delegated] reply in the parent's transcript.
@@ -2638,6 +2638,7 @@ def _conversation_activity(user: str, conversation_id: str) -> Optional[dict]:
             "text": {
                 'gmail_cleanup': 'Review email cleanup',
                 'gmail_forwarding': 'Review Gmail forwarding',
+                'local_project': 'Work on a local project file',
                 'home_assistant': 'Check the Home Assistant switch',
             }.get(task.get('executor_prefix'), str(task.get('task_text') or '')[:_ACTIVITY_TEXT_LIMIT]),
         }
@@ -4021,7 +4022,7 @@ def _project_active_task_messages(user, conv):
         return conv
     messages = list(conv.get("messages") or [])
     for task in tasks:
-        if task.get("status") not in _ACTIVE_STATUSES:
+        if task.get("status") not in _ACTIVE_STATUSES or task.get("executor_prefix") == "local_project":
             continue
         if task.get('executor_prefix') == 'gmail_forwarding':
             ref = {'id': task['task_id']}
@@ -5140,6 +5141,12 @@ async def stream_chat(
     dev_action = None
     if not fitness_read_only and not image_ids and can_delegate:
         dev_action = developer_requests.action(user_content, conv.get('messages', []))
+    import local_project_chat
+    if not fitness_read_only and not image_ids and local_project_chat.requested(user_content):
+        async for frame in local_project_chat.stream(sys.modules[__name__], user, conv, user_content,
+                request_id, cancel_event, workspace_id):
+            yield frame
+        return
     import gmail_forwarding_chat
     forwarding_intent = (gmail_forwarding_chat.intent(user_content)
                          if not fitness_read_only and not image_ids and not dev_action else None)
