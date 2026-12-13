@@ -657,7 +657,7 @@ def test_google_speech_and_preview_use_owner_voice_with_bounded_wav(client, monk
     preview = client.post('/api/connections/voice/preview', headers={'x-owner': 'alice'})
     assert preview.status_code == 200 and preview.headers['cache-control'] == 'no-store'
     assert calls[-1][1]['json']['input']['text'] == (
-        "Hi, I'm Kyrex, the Overwatcher's assistant. This is your saved reply voice.")
+        "Hi, I'm Kyrex, your AI assistant. This is your saved reply voice.")
     assert client.post('/api/connections/voice/preview', headers={'x-owner': 'alice', 'Origin': 'https://foreign.example'}).status_code == 403
     count = len(calls)
     assert client.post('/api/connections/voice/preview', headers={'x-owner': 'bob'}).status_code == 400

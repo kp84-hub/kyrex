@@ -104,7 +104,8 @@ def test_completion_is_idempotent_owned_and_seeds_generic_welcome(client, transp
     assert bot_provider.resolve_bot_provider('alice', bot)['model'] == 'custom/model:free'
     assert 'test-only-user-provider-key-1234' not in json.dumps(bot)
     conv = setup.chat_service.get_conversation('alice', state['conversation_id'])
-    assert conv['bot_id'] == bot['id'] and conv['messages'][0]['content'] == setup.WELCOME
+    assert conv['bot_id'] == bot['id']
+    assert conv['messages'][0]['content'] == "I'm Kyrex, your AI assistant. What would you like help with first?"
     assert 'Keith' not in bot['system_prompt'] and 'Harper' not in conv['messages'][0]['content']
     assert setup.chat_service.get_conversation('bob', state['conversation_id']) is None
     count = len(transport[0])

@@ -11,6 +11,7 @@ from starlette.concurrency import run_in_threadpool
 from kyrex.conversation_policy import strip_tool_call_markers
 import chat_service
 import chat_api
+import chat_identity
 import voice_approval
 from voice_progress import VoiceProgress
 from chat_api import _drive_stream, _with_chat_keepalive
@@ -175,7 +176,7 @@ async def preview(request: Request):
     user = owner(request)
     try:
         audio = await run_in_threadpool(
-            VoiceSpeech().speak, user, f'Hi, {chat_service.VOICE_INTRODUCTION} This is your saved reply voice.')
+            VoiceSpeech().speak, user, f'Hi, {chat_identity.INTRODUCTION} This is your saved reply voice.')
     except SpeechError as exc:
         raise HTTPException(400, str(exc)) from None
     return Response(audio, media_type='audio/wav', headers={'Cache-Control': 'no-store'})

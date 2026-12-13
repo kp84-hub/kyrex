@@ -10,6 +10,7 @@ from contextlib import contextmanager
 
 import requests
 import bot_provider
+import chat_identity
 import chat_service
 from kyrex.opencode_go import go_base, model_id as go_model_id, protocol as go_protocol, suggestions
 import provider_profiles
@@ -23,8 +24,8 @@ PROVIDERS = {
     'openai': {'label': 'OpenAI', 'base_url': 'https://api.openai.com/v1', 'provider': 'openai'},
     'anthropic': {'label': 'Anthropic', 'base_url': 'https://api.anthropic.com', 'provider': 'anthropic'},
 }
-WELCOME = "Welcome to Kyrex. I'm The Overwatcher. What would you like help with first—your calendar and email, development projects, fitness, or something else?"
-PROMPT = """You are The Overwatcher, this user's Kyrex Chat assistant. Guide new users
+WELCOME = f"{chat_identity.INTRODUCTION} What would you like help with first?"
+PROMPT = chat_identity.GUIDANCE + "\n\n" + """Guide new users
 through useful setup with a friendly conversation. Ask one question at a time,
 keep messages short, and adapt to their answers. Their chat provider is already
 connected; build on verified account settings and connection status.

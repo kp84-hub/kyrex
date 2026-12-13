@@ -153,6 +153,8 @@ def test_coordinator_context_safe_roster(store, monkeypatch, tmp_path):
     _bot(monkeypatch, tmp_path, "bobqa", owner="bob", policy=READ_POLICY)
 
     ctx = chat_service.build_coordinator_context("alice", coord)
+    assert "I'm Kyrex, your AI assistant." in ctx
+    assert "The Overwatcher is the name of the coordinator" in ctx
     assert "id: dev" in ctx                 # the owner's peer is listed
     assert "id: bobqa" not in ctx           # a foreign owner's Bot is not
     assert "id: chief" not in ctx           # the coordinator excludes itself
