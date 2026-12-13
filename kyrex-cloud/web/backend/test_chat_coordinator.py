@@ -211,14 +211,16 @@ def test_voice_style_reaches_provider_only_for_the_voice_turn():
     conv = chat_service.create_conversation('alice')
     with patch('chat_service.get_provider', return_value=provider):
         frames = asyncio.run(_frames(chat_service.stream_chat(
-            'alice', conv['conversation_id'], 'Explain the result', voice_reply=True)))
+            'alice', conv['conversation_id'], 'Who are you?', voice_reply=True)))
         assert _terminal(frames)['status'] == 'complete'
         assert chat_service.VOICE_REPLY_CONTEXT in provider.messages[0]['content']
-        assert provider.messages[-1] == {'role': 'user', 'content': 'Explain the result'}
+        assert "I'm Kyrex, the Overwatcher's assistant." in provider.messages[0]['content']
+        assert provider.messages[-1] == {'role': 'user', 'content': 'Who are you?'}
         frames = asyncio.run(_frames(chat_service.stream_chat(
             'alice', conv['conversation_id'], 'Show the details')))
         assert _terminal(frames)['status'] == 'complete'
         assert chat_service.VOICE_REPLY_CONTEXT not in provider.messages[0]['content']
+        assert "I'm Kyrex, the Overwatcher's assistant." not in provider.messages[0]['content']
 
 
 def test_voice_style_is_cleared_on_the_next_turn_of_a_reused_engine(monkeypatch, tmp_path):
