@@ -233,3 +233,17 @@ func TestAutoContinuedTurnKeepsOneTranscriptAndIdleState(t *testing.T) {
 		t.Fatalf("auto-continued turn not idle: phase=%q sending=%v", m.Phase, m.IsSending)
 	}
 }
+
+func TestMissionSummaryRequiresSuccessfulTurn(t *testing.T) {
+	for _, outcome := range []string{"max_recursion", "error", "incomplete", "interrupted", "redirected", "loop", "complete", "answered", ""} {
+		m := newConvModel()
+		m.IsSending = true
+		m.MissionSummary = "Mission Complete (prior turn)"
+		m.Timeline.Add(components.TimelineEvent{Type: components.EventTool, Status: components.StatusSuccess, Title: "Read index.html"})
+		m = applyEngineFrames(m, MsgFromEngine{Type: "chat_done", Outcome: outcome, Content: "Result"}, MsgFromEngine{Type: "phase", Value: "IDLE"})
+		want := outcome == "" || outcome == "complete" || outcome == "answered"
+		if strings.Contains(m.MissionSummary, "Read index.html") != want || (!want && strings.Contains(m.FullViewportContent(100), "Mission Complete")) || (!want && m.MissionSummary != "") {
+			t.Errorf("outcome %q: unexpected summary %q", outcome, m.MissionSummary)
+		}
+	}
+}

@@ -651,11 +651,11 @@ class PlaneExecute:
                         new_msg = dict(m)
                         if isinstance(content, str):
                             content = strip_tool_call_markers(content)
-                            new_msg["content"] = (content[:100] + "...") if len(content) > 100 else content
+                            new_msg["content"] = (content[:97] + "...") if len(content) > 100 else content
                         compact.append(new_msg)
                     elif len(content) > 200:
                         new_msg = dict(m)
-                        new_msg["content"] = content[:200] + "..."
+                        new_msg["content"] = content[:197] + "..."
                         compact.append(new_msg)
                     else:
                         compact.append(m)
@@ -665,7 +665,11 @@ class PlaneExecute:
                     limit = 2000
                     if len(content) > limit:
                         new_m = dict(m)
-                        new_m["content"] = content[:limit] + f"... [truncated {len(content)-limit} chars]"
+                        # Keep paths and trailing test results / continuation metadata.
+                        # Include the marker in the limit so another pass is a no-op.
+                        marker = "\n… [middle omitted] …\n"
+                        tail_size = limit - 1400 - len(marker)
+                        new_m["content"] = content[:1400] + marker + content[-tail_size:]
                         compact.append(new_m)
                     else:
                         compact.append(m)
@@ -765,7 +769,7 @@ class PlaneExecute:
             # outcome is always classified (never inferred from markers alone).
             end_reason = "answered"
 
-            for _ in range(self._max_recursion):
+            for round_index in range(self._max_recursion):
                 self._check_interrupt()
                 if self._steering_pending():
                     end_reason = "redirected"
@@ -778,6 +782,21 @@ class PlaneExecute:
 
                 # Build messages and estimate prompt tokens (~4 chars per token)
                 api_messages = self._build_api_messages()
+                # Only the freshly consolidated system message gets these cues.
+                if os.environ.get("KYREX_TUI") == "1":
+                    if self._compaction_count:
+                        api_messages[0]["content"] += (
+                            "\nContinue the latest user request. Prefer recent workspace evidence "
+                            "over older assumptions. Omitted output does not mean files are missing. "
+                            "Use targeted searches or offsets for missing details."
+                        )
+                    remaining = self._max_recursion - round_index
+                    if round_index and remaining <= 5:
+                        api_messages[0]["content"] += (
+                            f"\nRemaining rounds including this one: {remaining}. "
+                            "Avoid repeated exploration. Preserve required reads, approvals and "
+                            "verification. If unfinished, report progress and remaining work honestly."
+                        )
                 prompt_est = sum(len(json.dumps(m)) for m in api_messages) // 4
 
                 # Async provider invocation with streaming support
