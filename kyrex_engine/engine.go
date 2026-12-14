@@ -72,14 +72,20 @@ func NewServer(pythonPath string, args []string, workspaceRoot ...string) (*Serv
 	return startServer(cmd)
 }
 
-func startServer(cmd *exec.Cmd) (*Server, error) {
-	// If WORKSPACE_ROOT was added to env, set it as the subprocess CWD
-	for _, e := range cmd.Env {
+// Match os/exec's last-value-wins handling of duplicate environment keys.
+// A nested terminal session may inherit a different WORKSPACE_ROOT.
+func setWorkspaceDir(cmd *exec.Cmd) {
+	for i := len(cmd.Env) - 1; i >= 0; i-- {
+		e := cmd.Env[i]
 		if strings.HasPrefix(e, "WORKSPACE_ROOT=") {
 			cmd.Dir = strings.TrimPrefix(e, "WORKSPACE_ROOT=")
 			break
 		}
 	}
+}
+
+func startServer(cmd *exec.Cmd) (*Server, error) {
+	setWorkspaceDir(cmd)
 	stdinPipe, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err

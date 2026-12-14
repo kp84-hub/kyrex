@@ -608,16 +608,12 @@ class TestDeletionPathParsing:
         engine = MagicMock()
         return ToolBox(engine)
 
-    def test_cd_compound_only_rm_target(self, toolbox, tmp_path, monkeypatch):
-        """'cd DIR && rm file' proposes only the real rm target, never cd's
-        argument, the separator, or the repeated command word."""
+    def test_cd_compound_does_not_guess_target(self, toolbox, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
         (tmp_path / "file").write_text("x")
-
-        paths = toolbox._extract_paths_from_rm("cd DIR && rm file")
-
-        assert paths == [str((tmp_path / "file").resolve())]
-        assert not any("DIR" in p or "&&" in p or re.search(r'(^|/)rm$', p) for p in paths)
+        (tmp_path / "DIR").mkdir()
+        (tmp_path / "DIR" / "file").write_text("y")
+        assert toolbox._extract_paths_from_rm("cd DIR && rm file") == []
 
     def test_double_rm_compound(self, toolbox, tmp_path, monkeypatch):
         """'rm file && rm file2' proposes both rm targets."""
@@ -711,7 +707,7 @@ class TestDeletionPathParsing:
              patch("sys.stdout", new=captured), \
              patch.object(ToolBox, "_propose_deletion", _REAL_PROPOSE_DELETION):
             approved = toolbox._propose_deletion(
-                f'cd /tmp && rm {target} && echo "cleaned"'
+                f'echo start && rm {target} && echo "cleaned"'
             )
 
         assert approved is False

@@ -103,20 +103,27 @@ _DELEGATION_STATUS_TIMEOUT = 30.0
 
 
 def rebase_path(target_path: str) -> str:
-    """If target_path is absolute under PROJECT_SOURCE_ROOT, rebase it onto
-    the current workspace (clone). Otherwise return target_path unchanged.
-    """
+    """Map local project paths into the current clone before containment checks."""
+    source = os.environ.get("PROJECT_SOURCE_ROOT")
+    if not source:
+        return target_path
     try:
-        source_root = os.environ.get("PROJECT_SOURCE_ROOT")
-        if source_root:
-            source_root_resolved = str(Path(source_root).resolve())
-            target_resolved_str = str(Path(target_path).resolve())
-            if target_resolved_str.startswith(source_root_resolved + os.sep) or target_resolved_str == source_root_resolved:
-                rel = os.path.relpath(target_resolved_str, source_root_resolved)
-                return os.path.join(os.getcwd(), rel)
-    except Exception:
-        pass
-    return target_path
+        target = Path(target_path)
+        if os.environ.get("KYREX_TUI") == "1" and (target_path == "~" or str(target_path).startswith("~/")):
+            target = target.expanduser()
+        root = _workspace_root()
+        if not target.is_absolute():
+            return str(root / target)
+        if target.is_relative_to(root):
+            return str(target)
+        project = Path(source).resolve()
+        resolved = target.resolve()
+        if resolved.is_relative_to(project):
+            return str(root / resolved.relative_to(project))
+        return str(target)
+    except (OSError, RuntimeError, ValueError):
+        # Let is_safe_path reject unresolvable targets.
+        return target_path
 
 
 def _workspace_root() -> Path:
@@ -449,7 +456,7 @@ class ToolBox:
     def _extract_paths_from_rm(self, command):
         """Extract file/directory paths from rm/rmdir/unlink commands.
 
-        Handles compound shell commands (e.g. "cd DIR && rm file"): the
+        Handles compound shell commands (e.g. "rm file && echo done"): the
         command is tokenized with shlex (honouring quoting), split on shell
         separators (&&, ||, ;, |, &), and only arguments belonging to an
         actual rm/rmdir/unlink invocation are treated as deletion targets.
@@ -458,6 +465,10 @@ class ToolBox:
         within the working directory are returned, preserving the existing
         path/security checks.
         """
+        # We cannot resolve a relative target against a changing shell cwd.
+        # Never present an unrelated same-named file as the approval target.
+        if re.search(r"(?:^|[;&|()\n])\s*(?:cd|pushd|popd)(?:\s|$)", command):
+            return []
         try:
             parts = shlex.split(command)
         except ValueError:
@@ -1242,6 +1253,13 @@ class ToolBox:
             re.search(r'\brmdir\b', cmd_lower) or
             re.search(r'\bunlink\b', cmd_lower) or
             re.search(r'\bfind\b.*\b-delete\b', cmd_lower)):
+            if os.environ.get("KYREX_TUI") == "1":
+                targets = self._extract_paths_from_rm(command)
+                root = Path(_workspace_root).resolve()
+                if not targets or any(root not in Path(p).parents or " (outside working dir" in p
+                                      for p in targets):
+                    return {"error": "Run deletion separately with explicit paths inside "
+                            "the active workspace and no directory changes."}
             _deletion_gated = True
             if _is_interactive():
                 if self._propose_deletion(command):
@@ -1454,7 +1472,7 @@ BUILTIN_TOOLS = {
             'required': ['paths'], 'additionalProperties': False},
     },
     "edit_file": {
-        "description": "Make a surgical edit to an existing file. Use write_file (not this) for creating new files. Returns AST-gated result.",
+        "description": "Make a surgical edit to an existing file. Use write_file_with_gate for creating new files. Returns AST-gated result.",
         "parameters": {
             "type": "object",
             "properties": {

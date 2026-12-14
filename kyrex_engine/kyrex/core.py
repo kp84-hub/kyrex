@@ -620,6 +620,17 @@ class PlaneExecute:
             system_contents.append(CLARIFICATION_POLICY)
         if os.environ.get("KYREX_TUI") == "1":
             system_contents.append(TUI_REVIEW_STYLE)
+            # A restored session can name a previous, now discarded Rift.
+            # Derive the current location at request time, including after /clear.
+            root = Path.cwd().resolve()
+            source = os.environ.get("PROJECT_SOURCE_ROOT") or str(root)
+            system_contents.append(
+                f"Current terminal project: {source}\nActive working directory: {root}\n"
+                "These paths supersede older session paths. Use paths relative to the "
+                "working directory. Use edit_file or write_file_with_gate for local changes, "
+                "including in folders without Git. Do not cd into the original project "
+                "or a previous workspace. Keep commands within this working directory."
+            )
         # Consolidate all system messages into one at the beginning
         if system_contents:
             consolidated = "\n\n---\n\n".join(system_contents)
