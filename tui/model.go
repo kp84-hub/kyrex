@@ -368,6 +368,10 @@ type Model struct {
 	// Mouse toggle
 	MouseEnabled bool
 
+	// Installation status is independent of transient workspace notifications.
+	CheckUpdate  func() string
+	updateNotice string
+
 	// Toast notification
 	Toast    string
 	ToastEnd time.Time

@@ -525,6 +525,9 @@ func (m *Model) RenderFullScreenSplash() string {
 	if status := m.attachmentStatus(); status != "" {
 		block = append(block, lipgloss.NewStyle().Foreground(accent).Render(status))
 	}
+	if m.updateNotice != "" {
+		block = append(block, lipgloss.NewStyle().Foreground(accent).Bold(true).Width(inputWidth).Render(m.updateNotice))
+	}
 	if m.Toast != "" {
 		block = append(block, toastStyle.MaxWidth(inputWidth).Render(m.Toast))
 	}
@@ -790,6 +793,9 @@ func (m Model) View() string {
 		notice := m.Toast
 		if notice == "" {
 			notice = m.attachmentStatus()
+		}
+		if notice == "" {
+			notice = m.updateNotice
 		}
 		toast := toastStyle.MaxWidth(m.Width).Render(notice)
 		if notice != "" {
@@ -1136,8 +1142,23 @@ func (m Model) View() string {
 		// (Padding(0,1)); the render below must use the SAME reduced width —
 		// lipgloss v1.1.0 applies Padding on top of Width, so Width(m.Width)
 		// would yield a final line of m.Width+2.
+		pieces := []string{phase, brand, attachmentStatus, modelInfo, liveWarning, dims, sending, timerDisplay, hint}
+		if m.updateNotice != "" && m.ConfirmID == "" && !m._turnInFlight && !m.SweepActive {
+			notice := m.updateNotice
+			if lipgloss.Width(notice) > m.Width-2 {
+				switch {
+				case strings.HasPrefix(notice, "Last update"):
+					notice = "Update failed • kx --update"
+				case strings.Contains(notice, "behind"):
+					notice = "Behind • kx --update"
+				default:
+					notice = "Update check unavailable"
+				}
+			}
+			pieces = append([]string{lipgloss.NewStyle().Foreground(accent).Bold(true).Render(notice)}, pieces...)
+		}
 		footerContent := fitMetaLine(
-			[]string{phase, brand, attachmentStatus, modelInfo, liveWarning, dims, sending, timerDisplay, hint},
+			pieces,
 			" ",
 			m.Width-2,
 		)

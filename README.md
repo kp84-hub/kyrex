@@ -172,6 +172,8 @@ kx -p "find all TODOs" --json   Machine-readable JSON output
 kx --update                     Git pull + rebuild from ~/kyrex
 ```
 
+The TUI checks the upstream branch of `~/kyrex` in the background at launch. It fetches Git metadata and shows a notice when the checkout or installed binary is behind. Run `kx --update` to fast-forward the checkout, install the engine and rebuild. If a step fails, the TUI remembers the failed step until the next successful update.
+
 ### Kyrex Cloud (Telegram)
 
 A headless, unattended surface — no local checkout, no human clicking Accept. Runs the exact same `core_bridge.py` engine inside a container (currently deployed on Railway), triggered remotely instead of from a terminal. Lives in `kyrex-cloud/`.

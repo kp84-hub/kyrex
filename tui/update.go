@@ -137,7 +137,12 @@ func sendingTickCmd() tea.Cmd {
 	})
 }
 
+type updateNoticeMsg string
+
 func (m Model) Init() tea.Cmd {
+	if check := m.CheckUpdate; check != nil {
+		return tea.Batch(Tick(), FastTick(), func() tea.Msg { return updateNoticeMsg(check()) })
+	}
 	return tea.Batch(Tick(), FastTick())
 }
 
@@ -173,6 +178,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	prevDirty := m._viewportDirty
 
 	switch msg := msg.(type) {
+	case updateNoticeMsg:
+		m.updateNotice = string(msg)
+		m._cachedFooterKey = ""
+		return m, nil
 	case tea.KeyMsg:
 		prevKeyTime := m._lastKeyTime
 		m._lastKeyTime = time.Now()
