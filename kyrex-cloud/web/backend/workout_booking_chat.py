@@ -44,6 +44,71 @@ PREPARATION_STAGES = {
 }
 _running = {}
 
+AUTO_SETTING = re.compile(r'(enable|disable|turn on|turn off) '
+                          r'(?:level (?:6|six) auto[- ]yes|auto[- ]yes for level (?:6|six))[.!]*', re.I)
+
+
+def auto_setting(text):
+    match = AUTO_SETTING.fullmatch(' '.join(text.strip().split()))
+    if match:
+        return 'enable_auto' if match[1].lower() in {'enable', 'turn on'} else 'disable_auto'
+
+
+def last_owner_exchange(conv, *, ignore=None):
+    return next((msg for msg in reversed(conv.get('messages', []))
+                 if (ignore is None or msg.get('id') != ignore) and msg.get('role') in {'user', 'assistant'} and not (msg.get('coordinator_notification')
+                     or msg.get('delegated_active') or msg.get('durable_active'))), {})
+
+
+async def confirm_due_review(store, review):
+    import chat_service as chat
+    owner, cid = review['owner'], review['conversation']
+    conv = chat.get_conversation(owner, cid)
+    latest = last_owner_exchange(conv or {})
+    entry = latest.get('workout_booking') or {}
+    if (entry.get('id'), entry.get('revision'), entry.get('state')) != (
+            review['id'], review['revision'], 'proposed'):
+        store.discard_workout_auto(owner, review['id'], review['revision'])
+        return
+    async for _ in stream(owner, conv, '', 'auto-' + review['id'],
+                          asyncio.Event(), chat._WORKSPACE_UNSET, automatic=True):
+        pass
+
+
+async def run_auto_reviews():
+    """Resume due, explicitly authorized reviews without a connected Chat client."""
+    import logging
+    log = logging.getLogger(__name__)
+    store = booking_store.BookingStore()
+    active = {}
+
+    async def confirm(review):
+        try:
+            await confirm_due_review(store, review)
+        except Exception:
+            log.warning('Scheduled workout review could not be completed.', exc_info=False)
+        finally:
+            active.pop((review['owner'], review['conversation']), None)
+
+    try:
+        while True:
+            try:
+                for review in store.due_workout_reviews():
+                    key = (review['owner'], review['conversation'])
+                    if key not in active and key not in _running:
+                        active[key] = asyncio.create_task(confirm(review))
+            except Exception:
+                log.warning('Scheduled workout reviews could not be checked.', exc_info=False)
+            await asyncio.sleep(5)
+    finally:
+        for key in active:
+            current = _running.get(key)
+            if current and current['cancel'] is not None:
+                current['cancel'].set()
+        for task in active.values():
+            task.cancel()
+        await asyncio.gather(*active.values(), return_exceptions=True)
+
 
 class PreparationModelTimeout(Exception):
     pass
@@ -191,8 +256,13 @@ def recover(user, conv):
     return conv
 
 
-async def stream(user, conv, text, request_id, cancel, workspace_id, *, intent_sources=None, intent_details=None):
+async def stream(user, conv, text, request_id, cancel, workspace_id, *, intent_sources=None,
+                 intent_details=None, morning_offer=False, automatic=False):
     """Detach just the viewer; explicit Stop still reaches the producer event."""
+    if auto_setting(text) == 'disable_auto':
+        async for frame in _stream_turn(user, conv, text, request_id, cancel, workspace_id):
+            yield frame
+        return
     key = (user, conv['conversation_id'])
     if key in _running or pending(conv):
         cancellation = (pending(conv) or {}).get('workout_pending', {}).get('operation') == 'cancel'
@@ -209,7 +279,8 @@ async def stream(user, conv, text, request_id, cancel, workspace_id, *, intent_s
         try:
             async with asyncio.timeout(TURN_SECONDS) as limit:
                 async for frame in _stream_turn(user, conv, text, request_id, cancel, workspace_id, limit,
-                        intent_sources=intent_sources, intent_details=intent_details):
+                        intent_sources=intent_sources, intent_details=intent_details,
+                        morning_offer=morning_offer, automatic=automatic):
                     if attached: queue.put_nowait(frame)
         except Exception as exc:
             if attached: queue.put_nowait(exc)
@@ -618,7 +689,8 @@ def proposal(row):
             "Reply **yes** to book this exact class once, or tell me what to change. Nothing is booked yet.")
 
 
-async def _stream_turn(user, conv, text, request_id, cancel, workspace_id, limit=None, *, intent_sources=None, intent_details=None):
+async def _stream_turn(user, conv, text, request_id, cancel, workspace_id, limit=None, *,
+                       intent_sources=None, intent_details=None, morning_offer=False, automatic=False):
     import workout_cancellation_chat
     if workout_cancellation_chat.candidate(text, conv):
         async for frame in workout_cancellation_chat.turn(user, conv, text, request_id, cancel, workspace_id):
@@ -626,6 +698,7 @@ async def _stream_turn(user, conv, text, request_id, cancel, workspace_id, limit
         return
     import chat_service as chat
     import bot_provider
+    import serve
     selected = None
     if conv.get('bot_id'):
         selected = chat.resolve_bot_for_user(user, conv['bot_id'])
@@ -641,12 +714,27 @@ async def _stream_turn(user, conv, text, request_id, cancel, workspace_id, limit
     if old_answer:
         yield {'type': 'conversation', 'conversation_id': cid}
         yield {'type': 'status', 'status': 'complete', 'content': old_answer['content']}; return
-    last = restaurant.latest(conv); entry = last.get('workout_booking') or {}; kind = 'start' if intent_sources else action(text, conv)
+    setting = auto_setting(text)
+    if (setting or automatic) and not serve.coordinator_granted(selected):
+        raise chat.ChatUnavailable('Use your running Overwatcher for Level 6 auto-yes.')
+    last = last_owner_exchange(conv) if automatic or setting == 'enable_auto' else restaurant.latest(conv)
+    entry = last.get('workout_booking') or {}
+    kind = 'yes' if automatic else setting or ('start' if intent_sources else action(text, conv))
+    if setting == 'disable_auto':
+        store.disable_workout_auto(user)
+        answer = 'Level 6 auto-yes is off. Future booking reviews will wait for your reply.'
+        chat._append_message(user, conv, 'user', text, identity=uid)
+        chat._append_message(user, conv, 'assistant', answer, identity=aid)
+        chat._write(user, conv)
+        yield {'type': 'conversation', 'conversation_id': cid}
+        yield {'type': 'status', 'status': 'complete', 'content': answer}
+        return
     now = datetime.now(glofox_api.BRANCH_TZ)
     revision = kind == 'start' and revises_booking(booking_text(text), entry)
     if kind == 'refresh': entry = refresh_entry(conv)
     row = None; previous = None; claimed = False; displayed = False
-    chat._append_message(user, conv, 'user', text, identity=uid)
+    if not automatic:
+        chat._append_message(user, conv, 'user', text, identity=uid)
     message = chat._append_message(user, conv, 'assistant',
         'Checking your Level 6 booking. You can reopen this conversation for the saved result; do not resend the request or approval.', identity=aid)
     message['workout_pending'] = {'deadline': time.time() + TURN_SECONDS + 30}
@@ -662,6 +750,8 @@ async def _stream_turn(user, conv, text, request_id, cancel, workspace_id, limit
                 previous = candidate['data']
             else:
                 row = candidate
+        if row is None and setting:
+            raise booking_store.BookingError('Use the current free Level 6 morning booking review to enable auto-yes.')
         if row is None:
             row = store.create(user, cid, f'workout:{cid}:{request_id}' if request_id else None)
             context = intent_sources or owner_context(conv, website_correction=bool(starts(text)
@@ -699,7 +789,13 @@ async def _stream_turn(user, conv, text, request_id, cancel, workspace_id, limit
         if WORKOUT.search(str(draft.get('title', ''))):
             conv.pop('calendar_create_draft', None)
             chat._write(user, conv)
-        if kind == 'no':
+        if kind == 'enable_auto':
+            if row['revision'] != entry.get('revision') or row['data'].get('assistant_id') != last.get('id'):
+                raise booking_store.BookingError('Use the latest free Level 6 morning booking review to enable auto-yes.')
+            store.set_workout_auto(row)
+            answer = 'Level 6 auto-yes is on for this Glofox sign-in and your usual class time.'
+            displayed = True
+        elif kind == 'no':
             if row['state'] not in {'collecting', 'proposed'}:
                 raise booking_store.BookingError('That workout already had a booking attempt; this does not cancel it at Glofox.')
             row = store.update(row, row['data'], 'cancelled'); answer = 'Cancelled the workout proposal. Nothing was booked.'
@@ -712,13 +808,14 @@ async def _stream_turn(user, conv, text, request_id, cancel, workspace_id, limit
             # Recheck the public class immediately before consuming approval.
             fresh = await asyncio.to_thread(workout_class_reader.class_at, row['data']['requested']['date'], row['data']['requested']['time'])
             if fresh != row['data']['details']:
-                store.request_cancel(user, row['id'])
-                row = store.get(user, row['id'])
                 row = store.update(row, row['data'], 'blocked')
                 raise booking_store.BookingError('The class or trainer changed. Review fresh class details before booking.')
             if cancel is not None and cancel.is_set():
                 raise booking_store.BookingError('Workout approval stopped before submission. Nothing was booked.')
-            row = store.claim(user, row['id'], entry['revision'], cid, last['id']); claimed = True
+            if automatic and last_owner_exchange(
+                    chat.get_conversation(user, cid) or {}, ignore=message['id']).get('id') != last['id']:
+                raise booking_store.BookingError('A newer reply stopped auto-yes for this review. Nothing was booked.')
+            row = store.claim(user, row['id'], entry['revision'], cid, last['id'], automatic=automatic); claimed = True
             message['workout_pending']['submitting'] = True
             chat._write(user, conv)
             yield {'type': 'progress', 'payload': {'stage': 'Rechecking your approved workout and booking once…'}}
@@ -751,6 +848,8 @@ async def _stream_turn(user, conv, text, request_id, cancel, workspace_id, limit
             if outcome == 'confirmed':
                 d = data['details']; answer = (f"Glofox confirmed **Level 6 · {d['class_name']}** on **{d['date']} at {d['time']} ET**, "
                     f"with **{d['trainer_name']}**. Booking reference: **{result['reference']}**.")
+                if automatic:
+                    answer = 'Booked with auto-yes. ' + answer
             elif outcome == 'changed':
                 answer = (schema.CHANGE_REASONS[reason] if reason else 'The member account, class or booking page changed.')
                 answer += ' Nothing was booked. Say “Check fresh options” to review the same dated class again.'
@@ -771,6 +870,9 @@ async def _stream_turn(user, conv, text, request_id, cancel, workspace_id, limit
             data = await collect(provider, cfg['model'], row['data'], text, cancel,
                                  now=now,
                                  use_existing=bool(intent_sources or intent_details) or kind == 'refresh')
+            data.pop('morning_offer', None)
+            if morning_offer:
+                data['morning_offer'] = {**intent_details, 'bot': selected['id']}
             row = store.update(row, data, 'collecting')
             missing = [k for k in ('date', 'time') if not data['requested'].get(k)]
             if missing: answer = 'What ' + ' and '.join(missing) + ' should I book your Level 6 workout for?'
@@ -828,8 +930,24 @@ async def _stream_turn(user, conv, text, request_id, cancel, workspace_id, limit
     message.pop('workout_pending', None)
     if row:
         if displayed:
-            data = row['data']; data['assistant_id'] = message['id']; row = store.update(row, data, 'proposed')
+            data = row['data']
+            data['assistant_id'] = message['id']
+            row = store.update(row, data, 'proposed', preserve_review_time=setting == 'enable_auto')
+            due = store.arm_workout_auto(row)
+            if setting:
+                answer += '\n\n' + proposal(row)
+            if due is not None:
+                when = datetime.fromtimestamp(due, glofox_api.BRANCH_TZ).strftime('%-I:%M %p')
+                answer += (f'\n\nAuto-yes will try to book this class around **{when} ET**. '
+                           'Say **no** to skip it or **yes** to book now.')
+            elif setting:
+                answer += '\n\nThis review needs a manual yes because there is too little time left to schedule auto-yes.'
+            elif not setting and booking_store.workout_auto_scope(row['data']):
+                answer += '\n\nSay **Enable Level 6 auto-yes** to use auto-yes for your usual free class.'
+            message['content'] = answer
         if row['state'] != 'proposed' or displayed:
             message['workout_booking'] = {'id': row['id'], 'revision': row['revision'], 'state': row['state']}
+        if automatic:
+            store.discard_workout_auto(user, row['id'], entry['revision'])
     chat._write(user, current)
     yield {'type': 'status', 'status': 'cancelled' if stopped else 'complete', 'content': answer}

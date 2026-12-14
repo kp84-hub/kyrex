@@ -1063,12 +1063,16 @@ def install(chat_service, dev_bot) -> None:
         fixed_local_project = not image_ids and not fitness_read_only and local_project_chat.requested(user_content)
         from voice_progress import is_greeting
         from chat_identity import is_question as is_identity_question
+        from workout_booking_chat import auto_setting as workout_auto_setting
         quick_greeting = voice_reply and is_greeting(user_content) and _is_coordinator(chat_service, bot or {})
         quick_identity = (not image_ids and not fitness_read_only and is_identity_question(user_content)
                           and _is_coordinator(chat_service, bot or {}))
+        fixed_workout_auto = (not image_ids and not fitness_read_only and workout_auto_setting(user_content)
+                              and _is_coordinator(chat_service, bot or {}))
         # Native replies and standalone voice greetings bypass remote routing.
         if bot is not None and not (fixed_fitness or fixed_vision or fixed_maps or fixed_development
-                                    or fixed_reminder or fixed_local_project or quick_greeting or quick_identity):
+                                    or fixed_reminder or fixed_local_project or quick_greeting or quick_identity
+                                    or fixed_workout_auto):
             from kyrex.conversation_policy import routing_dialogue
             # Only prior owner asks are needed for Bot/source routing. Full
             # assistant/tool results stay with the answering Bot. Private
