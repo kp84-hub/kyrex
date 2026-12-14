@@ -1,6 +1,7 @@
 """Actual native Chat stream: one owner review, exact class, no live bookings."""
 import asyncio
 import json
+import threading
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -105,8 +106,9 @@ def rig(tmp_path, monkeypatch):
         if state.get('login_required'):
             return {'mode': schema.ACTION, 'final_response': 'Sign in to your Glofox member account in the Browser Host manual viewer first.'}, None
         c = control()
-        snap = {'url': PORTAL, 'title': 'Level 6', 'text': 'My bookings Group Fitness Class Included in your membership',
-                'controls': [c], 'blocked': False, 'contexts': {'c0': 'Group Fitness Class Included in your membership'}, 'signed_in': True}
+        class_text = 'Group Fitness Class ' + state.get('terms', 'Included in your membership')
+        snap = {'url': PORTAL, 'title': 'Level 6', 'text': 'My bookings ' + class_text,
+                'controls': [c], 'blocked': False, 'contexts': {'c0': class_text}, 'signed_in': True}
         selected = any(s['control']['selector'] == 'css=#requested-day' for s in spec['steps'])
         if state.get('past_default') and (not selected or state.get('still_past')):
             day = day_control(spec['details']['date'], padded=state.get('padded_day', False))
@@ -123,14 +125,14 @@ def rig(tmp_path, monkeypatch):
                     'url': PORTAL, 'verification': state.get('verification')}, None
         if any(s['control']['selector'] == 'css=#book' for s in spec['steps']):
             template = schema.request_template(API, 'POST', {'model': 'event', 'model_id': 'c' * 24,
-                'user_id': 'e' * 24, 'join_waiting_list': False}, 'f' * 64)
+                'user_id': 'e' * 24, 'join_waiting_list': False}, state.get('member', 'f' * 64))
             if state.get('legacy_member'):
                 template = schema.request_template('https://api.glofox.com/2.0/bookings', 'POST',
                     {'model': 'event', 'model_id': 'c' * 24, 'guest_bookings': 0, 'pay_gym': False}, 'f' * 64)
                 if state.get('alter_adapter'): template['body']['guest_bookings'] = 1
             review = {'submit': c, 'request': template,
                 'steps': [s for s in spec['steps'] if s['control']['selector'] != 'css=#book'],
-                'terms': 'Group Fitness Class Included in your membership'}
+                'terms': state.get('terms', 'Group Fitness Class Included in your membership')}
             if state.get('scoped_review'):
                 review['expected'] = schema.review_hash(snap, c, template, spec['details'])
                 if state.get('tamper_review'): review['expected'] = 'a' * 64
@@ -464,6 +466,142 @@ def review(rig):
     assert 'Reply **yes**' in result['content'] and 'Donna Albertone' in result['content']
     assert 'Level 6' in result['content'] and not rig[1]['posts']
     return result
+
+
+@pytest.fixture
+def morning_review(rig, monkeypatch):
+    from test_chat_bot_policy import _bot
+    import workout_morning_chat as morning
+    chief = _bot('chief', owner='alice', policy=serve.coordinator_preset_policy())
+    conv = chat.get_conversation('alice', rig[0])
+    conv['bot_id'] = chief['id']
+    chat._write('alice', conv)
+    rig[1]['terms'] = 'Class Free'
+    rig[1]['scoped_review'] = True
+    monkeypatch.setattr(morning, 'booking_offer', lambda *args: {'date': DAY, 'time': '08:30'}
+                        if not flow.restaurant.latest(args[-1]).get('workout_booking') else None)
+    return lambda request='morning': turn(rig, 'Yes', request)[-1]['content']
+
+
+def make_auto_due():
+    store = booking_store.BookingStore()
+    assert not store.due_workout_reviews()
+    with store.db() as db:
+        assert db.execute('UPDATE bookings SET auto_due=0 WHERE auto_due IS NOT NULL').rowcount == 1
+    return store
+
+
+def test_free_morning_auto_yes_survives_reopen_and_submits_once(rig, morning_review):
+    assert 'Enable Level 6 auto-yes' in morning_review()
+    assert not rig[1]['posts']
+    assert 'Auto-yes will try to book' in turn(rig, 'Enable Level 6 auto-yes', 'enable')[-1]['content']
+    store = make_auto_due()
+    reopened = booking_store.BookingStore()
+    [due] = reopened.due_workout_reviews()
+    asyncio.run(flow.confirm_due_review(reopened, due))
+    asyncio.run(flow.confirm_due_review(store, due))
+    assert rig[1]['posts'] == 1
+    assert not store.due_workout_reviews()
+    messages = chat.get_conversation('alice', rig[0])['messages']
+    assert messages[-1]['content'].startswith('Booked with auto-yes. Glofox confirmed')
+    assert [row['content'] for row in messages if row['role'] == 'user'] == ['Yes', 'Enable Level 6 auto-yes']
+
+
+@pytest.mark.parametrize('change', ['decline', 'disable', 'manual yes', 'trainer', 'expired', 'new message'])
+def test_auto_yes_honors_the_live_review_and_existing_confirmation(rig, morning_review, change):
+    morning_review()
+    turn(rig, 'Enable Level 6 auto-yes', 'enable')
+    store = make_auto_due()
+    [due] = store.due_workout_reviews()
+    if change == 'decline':
+        turn(rig, 'No', 'decline')
+    elif change == 'disable':
+        turn(rig, 'Disable Level 6 auto-yes', 'disable')
+    elif change == 'manual yes':
+        turn(rig, 'Yes', 'confirm-now')
+    elif change == 'trainer':
+        rig[1]['changed_class'] = True
+    elif change == 'expired':
+        with store.db() as db:
+            db.execute('UPDATE bookings SET updated=0')
+    else:
+        conv = chat.get_conversation('alice', rig[0])
+        chat._append_message('alice', conv, 'user', 'Change the time')
+        chat._write('alice', conv)
+    asyncio.run(flow.confirm_due_review(store, due))
+    assert rig[1]['posts'] == (1 if change == 'manual yes' else 0)
+    assert not store.due_workout_reviews()
+
+
+def test_auto_yes_requires_free_terms_and_the_same_glofox_member(rig, morning_review):
+    rig[1]['terms'] = '1 credit'
+    assert 'Enable Level 6 auto-yes' not in morning_review()
+    assert 'Use the current free Level 6 morning booking review' in turn(
+        rig, 'Enable Level 6 auto-yes', 'enable-credit')[-1]['content']
+    # A grant bound to a different member never arms on the current review.
+    store = booking_store.BookingStore()
+    with store.db() as db:
+        ident = db.execute('SELECT id FROM bookings WHERE state=?', ('proposed',)).fetchone()['id']
+    row = store.get('alice', ident)
+    data = row['data']
+    data['terms'] = 'Class Free'
+    data['snapshot']['contexts'][data['submit']['ref']] = 'Group Fitness Class Class Free'
+    data['expected'] = schema.review_hash(data['snapshot'], data['submit'], data['request'], data['details'])
+    row = store.update(row, data, 'proposed')
+    store.set_workout_auto(row)
+    data['request']['identity'] = 'a' * 64
+    data['expected'] = schema.review_hash(data['snapshot'], data['submit'], data['request'], data['details'])
+    changed = store.update(row, data, 'proposed')
+    assert store.arm_workout_auto(changed) is None
+    assert not rig[1]['posts']
+
+
+def test_next_morning_review_uses_preference_without_another_opt_in(rig, morning_review):
+    morning_review()
+    turn(rig, 'Enable Level 6 auto-yes', 'enable')
+    turn(rig, 'No', 'skip-first')
+    # A verified morning offer is a new native result in the conversation.
+    conv = chat.get_conversation('alice', rig[0])
+    chat._append_message('alice', conv, 'assistant', 'Want me to prepare the booking?')
+    chat._write('alice', conv)
+    assert 'Auto-yes will try to book' in morning_review('next-morning')
+    store = make_auto_due()
+    [due] = store.due_workout_reviews()
+    asyncio.run(flow.confirm_due_review(store, due))
+    assert rig[1]['posts'] == 1
+
+
+def test_disabling_auto_yes_during_its_preflight_blocks_submission(rig, morning_review, monkeypatch):
+    morning_review()
+    turn(rig, 'Enable Level 6 auto-yes', 'enable')
+    store = make_auto_due()
+    [due] = store.due_workout_reviews()
+    original = workout_class_reader.class_at
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+        release = threading.Event()
+
+        def read(*args, **kwargs):
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(5)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(workout_class_reader, 'class_at', read)
+        automatic = asyncio.create_task(flow.confirm_due_review(store, due))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=5)
+            frames = [frame async for frame in chat.stream_chat(
+                'alice', rig[0], 'Disable Level 6 auto-yes', request_id='disable')]
+            assert 'Level 6 auto-yes is off' in frames[-1]['content']
+        finally:
+            release.set()
+            await asyncio.wait_for(automatic, timeout=5)
+
+    asyncio.run(run())
+    assert not rig[1]['posts']
+    assert not store.due_workout_reviews()
 
 
 @pytest.fixture

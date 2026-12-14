@@ -293,8 +293,9 @@ def test_morning_greeting_uses_saved_routine_and_checks_membership(rig, monkeypa
     monkeypatch.setattr('workout_class_reader.class_at', slot)
 
     review_requests = []
-    async def review(user, conv, text, request_id, cancel, workspace_id, *, intent_sources, intent_details):
+    async def review(user, conv, text, request_id, cancel, workspace_id, *, intent_sources, intent_details, morning_offer):
         review_requests.append(intent_details)
+        assert morning_offer
         assert user == 'alice' and conv['conversation_id'] == rig['cid'] and intent_sources == [text]
         yield {'type': 'status', 'status': 'complete', 'content': 'Review the exact class before booking.'}
     monkeypatch.setattr(workout_booking_chat, 'stream', review)

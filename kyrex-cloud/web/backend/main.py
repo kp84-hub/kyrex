@@ -1022,7 +1022,9 @@ try:  # pragma: no cover — import guard so the app never hard-fails here
         _browser_host_channel.default_manager().start()
         import research_completion
         import chat_service
+        import workout_booking_chat
         research_completion.start(chat_service)
+        auto_reviews = asyncio.create_task(workout_booking_chat.run_auto_reviews())
         # Cross-process Browser Host dispatch bridge: THIS process owns the
         # live host channels, while serve.run_task executes in the worker.
         # The poller here claims durable dispatch requests this process can
@@ -1038,6 +1040,8 @@ try:  # pragma: no cover — import guard so the app never hard-fails here
         try:
             yield
         finally:
+            auto_reviews.cancel()
+            await asyncio.gather(auto_reviews, return_exceptions=True)
             try:
                 import browser_host_bridge as _dispatch_bridge
                 _dispatch_bridge.stop_dispatch_poller()

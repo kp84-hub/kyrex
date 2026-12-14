@@ -1,6 +1,7 @@
 """Encrypted owner/conversation booking state and single-use browser authority."""
 import hashlib
 import json
+import re
 import secrets
 import sqlite3
 import time
@@ -14,6 +15,36 @@ import connectors
 from paths import data_dir
 
 class BookingError(Exception): pass
+
+REVIEW_SECONDS = 600
+AUTO_LEAD_SECONDS = 120
+
+
+def workout_auto_scope(data):
+    """Scope advance consent to the morning offer, a free class and one member."""
+    morning = data.get('morning_offer') or {}
+    details = data.get('details') or {}
+    request = data.get('request') or {}
+    body = request.get('body') or {}
+    binding = data.get('browser_binding')
+    snapshot = data.get('snapshot') or {}
+    submit = data.get('submit') or {}
+    class_text = snapshot.get('contexts', {}).get(submit.get('ref'), '')
+    if (data.get('kind') != 'workout' or not morning.get('bot') or not binding
+            or not request.get('identity') or not class_text
+            or any(morning.get(key) != details.get(key) or not details.get(key) for key in ('date', 'time'))
+            or body.get('charge', False) is not False or body.get('pay_gym', False) is not False
+            or body.get('payment_method') in {'credit', 'credits'}
+            or re.search(r'\b[1-9]\d*\s+credits?\b|\b(?:uses?|requires?)\s+(?:a|one)\s+credit\b', class_text, re.I)
+            or not re.fullmatch(r'(?:(?:class|booking|price|cost)\s*:?\s*)?free|\$\s*0(?:\.00)?',
+                                str(data.get('terms') or '').strip(), re.I)):
+        return None
+    try:
+        if data.get('expected') != workout.review_hash(snapshot, submit, request, details):
+            return None
+    except (KeyError, ValueError, TypeError):
+        return None
+    return {'bot': morning['bot'], 'time': details['time'], 'session': request['identity'], 'browser': binding}
 
 
 def cancellation_allowed(data, owner, browser):
@@ -47,6 +78,15 @@ class BookingStore:
             db.execute('CREATE TABLE IF NOT EXISTS bookings (id TEXT PRIMARY KEY,owner TEXT NOT NULL,conversation TEXT NOT NULL,revision TEXT NOT NULL,state TEXT NOT NULL,sealed TEXT NOT NULL,updated REAL NOT NULL,request_key TEXT)')
             db.execute('CREATE UNIQUE INDEX IF NOT EXISTS booking_request ON bookings(owner,request_key) WHERE request_key IS NOT NULL')
             db.execute('CREATE TABLE IF NOT EXISTS booking_wires (nonce TEXT PRIMARY KEY,id TEXT NOT NULL,owner TEXT NOT NULL,bot TEXT NOT NULL,host TEXT NOT NULL,sha TEXT NOT NULL,stage TEXT NOT NULL,created REAL NOT NULL,used INTEGER NOT NULL DEFAULT 0)')
+            db.execute('CREATE TABLE IF NOT EXISTS workout_auto_policy (owner TEXT PRIMARY KEY, revision TEXT NOT NULL, sealed TEXT NOT NULL)')
+            columns = {'auto_due': 'REAL', 'auto_policy': 'TEXT'}
+            if not columns.keys() <= {col['name'] for col in db.execute('PRAGMA table_info(bookings)')}:
+                db.execute('BEGIN IMMEDIATE')
+                existing = {col['name'] for col in db.execute('PRAGMA table_info(bookings)')}
+                for name, kind in columns.items():
+                    if name not in existing:
+                        db.execute(f'ALTER TABLE bookings ADD COLUMN {name} {kind}')
+            db.execute("CREATE INDEX IF NOT EXISTS workout_due_review ON bookings(auto_due) WHERE state='proposed' AND auto_due IS NOT NULL")
         self.path.chmod(0o600)
 
     @contextmanager
@@ -69,18 +109,71 @@ class BookingStore:
                 old=db.execute('SELECT id FROM bookings WHERE owner=? AND request_key=?',(owner,request_key)).fetchone()
                 if old: return self.get(owner,old['id'])
             ident=uuid.uuid4().hex
-            db.execute('INSERT INTO bookings VALUES (?,?,?,?,?,?,?,?)',(ident,owner,conversation,uuid.uuid4().hex,'collecting',connectors.seal_tokens({'details':{},'messages':[],'steps':[]}),time.time(),request_key))
+            db.execute('INSERT INTO bookings (id,owner,conversation,revision,state,sealed,updated,request_key) VALUES (?,?,?,?,?,?,?,?)',
+                (ident,owner,conversation,uuid.uuid4().hex,'collecting',connectors.seal_tokens({'details':{},'messages':[],'steps':[]}),time.time(),request_key))
         return self.get(owner,ident)
 
     def update(self, row, data, state):
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE')
-            changed=db.execute('UPDATE bookings SET sealed=?,state=?,revision=?,updated=? WHERE owner=? AND id=? AND revision=?',
+            changed=db.execute('UPDATE bookings SET sealed=?,state=?,revision=?,updated=?,auto_due=NULL,auto_policy=NULL WHERE owner=? AND id=? AND revision=?',
                 (connectors.seal_tokens(data),state,uuid.uuid4().hex,time.time(),row['owner'],row['id'],row['revision'])).rowcount
             if changed!=1: raise BookingError('This booking changed in another request. Check the latest proposal.')
         return self.get(row['owner'],row['id'])
 
-    def claim(self, owner, ident, revision, conversation, assistant_id):
+    def set_workout_auto(self, row):
+        scope = workout_auto_scope(row['data'])
+        if not scope or row['state'] != 'proposed' or row['updated'] + REVIEW_SECONDS <= time.time():
+            raise BookingError('Use the current free Level 6 morning booking review to enable auto-yes.')
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            current = db.execute('SELECT id FROM bookings WHERE owner=? AND id=? AND revision=? AND state=?',
+                (row['owner'], row['id'], row['revision'], 'proposed')).fetchone()
+            if not current:
+                raise BookingError('The booking review changed. Use the latest free morning review to enable auto-yes.')
+            db.execute('UPDATE bookings SET auto_due=NULL,auto_policy=NULL WHERE owner=? AND auto_due IS NOT NULL', (row['owner'],))
+            db.execute('INSERT OR REPLACE INTO workout_auto_policy VALUES (?,?,?)',
+                (row['owner'], uuid.uuid4().hex, connectors.seal_tokens(scope)))
+
+    def disable_workout_auto(self, owner):
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute('DELETE FROM workout_auto_policy WHERE owner=?', (owner,))
+            db.execute('UPDATE bookings SET auto_due=NULL,auto_policy=NULL WHERE owner=? AND auto_due IS NOT NULL', (owner,))
+
+    def arm_workout_auto(self, row):
+        scope = workout_auto_scope(row['data'])
+        if not scope or row['state'] != 'proposed':
+            return None
+        due = min(row['updated'] + REVIEW_SECONDS, row['data']['details']['start']) - AUTO_LEAD_SECONDS
+        if due < time.time() + 30:
+            return None
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            current = db.execute('SELECT id FROM bookings WHERE owner=? AND id=? AND revision=? AND state=?',
+                (row['owner'], row['id'], row['revision'], 'proposed')).fetchone()
+            policy = db.execute('SELECT * FROM workout_auto_policy WHERE owner=?', (row['owner'],)).fetchone()
+            if not current or not policy or connectors.unseal_tokens(policy['sealed']) != scope:
+                return None
+            db.execute('UPDATE bookings SET auto_due=NULL,auto_policy=NULL WHERE owner=? AND auto_due IS NOT NULL', (row['owner'],))
+            db.execute('UPDATE bookings SET auto_due=?,auto_policy=? WHERE id=? AND revision=?',
+                (due, policy['revision'], row['id'], row['revision']))
+        return due
+
+    def due_workout_reviews(self):
+        with self.db() as db:
+            now = time.time()
+            return [dict(row) for row in db.execute(
+                """SELECT owner,id,revision,conversation FROM bookings
+                   WHERE state='proposed' AND auto_due<=? AND updated>? ORDER BY auto_due LIMIT 100""",
+                (now, now - REVIEW_SECONDS))]
+
+    def discard_workout_auto(self, owner, ident, revision):
+        with self.db() as db:
+            db.execute('UPDATE bookings SET auto_due=NULL,auto_policy=NULL WHERE owner=? AND id=? AND revision=?',
+                (owner, ident, revision))
+
+    def claim(self, owner, ident, revision, conversation, assistant_id, *, automatic=False):
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE')
             row=db.execute('SELECT * FROM bookings WHERE owner=? AND id=?',(owner,ident)).fetchone()
@@ -90,10 +183,31 @@ class BookingStore:
             data=connectors.unseal_tokens(row['sealed'])
             if data.get('kind') == schema.AVAILABILITY:
                 raise BookingError('An availability lookup cannot submit a booking.')
-            if time.time()-row['updated']>600 or data.get('assistant_id')!=assistant_id:
+            now = time.time()
+            if now-row['updated']>REVIEW_SECONDS or data.get('assistant_id')!=assistant_id:
                 raise BookingError('The booking review expired. Ask me to check availability again.')
-            db.execute('UPDATE bookings SET state=?,updated=? WHERE id=?',('submitting',time.time(),ident))
+            if automatic:
+                policy = db.execute('SELECT * FROM workout_auto_policy WHERE owner=?', (owner,)).fetchone()
+                scope = workout_auto_scope(data)
+                if (row['auto_due'] is None or row['auto_due'] > now or not policy or row['auto_policy'] != policy['revision']
+                        or not scope or connectors.unseal_tokens(policy['sealed']) != scope
+                        or data['details']['start'] <= now):
+                    raise BookingError('Auto-yes is no longer authorized for this class. Nothing was booked.')
+                data['auto_policy'] = policy['revision']
+            db.execute('UPDATE bookings SET state=?,updated=?,revision=?,sealed=?,auto_due=NULL,auto_policy=NULL WHERE id=?',
+                ('submitting',now,uuid.uuid4().hex,connectors.seal_tokens(data),ident))
         return self.get(owner,ident)
+
+    @staticmethod
+    def auto_still_allowed(db, owner, data, stage):
+        if stage != 'submit' or not data.get('auto_policy'):
+            return True
+        import bots
+        import serve
+        policy = db.execute('SELECT revision FROM workout_auto_policy WHERE owner=?', (owner,)).fetchone()
+        origin = bots.get_bot(data['morning_offer']['bot'])
+        return bool(policy and policy['revision'] == data['auto_policy'] and data['details']['start'] > time.time()
+                    and origin.get('owner') == owner and bots.is_running(origin) and serve.coordinator_granted(origin))
 
     def wire(self, row, bot, host, stage):
         data=row['data']
@@ -144,6 +258,8 @@ class BookingStore:
             import serve
             record = bots.get_bot(bot)
             data = connectors.unseal_tokens(current['sealed'])
+            if not self.auto_still_allowed(db, owner, data, spec['stage']):
+                raise BookingError('Auto-yes is no longer authorized for this class.')
             if (spec['stage'] == schema.AVAILABILITY) != (data.get('kind') == schema.AVAILABILITY):
                 raise BookingError('The booking operation changed.')
             if spec['stage'] == schema.AVAILABILITY and data.get('cancel_requested'):
@@ -180,7 +296,9 @@ class BookingStore:
             row=self.get(owner,spec['id'])
             if (spec['stage'] == schema.AVAILABILITY) != (row['data'].get('kind') == schema.AVAILABILITY): return False
             if (spec.get('operation') == 'cancel') != (row['data'].get('kind') == 'workout_cancel'): return False
-            with self.db() as db: wire=db.execute('SELECT * FROM booking_wires WHERE nonce=?',(key,)).fetchone()
+            with self.db() as db:
+                wire=db.execute('SELECT * FROM booking_wires WHERE nonce=?',(key,)).fetchone()
+                if not self.auto_still_allowed(db, owner, row['data'], spec['stage']): return False
             import bots
             import browser_hosts
             import serve

@@ -5279,6 +5279,12 @@ async def stream_chat(
             and bots.is_running(selected_bot) and serve.coordinator_granted(selected_bot)
             and workspace_id in (_WORKSPACE_UNSET, None, '') and not conv.get('workspace_id')):
         import workout_morning_chat
+        import workout_booking_chat
+        if workout_booking_chat.auto_setting(user_content):
+            async for frame in workout_booking_chat.stream(
+                    user, conv, user_content, request_id, cancel_event, workspace_id):
+                yield frame
+            return
         if workout_morning_chat.greeting(user_content):
             store = _task_store()
             try:
@@ -5308,9 +5314,8 @@ async def stream_chat(
         if workout_morning_chat.accepts(user_content):
             offer = workout_morning_chat.booking_offer(_task_store(), user, selected_bot, conv)
             if offer:
-                import workout_booking_chat
                 async for frame in workout_booking_chat.stream(user, conv, user_content, request_id,
-                        cancel_event, workspace_id, intent_sources=[user_content], intent_details=offer):
+                        cancel_event, workspace_id, intent_sources=[user_content], intent_details=offer, morning_offer=True):
                     yield frame
                 return
     try:
