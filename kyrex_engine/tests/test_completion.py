@@ -891,3 +891,24 @@ def test_tui_review_style_applies_to_resumed_sessions_only_on_tui(engine, monkey
 
     monkeypatch.delenv("KYREX_TUI")
     assert TUI_REVIEW_STYLE not in engine._build_api_messages()[0]["content"]
+
+
+def test_tui_round_guidance_is_transient(engine, monkeypatch, tmp_path):
+    monkeypatch.setenv("KYREX_TUI", "1")
+    engine._max_recursion = 3
+    engine._compaction_count = 1
+    (tmp_path / "index.html").write_text("function micLoopTranscribe() {}")
+    seen = []
+
+    def finish(messages):
+        seen.extend(messages)
+        return _tool_call("task_complete", {"summary": "Found the function"}, call_id="done")
+
+    engine.provider = StubProvider([_tool_call("read_local_file", {"path": "index.html"}), finish])
+    _run(engine, "Locate the transcription function")
+    assert "Remaining rounds including this one: 2" in seen[0]["content"]
+    assert "recent workspace evidence" in seen[0]["content"]
+    assert any(m["role"] == "user" and "Locate the transcription" in m["content"] for m in seen)
+    assert any(m["role"] == "tool" and "micLoopTranscribe" in m["content"] for m in seen)
+    assert "Remaining rounds" not in str(engine.session.history)
+    assert "recent workspace evidence" not in str(engine.session.history)

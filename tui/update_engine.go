@@ -454,6 +454,12 @@ func (m Model) handleChatDone(msg MsgFromEngine) (Model, tea.Cmd, bool) {
 	// when it is not truly terminal, append an explicit incomplete/error line
 	// (rendered below with the rest of the transcript) and skip the success
 	// event entirely. An empty outcome (older emitters / tests) stays terminal.
+	// Successful tools alone do not establish that the turn finished.
+	m.MissionSummary = ""
+	switch msg.Outcome {
+	case "", "complete", "answered":
+		m.MissionSummary = m.generateMissionSummary()
+	}
 	incompleteLabel := ""
 	if msg.Outcome == "redirected" {
 		m.History = append(m.History, "Reviewing a new instruction before continuing.")
@@ -501,7 +507,6 @@ func (m Model) handleChatDone(msg MsgFromEngine) (Model, tea.Cmd, bool) {
 			Timestamp: time.Now(),
 		})
 	}
-	m.MissionSummary = m.generateMissionSummary()
 
 	// Clear diff/confirm state so the overview renders instead of stale panes.
 	// An engine-backed Gate A confirmation must never be wiped silently: if
