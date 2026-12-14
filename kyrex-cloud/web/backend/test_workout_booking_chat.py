@@ -494,7 +494,13 @@ def make_auto_due():
 def test_free_morning_auto_yes_survives_reopen_and_submits_once(rig, morning_review):
     assert 'Enable Level 6 auto-yes' in morning_review()
     assert not rig[1]['posts']
-    assert 'Auto-yes will try to book' in turn(rig, 'Enable Level 6 auto-yes', 'enable')[-1]['content']
+    store = booking_store.BookingStore()
+    with store.db() as db:
+        original = db.execute("SELECT id,updated FROM bookings WHERE state='proposed'").fetchone()
+    assert 'Auto-yes will try to book' in turn(rig, 'Enable level six auto yes', 'enable')[-1]['content']
+    saved = store.get('alice', original['id'])
+    assert saved['updated'] == original['updated']
+    assert saved['auto_due'] == min(original['updated'] + booking_store.REVIEW_SECONDS, DETAILS['start']) - 120
     store = make_auto_due()
     reopened = booking_store.BookingStore()
     [due] = reopened.due_workout_reviews()
@@ -504,7 +510,7 @@ def test_free_morning_auto_yes_survives_reopen_and_submits_once(rig, morning_rev
     assert not store.due_workout_reviews()
     messages = chat.get_conversation('alice', rig[0])['messages']
     assert messages[-1]['content'].startswith('Booked with auto-yes. Glofox confirmed')
-    assert [row['content'] for row in messages if row['role'] == 'user'] == ['Yes', 'Enable Level 6 auto-yes']
+    assert [row['content'] for row in messages if row['role'] == 'user'] == ['Yes', 'Enable level six auto yes']
 
 
 @pytest.mark.parametrize('change', ['decline', 'disable', 'manual yes', 'trainer', 'expired', 'new message'])

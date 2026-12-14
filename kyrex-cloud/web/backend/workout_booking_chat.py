@@ -44,7 +44,8 @@ PREPARATION_STAGES = {
 }
 _running = {}
 
-AUTO_SETTING = re.compile(r'(enable|disable|turn on|turn off) (?:level 6 auto[- ]yes|auto[- ]yes for level 6)[.!]*', re.I)
+AUTO_SETTING = re.compile(r'(enable|disable|turn on|turn off) '
+                          r'(?:level (?:6|six) auto[- ]yes|auto[- ]yes for level (?:6|six))[.!]*', re.I)
 
 
 def auto_setting(text):
@@ -929,7 +930,9 @@ async def _stream_turn(user, conv, text, request_id, cancel, workspace_id, limit
     message.pop('workout_pending', None)
     if row:
         if displayed:
-            data = row['data']; data['assistant_id'] = message['id']; row = store.update(row, data, 'proposed')
+            data = row['data']
+            data['assistant_id'] = message['id']
+            row = store.update(row, data, 'proposed', preserve_review_time=setting == 'enable_auto')
             due = store.arm_workout_auto(row)
             if setting:
                 answer += '\n\n' + proposal(row)

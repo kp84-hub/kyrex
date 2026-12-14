@@ -113,11 +113,12 @@ class BookingStore:
                 (ident,owner,conversation,uuid.uuid4().hex,'collecting',connectors.seal_tokens({'details':{},'messages':[],'steps':[]}),time.time(),request_key))
         return self.get(owner,ident)
 
-    def update(self, row, data, state):
+    def update(self, row, data, state, *, preserve_review_time=False):
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE')
+            updated = row['updated'] if preserve_review_time else time.time()
             changed=db.execute('UPDATE bookings SET sealed=?,state=?,revision=?,updated=?,auto_due=NULL,auto_policy=NULL WHERE owner=? AND id=? AND revision=?',
-                (connectors.seal_tokens(data),state,uuid.uuid4().hex,time.time(),row['owner'],row['id'],row['revision'])).rowcount
+                (connectors.seal_tokens(data),state,uuid.uuid4().hex,updated,row['owner'],row['id'],row['revision'])).rowcount
             if changed!=1: raise BookingError('This booking changed in another request. Check the latest proposal.')
         return self.get(row['owner'],row['id'])
 
