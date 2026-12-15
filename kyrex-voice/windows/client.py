@@ -110,10 +110,14 @@ class Client:
                 pass
             self.lease = ''
 
-    def ask(self, text, stopped):
+    def ask(self, text, stopped, screenshot=None):
         if stopped.is_set():
             return None
-        response = self.request('chat', json={'message': text, 'request_id': uuid.uuid4().hex}, stream=True)
+        if screenshot is None:
+            response = self.request('chat', json={'message': text, 'request_id': uuid.uuid4().hex}, stream=True)
+        else:
+            response = self.request('screen', data=screenshot, stream=True,
+                                    headers={'Content-Type': 'image/jpeg', 'X-Voice-Request': uuid.uuid4().hex})
         deadline = time.monotonic() + 300
         try:
             reply = None
