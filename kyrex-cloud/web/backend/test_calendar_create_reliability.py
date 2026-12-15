@@ -689,3 +689,52 @@ def test_chat_create_handoff_keeps_payload_route_and_owner_guards(calendar_hando
     with pytest.raises(chat_service.ChatUnavailable):
         asyncio.run(turn())
     assert store.list_tasks() == []
+
+
+def test_coordinator_pair_reviews_both(calendar_handoff):
+    store, conv, bot = calendar_handoff
+    bot['policy'] = serve.COORDINATOR_PRESET
+    cid = conv['conversation_id']
+    conv['messages'][-1]['content'] = (
+        "Your event creation is enabled now — shall I go ahead and add both shows? "
+        "That's Winter Shows on Wednesday, December 16, 2026: 6:00–7:00 PM "
+        "and 7:30–8:30 PM at Town Center. Reply yes and I'll submit both entries for your approval.")
+    chat_service._write('alice', conv)
+    seen = []
+
+    def execute(**kwargs):
+        assert kwargs['executor_prefix'] == 'cal_write'
+        intent = json.loads(kwargs['task_text'])
+        seen.append(intent)
+        key = kwargs['task_id']
+        kwargs['on_approval'](key, 1, 'private-token', 'Review', json.dumps(intent))
+        kwargs['on_approval_resolved'](key, 'approved')
+        kwargs['on_result']({'status': 'ok', 'event_id': key, 'final_response': 'Created event.'})
+
+    async def turn():
+        source = chat_service.stream_chat('alice', cid, 'Yes, add both shows')
+        return [json.loads(frame.split('data: ', 1)[1])
+                async for frame in chat_api._drive_stream(source, 'pair-request', cid)]
+
+    worker = TaskWorker(store, worker_id='pair', executor=execute, idle_sleep=.01, heartbeat_interval=.01)
+    worker.start()
+    try:
+        frames = asyncio.run(turn())
+    finally:
+        worker.stop()
+    assert [i['start'] for i in seen] == ['2026-12-16T18:00:00', '2026-12-16T19:30:00'], frames
+    assert all(i['location'] == 'Town Center' and i['title'] == 'Winter Shows' for i in seen)
+    assert len([f for f in frames if f['type'] == 'approval_request']) == 2
+    assert frames[-1]['content'].count('Created event.') == 2
+
+
+def test_pair_requires_immediate_proposal_and_explicit_selection():
+    proposal = {'role': 'assistant', 'content': 'Calendar previews\n'
+                '- Open House on December 16, 2026: 9:00 AM–10:00 AM and 1:00 PM–2:00 PM'}
+    assert cal_writer.proposed_pair('Yes', [proposal]) is None
+    assert cal_writer.proposed_pair('Add both events', [proposal, {'role':'user'}]) is None
+    pair = cal_writer.proposed_pair('Add both events', [proposal])
+    assert [i['title'] for i in pair] == ['Open House', 'Open House']
+    proposal['content'] += ' or 3:00 PM'
+    with pytest.raises(cal_writer.CalendarWriterError):
+        cal_writer.proposed_pair('Add both events', [proposal])

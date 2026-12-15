@@ -439,6 +439,20 @@ def _save_specialist_report(chat, owner, task, rec, parent, target, anchor, repo
         return target_conv['conversation_id']
 
 
+def _review_excerpt(report):
+    """Quote a bounded finding, preserving qualifications and test limitations."""
+    visible = re.split(r'(?m)^\s*(?:```|~~~)', report, maxsplit=1)[0]
+    blocks = re.split(r'\n\s*\n', visible)
+    finding = next((p.strip() for p in blocks if re.match(
+        r'^[#* ]*(?:finding|confirmed issue|one real defect|root cause|no confirmed bug)\b',
+        p, re.I) and len(p) <= 550), '')
+    if not finding:
+        return "**Developer review**\n\nOpen Developer Bot for the full report. I couldn't extract a concise finding."
+    limit = ('\n\n_Source review only._' if re.search(
+        'source review only|no commands could run', visible, re.I) else '')
+    return "**Developer review**\n\n> " + finding.replace('\n', '\n> ') + limit
+
+
 def present_delegation(chat, store, task, rec, result):
     """Save the specialist report and present it once inside the existing task.
 
@@ -509,6 +523,8 @@ def present_delegation(chat, store, task, rec, result):
         reply = asyncio.run(collect())
     except (Exception, asyncio.CancelledError):
         reply = "I've received the task result, but couldn't finish my summary. The findings are saved in the specialist's chat."
+        if task.get('executor_prefix') in {'developer', 'repo'}:
+            reply = _review_excerpt(full or report)
     if store.is_cancel_requested(task['task_id']):
         reply = "I've stopped preparing the reply. The task result is saved in the specialist's chat."
     current = chat.bots.load_bots().get(chief['id']) or {}

@@ -69,3 +69,12 @@ test('a later next step does not displace a short finding and evidence boundary'
   assert.ok(result.startsWith(finding));
   assert.ok(result.includes('I inspected the source through GitHub only.'));
 });
+
+test('review previews lead with the finding and keep source-only limits', () => {
+  const report = "This checkout is read-only.\n\nSource review only.\n\nOne real defect: wrong identity.\n\nFix: use a separate volume.\n\n" + 'trace '.repeat(300);
+  const preview = resultPreview(report);
+  assert.match(preview, /^One real defect/);
+  assert.match(preview, /Fix: use a separate volume/);
+  assert.match(preview, /Source review only/);
+  assert.doesNotMatch(preview, /trace/);
+});

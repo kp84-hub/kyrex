@@ -21,6 +21,13 @@ function outsideFences(text) {
 export function resultPreview(text) {
   const visible = outsideFences(String(text || ''));
   const paragraphs = visible.split(/\n\s*\n/).map(p => p.trim()).filter(Boolean);
+  const finding = paragraphs.find(p => /^(?:[#* ]*)(?:one real defect|finding|confirmed issue|root cause)\b/i.test(p));
+  if (finding && finding.length < 500) {
+    const fix = paragraphs.find(p => /^(?:[#* ]*)(?:fix|next step|recommendation)\b/i.test(p));
+    const limit = paragraphs.some(p => /source review only|no commands could run/i.test(p));
+    const summary = [finding, fix, limit && '_Source review only._'].filter(Boolean).join('\n\n');
+    if (summary.length <= BUDGET) return summary;
+  }
   const first = paragraphs[0] || '';
   // A short finding comes before a later recommendation. Only replace an
   // oversized opening trace with a focused recommendation, as before.

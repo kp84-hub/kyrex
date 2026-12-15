@@ -1,3 +1,4 @@
+import WorkResult from './WorkResult.jsx';
 import React, { useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -189,7 +190,7 @@ export default function Message({ message, conversationId, onRetry, isLastAssist
             ? () => onReviewDeveloperChanges(assistantText) : undefined}>
             {assistantText && <div className="message-content markdown" data-message-selection>
               {message.streaming ? <span className="streaming-text">{assistantText}</span>
-                : <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{assistantText}</ReactMarkdown>}
+                : <WorkResult text={assistantText} components={markdownComponents} />}
             </div>}
             {approvalPrompt}
           </DeveloperActivity>

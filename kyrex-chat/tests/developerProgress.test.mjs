@@ -89,7 +89,8 @@ assert.equal(div.querySelector('.developer-activity'), card, 'the live card beco
 assert.equal(activity.open, true);
 await act(async () => card.querySelector('.delegated-chat-link').click());
 assert.equal(reviewedReport, terminal.content);
-assert.equal(div.querySelector('.work-result-details'), null);
+assert.equal(div.querySelector('.work-result-details').open, false);
+assert.match(div.querySelector('.work-result-preview').textContent, /Fixed the parser/);
 assert.match(div.querySelector('.markdown').textContent, /Fixed the parser/);
 assert.match(div.querySelector('.markdown').textContent, /Detailed implementation evidence/);
 assert.match(card.querySelector('.developer-verification').textContent, /Freshness was unverified/);
