@@ -259,10 +259,67 @@ async def speech(request: Request):
     return Response(audio, media_type='audio/wav', headers={'Cache-Control': 'no-store'})
 
 
+async def _screen_frames(user, conv, raw, question, rid, cancel):
+    """Use only the read-only image route, never command or developer routing."""
+    import chat_images
+    import vision
+    cid = conv['conversation_id']
+    try:
+        image = await run_in_threadpool(chat_images.save, user, cid, raw)
+    except chat_images.ImageError:
+        yield {'type': 'status', 'status': 'complete', 'content': 'Cannot save that window. Check image size and Chat storage.'}
+        return
+    did = None
+    async with aclosing(vision.stream(user, conv, question, [image['id']], rid, cancel,
+                                     chat_service._WORKSPACE_UNSET)) as frames:
+        async for frame in frames:
+            if frame.get('type') == 'delegation':
+                did = frame['delegation'].get('delegation_id')
+            if did and frame.get('type') == 'status' and frame.get('status') == 'complete':
+                # Wait for the existing task's sanitized result, without resubmitting it.
+                store = chat_service._task_store()
+                for _ in range(90):
+                    if cancel.is_set():
+                        yield {'type': 'status', 'status': 'cancelled', 'content': ''}
+                        return
+                    rec = store.get_delegation(did) or {}
+                    if (rec.get('owner') != user or rec.get('parent_conversation_id') != cid
+                            or rec.get('parent_task_id') != 'vision-request-' + rid
+                            or rec.get('executor_prefix') != 'vision'):
+                        break
+                    rec = chat_service._reconcile_delegation(store, rec) or {}
+                    if rec.get('status') == 'done':
+                        frame = {**frame, 'content': rec.get('result_summary') or 'Check the image result in Chat.'}
+                        break
+                    if rec.get('status') not in ('queued', 'running'):
+                        frame = {**frame, 'content': 'Image analysis stopped. Check Vision Bot in Chat.'}
+                        break
+                    await asyncio.sleep(1)
+            yield frame
+
+
+@router.post('/api/voice/screen')
+async def screen(request: Request):
+    user, cid, client, secret = require_lease(request)
+    if not client.startswith('device:') or request.headers.get('content-type') != 'image/jpeg':
+        raise HTTPException(400, 'Share a JPEG from a paired companion.')
+    raw = await read_bytes(request, 2_000_000)
+    if not raw.startswith(b'\xff\xd8'):
+        raise HTTPException(400, 'Expected a JPEG window capture.')
+    return await _voice_turn(request, {
+        'message': 'Describe my active window in two short spoken sentences. Explain any visible error. Omit private identifiers and secrets.',
+        'request_id': request.headers.get('x-voice-request'),
+    }, raw, (user, cid, client, secret))
+
+
 @router.post('/api/voice/chat')
 async def chat(request: Request):
-    user, cid, client, secret = require_lease(request)
-    data = await body(request)
+    identity = require_lease(request)
+    return await _voice_turn(request, await body(request), None, identity)
+
+
+async def _voice_turn(request, data, screenshot, identity):
+    user, cid, client, secret = identity
     text = data.get('message')
     request_id = data.get('request_id')
     if not isinstance(text, str) or not text.strip() or len(text) > 4000:
@@ -277,6 +334,17 @@ async def chat(request: Request):
     conv = chat_service.get_conversation(user, cid)
     if not conv or not conv.get('bot_id'):
         raise HTTPException(409, 'Voice conversation was removed. Open Voice in Chat again.')
+    if screenshot is not None:
+        import vision
+        import serve
+        bot = chat_service.resolve_bot_for_user(user, conv['bot_id'])
+        if bot.get('owner') != user or not (vision.eligible(bot) or serve.coordinator_granted(bot)):
+            raise HTTPException(403, 'Select the Overwatcher or a Vision Bot.')
+        if not vision.eligible(bot):
+            try:
+                vision.select_target(user, bot['id'])
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from None
     if request_id in chat_api._active_streams:
         raise HTTPException(409, 'This request is already active. Check your voice chat.')
     command = text.strip().casefold().rstrip('.!?')
@@ -336,7 +404,7 @@ async def chat(request: Request):
                 # event. Completion is server evidence, not a further HTTP read.
                 if frame.get('type') == 'status' and frame.get('status') in ('complete', 'error', 'cancelled'):
                     complete = True
-                    if delegated and frame['status'] == 'complete':
+                    if screenshot is None and delegated and frame['status'] == 'complete':
                         row = await voice_approval.find(chat_service._task_store(), user, cid, cancel_event,
                                                         turn=f'turn-{request_id}-user')
                         if row:
@@ -347,8 +415,11 @@ async def chat(request: Request):
                             frame = {**frame, 'content': strip_tool_call_markers(content).strip()}
                 yield frame
         try:
-            source = chat_service.stream_chat(user, cid, text.strip(), cancel_event, request_id=request_id, voice_reply=True,
-                **({'device_location': device_location} if chat_maps.requested(text) else {}))
+            if screenshot is not None:
+                source = _screen_frames(user, conv, screenshot, text, request_id, cancel_event)
+            else:
+                source = chat_service.stream_chat(user, cid, text.strip(), cancel_event, request_id=request_id, voice_reply=True,
+                    **({'device_location': device_location} if chat_maps.requested(text) else {}))
             # Close every suspended generator before deciding whether execution
             # is finished. Detached booking producers keep their existing guard.
             async with (aclosing(source), aclosing(observed()) as frames,

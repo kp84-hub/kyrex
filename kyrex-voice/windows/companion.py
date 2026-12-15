@@ -15,6 +15,7 @@ import threading
 import time
 import wave
 import webbrowser
+import screen_review
 from client import Client, VoiceError, VoiceConnectionUnavailable, command_wav
 
 VERSION = '0.7'
@@ -189,7 +190,11 @@ class Controller:
                 if not connection.healthy.is_set() or connection.epoch != epoch:
                     raise VoiceError('Connection interrupted before submission. Your recording was discarded; no command was sent.')
                 self.update('Kyrex is working…', transcript=text)
-                reply = client.ask(text, stopped)
+                if screen_review.requested(text):
+                    reply = screen_review.describe(client, stopped,
+                        lambda: connection.healthy.is_set() and connection.epoch == epoch, self.update)
+                else:
+                    reply = client.ask(text, stopped)
                 if stopped.is_set() or reply is None: return
                 settings = client.json('settings', method='GET')
                 if stopped.is_set(): return
@@ -336,6 +341,11 @@ def main():
             if value:
                 status.set(value); icon.title = ('Kyrex Voice — ' + value)[:120]
             if 'transcript' in extra: transcript.set('Last heard: ' + extra['transcript'][:300])
+            if 'review' in extra:
+                try:
+                    extra['review'].show(root)
+                except Exception:
+                    extra['review'].finish()
             if 'level' in extra: level.set(extra['level'])
         root.after(100, refresh)
     refresh(); root.mainloop()

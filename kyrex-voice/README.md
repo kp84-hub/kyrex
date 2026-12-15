@@ -286,3 +286,24 @@ The one-word wake phrase can confuse very similar names: the synthetic “Kyle R
 fixture can also trigger. Those cases are reported separately from passing
 positive/unrelated-speech checks. Actual voice, room noise and device CPU/battery
 performance still require physical-device validation. Wake audio stays local.
+
+### Windows preview — ask about the active window
+
+Update the server and Windows companion together. Start one Vision Bot with
+Groq and image read permission as for Chat image uploads. Start listening,
+bring a non-sensitive window to the front, say “Kyrex”, wait for the tone,
+then ask “What am I looking at?” or “Describe my screen.”
+
+The PC captures the foreground window after transcription. Inspect the preview
+and choose **Share once** to attach that image to your paired Kyrex conversation.
+Vision Bot sends it to Groq for analysis. Normal Chat image retention applies
+(up to 30 days for the image). Spoken replies can also reach the configured
+speech provider. Avoid sharing passwords, private messages or other secrets.
+Cancel, Escape, loss of listening during review or 30 seconds without approval
+discards the preview. Stop after sending can silence playback but cannot recall
+the upload. If analysis takes longer than 90 seconds, check the task in Chat.
+
+This is a single read-only description. There is no continuous video, remote
+capture command, mouse control or keyboard control. For a smoke test open
+Notepad with a sample sentence, cancel once and check that no image appears,
+then repeat and share once. Verify the spoken description and one attachment.
