@@ -331,8 +331,21 @@ CLASS_RETRY = re.compile(
     r"(?:class|glass|workout) again(?:,? (?:shall we|please))?[.!?]*", re.I)
 
 
+# A spoken retry often follows a diagnostic report. Only the explicit
+# command may request a fresh review. A test result never proves sign-in.
+RETRY_AFTER_TEST = re.compile(
+    r"(?:(?:i (?:just )?(?:ran|did|tried) (?:a|the) |(?:the |my )?)"
+    r"(?:(?:browser(?: host)?|glofox) )?test(?:,? and it)? (?:just )?(?:passed|worked)"
+    r"(?:,? (?:so )?i(?:'m| am) not sure why (?:you(?:'re| are)|it(?:'s| is)) failing)?"
+    r"[.,!? ]+)?"
+    r"(?:(?:so |please |can you |could you |let'?s ){0,2})"
+    r"(?:try again (?:to |and )?(?:book|reserve)|retry (?:booking|reserving)) "
+    r"(?:a|my|the|that|this) (?:class|glass|workout)(?:,? please)?[.!?]*", re.I)
+
+
 def class_retry_command(text):
-    return CLASS_RETRY.fullmatch(' '.join(booking_text(text).split())) is not None
+    phrase = ' '.join(booking_text(text).split())
+    return bool(CLASS_RETRY.fullmatch(phrase) or RETRY_AFTER_TEST.fullmatch(phrase))
 
 
 def retry_command(text):

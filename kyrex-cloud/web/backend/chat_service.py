@@ -190,6 +190,7 @@ MODE_BOT = "bot"
 
 MAX_MESSAGE_CHARS = 32_000
 _UNFINISHED_ENGINE_OUTCOMES = {
+    "incomplete": "I couldn't verify the result. Check the task details before trying again.",
     "loop": "I couldn't verify an answer because the bot got stuck repeating a tool call.",
     "circuit_breaker": "I couldn't verify an answer because the bot's tool calls kept failing.",
     "max_recursion": "I couldn't verify an answer before the bot reached its step limit.",
@@ -3156,7 +3157,11 @@ def build_coordinator_context(owner: str, coordinator_bot: dict) -> str:
         "claim a preview sent a message. The target Bot enforces its own "
         "send setting and calendar approval.\n\n"
         "Level 6 studio signup uses the native Glofox review in this conversation. "
-        "Do not assign studio signup to Calendar Bot, announce a booking attempt from "
+        "Never assign studio signup to Calendar Bot or generic Browser Bot research. "
+        "Kyrex Browser diagnostics run on the Browser Host even when started from a phone. "
+        "A successful page load does not establish member sign-in, and a generic login page "
+        "does not establish that the booking session expired. Never guess where a test ran. "
+        "Do not announce a booking attempt from "
         "a delegation refusal, or claim a spot without a confirmed Glofox receipt.\n\n"
         "To answer questions about work you already delegated — for example "
         "\"did it finish?\" — call delegation_status. It reads the existing "

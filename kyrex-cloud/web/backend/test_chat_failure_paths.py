@@ -261,6 +261,24 @@ def test_stream_chat_replaces_incomplete_tool_loop_with_a_clear_result(monkeypat
     assert saved["messages"][-1]["content"] == expected
 
 
+def test_exhausted_tool_turn_does_not_publish_four_unverified_drafts(monkeypatch, tmp_path):
+    sess = _bare_session()
+    sess.workspace = _repo_stream_env(monkeypatch, tmp_path, sess)
+    sess._frames.put({"type": "chat_done", "outcome": "incomplete",
+                      "content": "\n".join(f"Unverified retry {n}" for n in range(4))})
+    sess._frames.put({"type": "phase", "value": "IDLE"})
+
+    async def run():
+        return [frame async for frame in chat_service.stream_chat(
+            "disconnect", "", "Please check the result", workspace_id="testws")]
+
+    frames = asyncio.run(run())
+    expected = "I couldn't verify the result. Check the task details before trying again."
+    assert frames[-1]["content"] == expected
+    saved = chat_service.get_conversation("disconnect", frames[0]["conversation_id"])
+    assert saved["messages"][-1]["content"] == expected
+
+
 def test_stream_chat_closed_mid_turn_finalizes_promptly(monkeypatch, tmp_path):
     """Closing stream_chat mid-turn (client disconnect) must finalize
     promptly: it requests engine cancellation, bounds the worker join, and
