@@ -109,12 +109,21 @@ def test_voice_location_is_validated_and_bound_to_authenticated_voice_chat(setup
     assert calls[0][2]['device_location'] == location
 
 
-def test_screen_uses_lease_and_only_read_only_vision(setup, monkeypatch):
+@pytest.mark.parametrize('desktop', [False, True])
+def test_screen_uses_lease_and_only_read_only_vision(setup, monkeypatch, desktop):
     import chat_images
     import serve
     import vision
     client, token, _ = setup
-    headers = {**lease(client, token), 'Content-Type': 'image/jpeg', 'X-Voice-Request': 'c' * 32}
+    if desktop:
+        headers = {'Origin': 'http://testserver', 'X-Voice-Client': 'd' * 32, 'x-owner': 'alice'}
+        response = client.post('/api/voice/listen', headers=headers, json={'name': 'Kbot'})
+        headers['X-Voice-Lease'] = response.json()['lease']
+        assert client.post('/api/voice/screen', headers={**headers, 'Origin': 'https://foreign.invalid'},
+                           content=b'bad').status_code == 403
+    else:
+        headers = lease(client, token)
+    headers.update({'Content-Type': 'image/jpeg', 'X-Voice-Request': 'c' * 32})
     raw = b'\xff\xd8synthetic'
     assert client.post('/api/voice/screen', headers=headers, content=b'bad').status_code == 400
     assert client.post('/api/voice/screen', headers={**headers, 'X-Voice-Lease': 'wrong'},

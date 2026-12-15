@@ -1,6 +1,7 @@
 mod auth;
 mod flight;
 mod policy;
+mod voice;
 
 use serde::{Deserialize, Serialize};
 use std::{
@@ -626,6 +627,7 @@ async fn poll_inbox(app: &AppHandle) {
 pub fn run() {
     let shortcut_plugin = tauri_plugin_global_shortcut::Builder::new().build();
     tauri::Builder::default()
+        .manage(voice::Listener::default())
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show_chat(app, false)))
         .plugin(tauri_plugin_deep_link::init())
         // The default JS click interceptor invokes plugin IPC, which remote
@@ -675,23 +677,25 @@ pub fn run() {
             let open = MenuItem::with_id(app, "open", "Open Kyrex Chat", true, None::<&str>)?;
             let notifications = MenuItem::with_id(app, "notifications", "Notifications", true, None::<&str>)?;
             let talk = MenuItem::with_id(app, "talk", "Talk to Kyrex", true, None::<&str>)?;
+            let stop_voice = MenuItem::with_id(app, "stop_voice", "Stop background listening", true, None::<&str>)?;
             let settings = MenuItem::with_id(app, "settings", "Companion settings / Sign in", true, None::<&str>)?;
             let launcher = MenuItem::with_id(app, "launcher", "Show / hide floating icon", true, None::<&str>)?;
             let reset = MenuItem::with_id(app, "reset", "Reset icon position", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit Kyrex", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &notifications, &talk, &settings, &launcher, &reset, &quit])?;
+            let menu = Menu::with_items(app, &[&open, &notifications, &talk, &stop_voice, &settings, &launcher, &reset, &quit])?;
             TrayIconBuilder::with_id("kyrex").icon(app.default_window_icon().unwrap().clone())
                 .tooltip("Kyrex Chat").menu(&menu).show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open" => show_chat(app, false), "talk" => show_chat(app, true),
                     "notifications" => show_notifications(app),
                     "settings" => show_settings_window(app),
+                    "stop_voice" => voice::stop(app),
                     "launcher" => if let Some(window) = app.get_webview_window("launcher") {
                         if window.is_visible().unwrap_or(false) { let _ = window.hide(); }
                         else { position_launcher(app, false); let _ = window.show(); }
                     },
                     "reset" => { position_launcher(app, true); if let Some(w) = app.get_webview_window("launcher") { let _ = w.show(); } },
-                    "quit" => { let _ = save_preferences(&app.state::<AppState>()); app.exit(0); },
+                    "quit" => { voice::stop(app); let _ = save_preferences(&app.state::<AppState>()); app.exit(0); },
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
@@ -841,7 +845,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![toggle_chat, open_chat, show_settings, drag_launcher,
-            companion_status, set_option, start_login, launcher_activity])
+            companion_status, set_option, start_login, launcher_activity, voice::background_voice])
         .run(tauri::generate_context!())
         .expect("could not start Kyrex companion");
 }

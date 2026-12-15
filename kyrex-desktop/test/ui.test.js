@@ -154,3 +154,19 @@ test('dragging, cancelling, leaving, losing focus and disposal cancel the hold',
     f.dispose();
   });
 });
+
+test('background voice is opt-in and shows only known native activity', async () => {
+  const settings = fixture('settings'), mascot = fixture('launcher');
+  await tick();
+  assert.equal(settings.calls.some(([name]) => name === 'background_voice'), false);
+  for (const [id, enabled] of [['wake', true], ['silence', false]]) {
+    settings.root.querySelector('#' + id).click();
+    assert.deepEqual(settings.calls.at(-1), ['background_voice', { enabled }]);
+  }
+  for (const payload of ['listening', 'review', 'looking', 'speaking', 'off', 'unexpected']) {
+    for (const f of [settings, mascot]) f.handlers.get('native-voice')({ payload });
+  }
+  assert.equal(mascot.root.querySelector('.orb').dataset.voice, 'off');
+  assert.equal(settings.root.querySelector('#voice-state').textContent, 'Background voice off');
+  settings.dispose(); mascot.dispose();
+});

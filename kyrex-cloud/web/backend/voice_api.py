@@ -301,8 +301,12 @@ async def _screen_frames(user, conv, raw, question, rid, cancel):
 @router.post('/api/voice/screen')
 async def screen(request: Request):
     user, cid, client, secret = require_lease(request)
-    if not client.startswith('device:') or request.headers.get('content-type') != 'image/jpeg':
-        raise HTTPException(400, 'Share a JPEG from a paired companion.')
+    # A signed-in Kbot uses its existing same-origin Chat lease. Only a
+    # supplied JPEG is accepted. This route cannot initiate a local capture.
+    if client.startswith('browser:') and not request.headers.get('origin'):
+        raise HTTPException(403, 'Share from the signed-in Chat origin.')
+    if request.headers.get('content-type') != 'image/jpeg':
+        raise HTTPException(400, 'Share a JPEG from your active voice session.')
     raw = await read_bytes(request, 2_000_000)
     if not raw.startswith(b'\xff\xd8'):
         raise HTTPException(400, 'Expected a JPEG window capture.')

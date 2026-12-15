@@ -13,6 +13,11 @@ export function render(root, { mode, invoke, listen }) {
     if (status) { status.textContent = String(failure); status.classList.add('error'); }
     else invoke('show_settings').catch(() => {});
   };
+  const states = {
+    off: 'Background voice off', connecting: 'Connecting…', listening: 'Listening for Kyrex',
+    thinking: 'Thinking…', looking: 'Reading the shared window…', speaking: 'Speaking',
+    review: 'Review the window before sharing', error: 'Voice unavailable. Check sign-in, microphone and Voice settings.'
+  };
   if (mode === 'launcher') {
     root.innerHTML = `<button class="orb" aria-label="Talk to Kbot" aria-description="Click to chat. Hold to read notifications. Drag to move. Press N for notifications." aria-keyshortcuts="N" title="Kbot · click to chat, hold for notifications, drag to move, right-click for settings"><span class="mascot" aria-hidden="true">
       <svg class="mascot-clips" width="0" height="0"><defs><clipPath id="mascot-body-clip" clipPathUnits="objectBoundingBox"><path clip-rule="evenodd" d="M0 0H1V1H0Z M.218 .652L.265 .667L.286 .743L.188 .866L.071 .858L.076 .745L.161 .667Z M.746 .652L.794 .639L.865 .671L.946 .765L.948 .864L.884 .865L.797 .812L.735 .721Z M.337 .829L.433 .842L.475 1L.270 1L.295 .867Z M.598 .850L.684 .840L.767 1L.535 1L.548 .906Z"/></clipPath></defs></svg>
@@ -27,6 +32,12 @@ export function render(root, { mode, invoke, listen }) {
       <span class="bonk-stars">✦ <span>✧</span> ✦</span>
     </span><span class="badge" hidden></span></button>`;
     const orb = root.querySelector('.orb');
+    const title = orb.title;
+    subscribe('native-voice', phase => {
+      if (!Object.hasOwn(states, phase)) return;
+      orb.dataset.voice = phase;
+      orb.title = phase === 'off' ? title : states[phase] + ' · Right-click for settings';
+    }).catch(report);
     subscribe('companion-phase', phase => {
       if (['idle', 'listening', 'thinking', 'replying', 'speaking'].includes(phase)) orb.dataset.phase = phase;
     }).catch(report);
@@ -92,15 +103,27 @@ export function render(root, { mode, invoke, listen }) {
       <p>Click Kbot to chat. Hold him briefly to read notifications, or focus him and press N. Drag him to park for 30 seconds. Hover to wake him or catch him mid-flight.</p>
       <p class="status" id="account">Checking connection…</p>
       <div class="actions"><button class="primary" id="chat">Open Chat</button><button id="notifications">Notifications</button><button id="signin">Sign in</button></div>
+      <section class="voice-box">
+        <strong>Background voice</strong>
+        <p id="voice-state" aria-live="polite">Background voice off</p>
+        <small>Listen for “Kyrex” on this PC while Chat is hidden. Starting moves listening here from other devices. Wake audio stays local. Commands go to your speech provider. Review each window before sharing.</small>
+        <div class="actions"><button id="wake" class="primary">Start listening</button><button id="silence">Stop</button></div>
+      </section>
       <label class="option"><input type="checkbox" id="roaming"><span>Fly around<small>Flights, sleepy breaks and the occasional rocket mishap. He stays put during chats and while you hover. Windows reduced motion keeps him still.</small></span></label>
       <label class="option"><input type="checkbox" id="pinned"><span>Keep Chat on top<small>The floating icon always stays on top.</small></span></label>
       <label class="option"><input type="checkbox" id="autostart"><span>Start with Windows<small>Off until you choose to enable it.</small></span></label>
       <label class="option"><input type="checkbox" id="alerts"><span>Desktop alerts<small>Show a generic alert when unread activity increases. Message text stays inside Chat.</small></span></label>
       <div class="shortcuts"><span>Open or hide Chat</span><kbd>Ctrl + Alt + Space</kbd><span>Talk to Kbot</span><kbd>Ctrl + Alt + K</kbd></div>
       <p class="status" role="status"></p>
-      <p><small>Drag the icon to move it. Right-click the tray icon to hide it or quit. Closing Chat hides its panel; accepted tasks keep running. Voice stops when the panel is hidden.</small></p>
+      <p><small>Drag the icon to move it. Right-click the tray icon to hide it or quit. Closing Chat hides its panel; accepted tasks keep running. Background voice stays on until stopped or you quit.</small></p>
     </main>`;
     const status = root.querySelector('[role="status"]');
+    subscribe('native-voice', phase => {
+      if (Object.hasOwn(states, phase)) root.querySelector('#voice-state').textContent = states[phase];
+    }).catch(report);
+    for (const [id, enabled] of [['wake', true], ['silence', false]]) {
+      root.querySelector('#' + id).onclick = () => invoke('background_voice', { enabled }).catch(report);
+    }
     const refresh = value => {
       root.querySelector('#account').textContent = value.account;
       root.querySelector('#pinned').checked = value.pinned;
