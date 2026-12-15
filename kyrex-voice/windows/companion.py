@@ -135,6 +135,7 @@ class Controller:
         import sounddevice as sd
         client = None
         connection = ListeningConnection()
+        failure = 'settings_error'
         try:
             saved = self.account.load()
             if not saved:
@@ -142,11 +143,17 @@ class Controller:
             client = (self.account.connect(saved) if hasattr(self.account, 'connect')
                       else Client(saved['origin'], saved['token']))
             self.client = client
-            session = client.json('session', method='GET')
-            if not session['settings']['configured']:
+            if hasattr(self.account, 'voice_settings'):
+                settings = self.account.voice_settings(client)
+            else:
+                settings = client.json('session', method='GET')['settings']
+            if not settings['configured']:
+                failure = 'setup_error'
                 raise VoiceError('Set up the speech key in Kyrex Chat → Connections → Voice once for all devices.')
             if stopped.is_set(): return
+            failure = 'lease_error'
             client.claim()
+            failure = 'wake_error'
             threading.Thread(target=self.heartbeat, args=(client, stopped, connection), daemon=True).start()
             kws = spotter() if wake else None
             following_up = 0
@@ -158,9 +165,11 @@ class Controller:
                     following_up = 0
                 epoch = connection.epoch
                 if wake and not following_up:
-                    self.update('Listening for Kyrex')
+                    failure = 'wake_error'
                     stream = kws.create_stream()
+                    failure = 'mic_error'
                     with sd.RawInputStream(samplerate=16000, channels=1, dtype='int16', blocksize=1600) as mic:
+                        self.update('Listening for Kyrex')
                         while not stopped.is_set() and connection.healthy.is_set() and connection.epoch == epoch:
                             data, overflow = mic.read(1600)
                             if stopped.is_set() or not connection.healthy.is_set() or connection.epoch != epoch: break
@@ -173,6 +182,7 @@ class Controller:
                             if kws.get_result(stream): break
                 if stopped.is_set(): return
                 if not connection.healthy.is_set() or connection.epoch != epoch: continue
+                failure = 'mic_error'
                 frames = self.record_command(stopped, following_up, connection)
                 if not connection.healthy.is_set() or connection.epoch != epoch:
                     if wake:
@@ -186,11 +196,13 @@ class Controller:
                         self.update('Voice off'); break
                     raise VoiceError('No speech was heard. Try Talk now again.')
                 if stopped.is_set(): return
+                failure = 'transcription_error'
                 self.update('Recognizing your request…')
                 text = client.json('transcribe', data=command_wav(frames), headers={'Content-Type': 'audio/wav'})['text']
                 if stopped.is_set(): return
                 if not connection.healthy.is_set() or connection.epoch != epoch:
                     raise VoiceError('Connection interrupted before submission. Your recording was discarded; no command was sent.')
+                failure = 'request_error'
                 self.update('Kyrex is working…', transcript=text)
                 desktop = getattr(self.account, 'desktop', None)
                 reply = NotImplemented
@@ -205,6 +217,7 @@ class Controller:
                 if stopped.is_set() or reply is None: return
                 settings = client.json('settings', method='GET')
                 if stopped.is_set(): return
+                failure = 'speech_error'
                 self.update('Preparing the reply…')
                 if settings['engine'] == 'openai':
                     audio = client.speech(reply)
@@ -217,7 +230,10 @@ class Controller:
                 if not wake and not following_up: break
         except Exception as error:
             if not stopped.is_set():
-                self.update(str(error) if isinstance(error, VoiceError) else 'Voice could not start or complete. Check microphone access and your voice chat.')
+                if hasattr(self.account, 'voice_settings'):
+                    self.update('Desktop voice stopped', failure=failure)
+                else:
+                    self.update(str(error) if isinstance(error, VoiceError) else 'Voice could not start or complete. Check microphone access and your voice chat.')
         finally:
             stopped.set()
             if client: client.stop()

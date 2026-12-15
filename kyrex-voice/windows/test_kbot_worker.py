@@ -29,3 +29,26 @@ def test_desktop_commands_are_off_by_default(monkeypatch):
     session.controls = True
     assert session.desktop('open calculator', None, None, None, None) == 'executed'
     assert session.desktop('what time is it?', None, None, None, None) is NotImplemented
+
+
+def test_desktop_startup_http():
+    from kbot_worker import startup_check
+    startup_check()
+
+
+def test_lease_failure_is_distinct_from_settings_and_microphone(monkeypatch):
+    import kbot_worker
+    import threading
+    from unittest.mock import Mock
+    session = DesktopSession('https://example.org', 'test')
+    client = Mock()
+    session.connect = lambda _: client
+    for config, expected in [({}, 'settings_error'), ({'configured': False}, 'setup_error'),
+                             ({'configured': True}, 'lease_error')]:
+        client.json.return_value = config
+        client.claim.side_effect = ValueError('private')
+        update = Mock()
+        kbot_worker.Controller(update, session).run(True, threading.Event())
+        assert update.call_args.kwargs['failure'] == expected
+        assert 'private' not in str(update.call_args)
+    client.claim.assert_called_once()

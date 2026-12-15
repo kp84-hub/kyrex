@@ -172,3 +172,19 @@ test('background voice is opt-in and shows only known native activity', async ()
   assert.equal(settings.root.querySelector('#voice-state').textContent, 'Background voice off');
   settings.dispose(); mascot.dispose();
 });
+
+test('worker failures identify the step and allow another start', async () => {
+  const f = fixture('settings'); await tick();
+  const state = f.root.querySelector('#voice-state');
+  const event = payload => f.handlers.get('native-voice')({ payload });
+  event('connecting');
+  event('lease_error');
+  assert.match(state.textContent, /listening session/);
+  assert.doesNotMatch(state.textContent, /microphone/);
+  assert.equal(f.root.querySelector('#desktop-actions').disabled, false);
+  event('mic_error');
+  assert.match(state.textContent, /microphone/);
+  event('private_error');
+  assert.match(state.textContent, /microphone/);
+  f.dispose();
+});
