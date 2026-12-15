@@ -80,6 +80,7 @@ jobs:
           python -m pip install -r requirements.txt pytest
           python prepare_assets.py
           python -m pytest -q .
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m PyInstaller --noconfirm --clean --onedir --name kbot-worker --add-data "wake;wake" --collect-all sherpa_onnx --collect-all sherpa_onnx_core --collect-all sounddevice --collect-all _sounddevice_data --collect-all comtypes kbot_worker.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./dist/kbot-worker/kbot-worker.exe --self-test

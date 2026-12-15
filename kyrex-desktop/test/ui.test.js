@@ -160,8 +160,10 @@ test('background voice is opt-in and shows only known native activity', async ()
   await tick();
   assert.equal(settings.calls.some(([name]) => name === 'background_voice'), false);
   for (const [id, enabled] of [['wake', true], ['silence', false]]) {
+    const control = settings.root.querySelector('#desktop-actions');
+    if (enabled) { assert.equal(control.checked, false); control.click(); }
     settings.root.querySelector('#' + id).click();
-    assert.deepEqual(settings.calls.at(-1), ['background_voice', { enabled }]);
+    assert.deepEqual(settings.calls.at(-1), ['background_voice', { enabled, control: enabled }]);
   }
   for (const payload of ['listening', 'review', 'looking', 'speaking', 'off', 'unexpected']) {
     for (const f of [settings, mascot]) f.handlers.get('native-voice')({ payload });
