@@ -107,3 +107,43 @@ def test_voice_location_is_validated_and_bound_to_authenticated_voice_chat(setup
     assert response.status_code == 200 and 'Open Google Maps' in response.text
     assert calls[0][0:2] == ('alice', 'voice-alice')
     assert calls[0][2]['device_location'] == location
+
+
+def test_screen_uses_lease_and_only_read_only_vision(setup, monkeypatch):
+    import chat_images
+    import serve
+    import vision
+    client, token, _ = setup
+    headers = {**lease(client, token), 'Content-Type': 'image/jpeg', 'X-Voice-Request': 'c' * 32}
+    raw = b'\xff\xd8synthetic'
+    assert client.post('/api/voice/screen', headers=headers, content=b'bad').status_code == 400
+    assert client.post('/api/voice/screen', headers={**headers, 'X-Voice-Lease': 'wrong'},
+                       content=raw).status_code == 409
+    conv = {'bot_id': 'coordinator', 'conversation_id': 'voice-alice'}
+    monkeypatch.setattr(chat_service, 'get_conversation', lambda user, cid: conv)
+    bot = {'id': 'coordinator', 'owner': 'bob'}
+    monkeypatch.setattr(chat_service, 'resolve_bot_for_user', lambda user, bid: bot)
+    monkeypatch.setattr(vision, 'eligible', lambda b: False)
+    monkeypatch.setattr(serve, 'coordinator_granted', lambda b: True)
+    monkeypatch.setattr(vision, 'select_target', lambda user, bid: {'id': 'vision'})
+    calls = []
+    def save(user, cid, data):
+        calls.append((user, cid, data))
+        return {'id': 'reviewed'}
+    monkeypatch.setattr(chat_images, 'save', save)
+    assert client.post('/api/voice/screen', headers=headers, content=raw).status_code == 403
+    assert not calls
+    bot['owner'] = 'alice'
+    async def stream(user, current, question, ids, rid, cancel, workspace):
+        assert user == 'alice' and current == conv and ids == ['reviewed']
+        yield {'type': 'delegation', 'delegation': {'delegation_id': 'image-task'}}
+        yield {'type': 'status', 'status': 'complete', 'content': 'Waiting for analysis'}
+    monkeypatch.setattr(vision, 'stream', stream)
+    rec = {'owner': 'alice', 'parent_conversation_id': 'voice-alice',
+           'parent_task_id': 'vision-request-' + 'c' * 32, 'executor_prefix': 'vision',
+           'status': 'done', 'result_summary': 'A document is open.'}
+    monkeypatch.setattr(chat_service, '_task_store', lambda: SimpleNamespace(get_delegation=lambda did: rec))
+    monkeypatch.setattr(chat_service, '_reconcile_delegation', lambda store, row: row)
+    response = client.post('/api/voice/screen', headers=headers, content=raw)
+    assert calls == [('alice', 'voice-alice', raw)]
+    assert 'A document is open.' in response.text and 'Waiting for analysis' not in response.text
