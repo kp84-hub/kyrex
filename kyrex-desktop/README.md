@@ -60,19 +60,28 @@ The icon shows an unread badge and the tray tooltip shows its count. Windows
 notification settings can suppress alerts. After a session expires, sign in
 again from the tray's **Companion settings / Sign in** action.
 
-Voice uses the existing Chat microphone permission, speech settings, active
-device lease and conversation. It stops when the panel is hidden; this app
-does not add screen-off/background wake listening. If another device is
-listening, the normal explicit handoff UI appears. Missing speech credentials
-still need to be saved in Chat's Voice settings.
+### Background voice on Windows
+
+Right-click Kbot and choose **Start listening** after signing in. This moves
+the active voice session to this PC. No separate pairing code or tray app is
+needed. The bundled worker uses the desktop session in memory. Wake detection
+runs locally. Commands go to the configured speech provider. Save credentials
+in Chat's Voice settings first. Closing the bubble keeps background voice
+running while Windows is awake. Stop from settings or the tray. Signing out
+or quitting ends listening. Start with Windows does not activate the mic.
+
+Say “Kyrex”, wait for the tone and ask “What am I looking at?” with a harmless
+Notepad window in front. Review the preview and cancel once, then repeat and
+choose Share once. A shared capture is saved in Chat and analyzed by the
+configured Vision Bot. Verify the spoken description, then stop and verify
+the listening indicator clears. Chat's existing Talk shortcut remains available.
 
 Connections open consent pages in the normal browser. If a reserved blank
 popup cannot open, Chat shows **Continue connecting**; click that link and
 return after consent. A connection's owner binding and callback validation stay
 on the server. Desktop sign-in also signs that normal browser into the same
 Kyrex account for authenticated connection setup/callback pages; the companion
-receives a separate session through its PKCE handoff. This shell cannot inspect a website underneath it, take a
-screenshot, or control other applications.
+receives a separate session through its PKCE handoff. The remote Chat page cannot start the native listener or request a screenshot.
 
 The bubble has no title bar or taskbar entry. Its tail points toward Kbot and
 stays within the display work area, including on mixed-DPI monitors. Kbot glows

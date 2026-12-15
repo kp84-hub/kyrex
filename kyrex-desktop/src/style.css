@@ -82,3 +82,14 @@ kbd { font: 12px "Segoe UI", sans-serif; background: #1b2532; color: #dee9fb; bo
 .status { font-size: 13px; min-height: 22px; }
 .error { color: #ffb3b3; }
 button:focus-visible, input:focus-visible { outline: 2px solid #75cfff; outline-offset: 3px; }
+
+.voice-box { padding: 14px; background: #101d30; border: 1px solid #345474; border-radius: 14px; }
+.voice-box small { color: #bccde2; line-height: 1.45; }
+.voice-box .actions { margin: 12px 0 0; }
+#voice-state { color: #84d8ff; margin: 6px 0; }
+.orb[data-voice="listening"] { box-shadow: inset 0 0 12px #32caff; }
+.orb[data-voice="thinking"] { box-shadow: inset 0 0 14px #b678ff; }
+.orb[data-voice="looking"] { box-shadow: inset 0 0 14px #45ffd0; }
+.orb[data-voice="review"], .orb[data-voice="error"] { box-shadow: inset 0 0 14px #ffb34a; }
+.orb[data-voice="speaking"] .mascot-mouth { opacity: 1; animation: mascot-talk .18s infinite alternate; }
+@media (prefers-reduced-motion: reduce) { .orb[data-voice] .mascot-mouth { animation: none; } }

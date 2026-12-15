@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'kyrex-desktop/**'
+      - 'kyrex-voice/windows/**'
       - 'kyrex-chat/**'
       - 'kyrex-cloud/web/backend/main.py'
       - 'kyrex-cloud/web/backend/test_desktop_chat_session.py'
@@ -71,8 +72,19 @@ jobs:
           cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
           cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
           cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: Package private voice worker
+        working-directory: kyrex-voice/windows
+        run: |
+          python -m pip install -r requirements.txt pytest
+          python prepare_assets.py
+          python -m pytest -q .
+          python -m PyInstaller --noconfirm --clean --onedir --name kbot-worker --add-data "wake;wake" --collect-all sherpa_onnx --collect-all sherpa_onnx_core --collect-all sounddevice --collect-all _sounddevice_data --collect-all comtypes kbot_worker.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./dist/kbot-worker/kbot-worker.exe --self-test
       - name: Build Windows installer
-        run: npm run tauri -- build --bundles nsis -- --locked
+        run: npm run tauri -- build --config src-tauri/voice.conf.json --bundles nsis -- --locked
       - name: Smoke test native windows and tray without sign-in or microphone
         shell: pwsh
         run: |

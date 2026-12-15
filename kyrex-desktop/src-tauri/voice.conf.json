@@ -1,0 +1,5 @@
+{
+  "bundle": {
+    "resources": { "../../kyrex-voice/windows/dist/kbot-worker/": "voice/" }
+  }
+}

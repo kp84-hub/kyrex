@@ -1,0 +1,117 @@
+// Only trusted local controls may start this child. Chat has no process IPC.
+use super::{local_control, AppHandle, AppState, Emitter, Manager, Mutex, WebviewWindow};
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+const PHASES: &[&str] = &[
+    "listening",
+    "thinking",
+    "looking",
+    "review",
+    "speaking",
+    "connecting",
+    "error",
+];
+
+#[derive(Default)]
+pub struct Listener(Mutex<Option<(u32, std::process::ChildStdin)>>);
+
+fn session(app: &AppHandle) -> Option<String> {
+    let origin = app.state::<AppState>().origin.clone();
+    let chat = app.get_webview_window("chat")?;
+    chat.cookies_for_url(origin)
+        .ok()?
+        .into_iter()
+        .find(|c| c.name() == "session" && !c.value().is_empty())
+        .map(|c| c.value().to_owned())
+}
+
+fn emit(app: &AppHandle, phase: &str) {
+    for label in ["launcher", "settings"] {
+        let _ = app.emit_to(label, "native-voice", phase);
+    }
+}
+
+pub fn stop(app: &AppHandle) {
+    app.state::<Listener>().0.lock().unwrap().take();
+    emit(app, "off");
+}
+
+#[tauri::command]
+pub async fn background_voice(
+    window: WebviewWindow,
+    app: AppHandle,
+    enabled: bool,
+) -> Result<(), String> {
+    local_control(&window)?;
+    if !enabled {
+        stop(&app);
+        return Ok(());
+    }
+    let cookie = session(&app).ok_or("Sign in to Kbot first.")?;
+    let state = app.state::<Listener>();
+    let mut guard = state.0.lock().unwrap();
+    if guard.is_some() {
+        return Err("Kbot voice is already running.".into());
+    }
+    let path = app.path().resource_dir().map_err(|e| e.to_string())?;
+    let mut command = Command::new(path.join("voice").join("kbot-worker.exe"));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "Voice component unavailable. Reinstall Kbot.")?;
+    let mut input = child.stdin.take().unwrap();
+    let output = child.stdout.take().unwrap();
+    let origin = app.state::<AppState>().origin.origin().ascii_serialization();
+    let data = serde_json::json!({"origin": origin, "session": cookie});
+    if writeln!(input, "{data}").is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("Voice could not start.".into());
+    }
+    let id = child.id();
+    *guard = Some((id, input));
+    emit(&app, "connecting");
+    drop(guard);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let (send, events) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(output).lines().map_while(Result::ok) {
+                if send.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        loop {
+            let valid = session(&app).as_ref() == Some(&cookie);
+            let state = app.state::<Listener>();
+            let mut slot = state.0.lock().unwrap();
+            if slot.as_ref().is_none_or(|(pid, _)| *pid != id) {
+                break;
+            }
+            if !valid || !matches!(child.try_wait(), Ok(None)) {
+                slot.take();
+                emit(&app, "error");
+                break;
+            }
+            for phase in events.try_iter() {
+                if PHASES.contains(&phase.as_str()) {
+                    emit(&app, &phase);
+                }
+            }
+            drop(slot);
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        let _ = child.wait();
+    });
+    Ok(())
+}

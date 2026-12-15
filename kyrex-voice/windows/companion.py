@@ -139,7 +139,9 @@ class Controller:
             saved = self.account.load()
             if not saved:
                 raise VoiceError('Pair this PC from Kyrex Chat → Connections → Voice first.')
-            client = Client(saved['origin'], saved['token']); self.client = client
+            client = (self.account.connect(saved) if hasattr(self.account, 'connect')
+                      else Client(saved['origin'], saved['token']))
+            self.client = client
             session = client.json('session', method='GET')
             if not session['settings']['configured']:
                 raise VoiceError('Set up the speech key in Kyrex Chat → Connections → Voice once for all devices.')
