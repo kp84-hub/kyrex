@@ -802,8 +802,22 @@ def test_refresh_cannot_retry_an_unknown_outcome_or_unrelated_context(rig, retry
     assert not flow.refresh_requested(retry, {'messages': []})
 
 
+DIAGNOSTIC_RETRY = ("I just ran a test and it passed, so I'm not sure why you are failing. "
+                    "Please try again to book a class.")
+
+
+@pytest.mark.parametrize('text', [
+    "Don't try again to book a class.", "I ran a test and it passed.",
+    "Do not book. Please try again to book a class.", "Try again to book a class tomorrow.",
+    "Please try again to book a class and add it to my calendar.",
+])
+def test_diagnostic_alone_or_modified_retry_cannot_reuse_class(text):
+    assert not flow.retry_command(text)
+
+
+@pytest.mark.parametrize('retry', [VOICE_BOOKING_RETRY, DIAGNOSTIC_RETRY])
 @pytest.mark.parametrize('previous', ['offer', 'direct'])
-def test_spoken_retry_recovers_the_class_after_a_generic_booking_failure(rig, monkeypatch, previous):
+def test_spoken_retry_recovers_the_class_after_a_generic_booking_failure(rig, monkeypatch, previous, retry):
     def forbidden(*args, **kwargs):
         pytest.fail('Retry reached Calendar or the generic Chat engine')
     monkeypatch.setattr(chat.delegation, 'submit_delegation', forbidden)
@@ -819,13 +833,13 @@ def test_spoken_retry_recovers_the_class_after_a_generic_booking_failure(rig, mo
         'The delegated booking failed. Try the portal yourself.')
     chat._write('alice', conv)
 
-    preview = turn(rig, VOICE_BOOKING_RETRY, 'voice-retry')[-1]
+    preview = turn(rig, retry, 'voice-retry')[-1]
     assert 'Reply **yes**' in preview['content']
     assert rig[1]['calls'] and not rig[1]['posts']
     assert all(spec['stage'] == 'prepare' and spec['details']['date'] == DAY
                and spec['details']['time'] == '08:30' for spec in rig[1]['calls'])
     saved = chat.get_conversation('alice', rig[0])
-    assert saved['messages'][-2]['content'] == VOICE_BOOKING_RETRY
+    assert saved['messages'][-2]['content'] == retry
     assert 'Glofox confirmed' in turn(rig, 'yes', 'approve-voice-retry')[-1]['content']
     assert rig[1]['posts'] == 1
 
@@ -1504,7 +1518,7 @@ def test_slow_preparation_model_has_its_own_deadline_and_saved_stage(rig, monkey
     assert len(rig[1]['calls']) == (1 if phase == 'planner' else 0)
 
 
-@pytest.mark.parametrize('retry,legacy_retry', [('Try again', False), ('Lets try again', True)])
+@pytest.mark.parametrize('retry,legacy_retry', [('Try again', False), ('Lets try again', True), (DIAGNOSTIC_RETRY, True)])
 def test_overwatcher_try_again_reuses_the_timed_out_glofox_class(rig, monkeypatch, retry, legacy_retry):
     from test_chat_bot_policy import _bot
     _bot('chief', owner='alice', model='openai:test-model', policy=serve.coordinator_preset_policy())
