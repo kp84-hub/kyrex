@@ -189,3 +189,27 @@ assets and use the same Kbot artwork.
 - Closing/hiding Chat doesn't submit, approve, cancel, or replay a task. Task
   policy and ownership remain on the existing server. Restart recovery has the
   same limits as the web client; the companion does not introduce another queue.
+
+### Voice control preview for Windows
+
+Right-click Kbot, check **Control this PC for this listening session**, then
+select **Start listening**. If the mic is already active, stop first. Anyone
+within earshot can speak these commands during the session. Use **Stop** in
+settings or **Stop background listening** in the tray to turn it off.
+
+With an unlocked desktop, say “Kyrex”, wait for the tone, then try these
+commands individually. Each acts on the foreground window after transcription.
+
+- “Open Calculator” or “Open Notepad” launches the Windows app.
+- “Maximize this window”, “restore this window” and “minimize this window”
+  change the foreground window. Restore requires a visible target.
+- With standard Calculator in front, “press five in Calculator” invokes the
+  named button. Try digits, plus, minus, times, divide, equals and clear.
+- With the cursor in Notepad, “type in Notepad: Hello from Kbot” opens a
+  30-second review. Choose **Insert once** or cancel. Existing selections
+  are refused. The check verifies the change in document length.
+
+The usual speech provider transcribes voice. Only the Windows worker performs
+these commands. It accepts no server-supplied actions or arbitrary executable
+paths. This preview does not save, submit, close apps or control arbitrary
+web pages. Some packaged apps and protected windows can block automation.

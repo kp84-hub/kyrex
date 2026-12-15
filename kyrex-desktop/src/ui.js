@@ -107,6 +107,7 @@ export function render(root, { mode, invoke, listen }) {
         <strong>Background voice</strong>
         <p id="voice-state" aria-live="polite">Background voice off</p>
         <small>Listen for “Kyrex” on this PC while Chat is hidden. Starting moves listening here from other devices. Wake audio stays local. Commands go to your speech provider. Review each window before sharing.</small>
+        <label class="option"><input id="desktop-actions" type="checkbox"><span>Control this PC for this listening session<small>Choose before Start. Open Notepad or Calculator, press Calculator buttons, resize the active window, or review dictation before inserting it. Stop turns control off.</small></span></label>
         <div class="actions"><button id="wake" class="primary">Start listening</button><button id="silence">Stop</button></div>
       </section>
       <label class="option"><input type="checkbox" id="roaming"><span>Fly around<small>Flights, sleepy breaks and the occasional rocket mishap. He stays put during chats and while you hover. Windows reduced motion keeps him still.</small></span></label>
@@ -119,10 +120,14 @@ export function render(root, { mode, invoke, listen }) {
     </main>`;
     const status = root.querySelector('[role="status"]');
     subscribe('native-voice', phase => {
-      if (Object.hasOwn(states, phase)) root.querySelector('#voice-state').textContent = states[phase];
+      if (!Object.hasOwn(states, phase)) return;
+      const control = root.querySelector('#desktop-actions');
+      control.disabled = !['off', 'error'].includes(phase);
+      if (!control.disabled) control.checked = false;
+      root.querySelector('#voice-state').textContent = states[phase];
     }).catch(report);
     for (const [id, enabled] of [['wake', true], ['silence', false]]) {
-      root.querySelector('#' + id).onclick = () => invoke('background_voice', { enabled }).catch(report);
+      root.querySelector('#' + id).onclick = () => invoke('background_voice', { enabled, control: enabled && root.querySelector('#desktop-actions').checked }).catch(report);
     }
     const refresh = value => {
       root.querySelector('#account').textContent = value.account;

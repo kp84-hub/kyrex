@@ -19,3 +19,13 @@ def test_only_known_states_leave_worker():
     assert phase('Vision Bot is reading') == 'looking'
     assert phase('Listening for Kyrex') == 'listening'
     assert phase('arbitrary private message') == 'error'
+
+
+def test_desktop_commands_are_off_by_default(monkeypatch):
+    import desktop_actions
+    session = DesktopSession('https://example.org', 'synthetic')
+    monkeypatch.setattr(desktop_actions, 'run', lambda *args: 'executed')
+    assert 'enable' in session.desktop('Open calculator', None, None, None, None)
+    session.controls = True
+    assert session.desktop('open calculator', None, None, None, None) == 'executed'
+    assert session.desktop('what time is it?', None, None, None, None) is NotImplemented

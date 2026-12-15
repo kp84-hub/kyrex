@@ -192,10 +192,15 @@ class Controller:
                 if not connection.healthy.is_set() or connection.epoch != epoch:
                     raise VoiceError('Connection interrupted before submission. Your recording was discarded; no command was sent.')
                 self.update('Kyrex is working…', transcript=text)
-                if screen_review.requested(text):
+                desktop = getattr(self.account, 'desktop', None)
+                reply = NotImplemented
+                if desktop:
+                    reply = desktop(text, client, stopped,
+                        lambda: connection.healthy.is_set() and connection.epoch == epoch, self.update)
+                if reply is NotImplemented and screen_review.requested(text):
                     reply = screen_review.describe(client, stopped,
                         lambda: connection.healthy.is_set() and connection.epoch == epoch, self.update)
-                else:
+                elif reply is NotImplemented:
                     reply = client.ask(text, stopped)
                 if stopped.is_set() or reply is None: return
                 settings = client.json('settings', method='GET')

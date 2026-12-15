@@ -43,6 +43,7 @@ pub async fn background_voice(
     window: WebviewWindow,
     app: AppHandle,
     enabled: bool,
+    control: bool,
 ) -> Result<(), String> {
     local_control(&window)?;
     if !enabled {
@@ -71,7 +72,9 @@ pub async fn background_voice(
     let mut input = child.stdin.take().unwrap();
     let output = child.stdout.take().unwrap();
     let origin = app.state::<AppState>().origin.origin().ascii_serialization();
-    let data = serde_json::json!({"origin": origin, "session": cookie});
+    let data = serde_json::json!({
+        "origin": origin, "session": cookie, "control": control,
+    });
     if writeln!(input, "{data}").is_err() {
         let _ = child.kill();
         let _ = child.wait();

@@ -1,0 +1,266 @@
+"""Kbot's local, opt-in voice commands. No shell, global key injection or clipboard."""
+import ctypes as c
+from ctypes import wintypes as w
+from dataclasses import dataclass
+from pathlib import Path
+import re
+import subprocess
+import time
+
+from screen_review import Review
+
+
+@dataclass(frozen=True)
+class Action:
+    kind: str
+    value: str
+
+
+APPS = {'notepad': 'notepad.exe', 'calculator': 'calc.exe'}
+KEYS = {str(i): 'num' + str(i) + 'Button' for i in range(10)}
+KEYS.update(dict(zip('zero one two three four five six seven eight nine'.split(), list(KEYS.values()))))
+KEYS.update(plus='plusButton', minus='minusButton', times='multiplyButton',
+            divide='divideButton', equals='equalButton', clear='clearButton')
+
+
+def parse(text):
+    phrase = re.sub(r'^(?:kyrex[, ]+)?(?:please |can you |could you )?', '', text.strip(), flags=re.I)
+    short = ' '.join(phrase.casefold().rstrip('?.!').split())
+    match = re.fullmatch(r'(?:open|launch|start) (?:the )?(notepad|calculator)(?: app)?', short)
+    if match:
+        return Action('open', match[1])
+    match = re.fullmatch(r'(minimize|maximize|restore) (?:this|the|my|the active) window', short)
+    if match:
+        return Action('window', match[1])
+    match = re.fullmatch(r'(?:press|click|tap) (\w+) (?:in|on) (?:the )?calculator', short)
+    if match and match[1] in KEYS:
+        return Action('button', KEYS[match[1]])
+    match = re.fullmatch(r'(?:type|write) (?:this )?in(?:to)? notepad[,: ]+(.{1,500})', phrase, flags=re.I)
+    if match and match[1].isprintable() and match[1].strip():
+        return Action('type', match[1].strip())
+    return None
+
+
+class Draft(Review):
+    def show(self, root):
+        import tkinter as tk
+        from tkinter import ttk
+        if not self.active():
+            self.finish()
+            return
+        win = tk.Toplevel(root)
+        win.title('Kbot · Review dictation')
+        win.attributes('-topmost', True)
+        ttk.Label(win, text='Insert at the cursor in the active Notepad tab?').pack(padx=20, pady=10)
+        ttk.Label(win, text=self.raw, wraplength=420).pack(padx=20, pady=8)
+        ttk.Label(win, text='No saving or sending. Expires in 30 seconds.').pack()
+        def close(approved=False):
+            win.destroy()
+            self.finish(approved)
+        ttk.Button(win, text='Cancel', command=close).pack(side='left', padx=20, pady=12)
+        ttk.Button(win, text='Insert once', command=lambda: close(True)).pack(side='right', padx=20)
+        win.protocol('WM_DELETE_WINDOW', close)
+        win.bind('<Escape>', lambda _: close())
+        def tick():
+            if not self.active() or self.done.is_set():
+                close()
+            else:
+                win.after(100, tick)
+        tick()
+
+
+def wait_for(test, valid, seconds=2):
+    until = time.monotonic() + seconds
+    while valid() and time.monotonic() < until:
+        if test():
+            return True
+        time.sleep(.05)
+    return False
+
+
+def run(action, client, stopped, valid, update, factory=None):
+    def live():
+        return not stopped.is_set() and valid()
+    if not live():
+        return None
+    try:
+        desktop = (factory or Windows)()
+        target = desktop.target(action)
+        if action.kind == 'type':
+            draft = Draft(action.value, '', stopped, valid)
+            update('Review the window for Notepad dictation.', review=draft)
+            while draft.active() and not draft.done.wait(.1):
+                pass
+            if not draft.active() or not draft.approved:
+                return 'Dictation cancelled.'
+            if not wait_for(lambda: desktop.foreground() == target[0], live, .8):
+                return 'Notepad lost focus. Nothing was inserted.'
+        if not live():
+            return None
+        client.json('heartbeat')
+        if not live() or (action.kind == 'type' and not draft.active()):
+            return 'Desktop action cancelled.'
+        if target != desktop.target(action):
+            return 'The target changed. I cancelled the action.'
+        if not live():
+            return None
+        update('Kyrex is working…')
+        return desktop.perform(action, target, live)
+    except Unavailable as exc:
+        return str(exc)
+    except Exception:
+        return 'I could not verify the desktop action. Check the window before trying again.'
+
+
+class Unavailable(Exception):
+    pass
+
+
+def system_file(name):
+    folder = c.create_unicode_buffer(32768)
+    if not c.WinDLL('kernel32').GetSystemDirectoryW(folder, len(folder)):
+        raise OSError()
+    return Path(folder.value) / name
+
+
+def automation():
+    import comtypes.client as com
+    com.gen_dir = None
+    module = com.GetModule(str(system_file('UIAutomationCore.dll')))
+    return module, com.CreateObject(module.CUIAutomation, interface=module.IUIAutomation)
+
+
+class Windows:
+    def __init__(self):
+        self.ui = c.WinDLL('user32')
+        self.kernel = c.WinDLL('kernel32')
+        self.ui.GetForegroundWindow.restype = w.HWND
+        self.kernel.OpenProcess.restype = w.HANDLE
+        self.ui.GetShellWindow.restype = w.HWND
+        self.ui.GetDesktopWindow.restype = w.HWND
+        self.ui.SendMessageTimeoutW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM,
+                                                w.UINT, w.UINT, c.POINTER(c.c_size_t)]
+
+    def foreground(self):
+        return self.ui.GetForegroundWindow()
+
+    def identity(self):
+        hwnd = self.foreground()
+        if not hwnd or hwnd in (self.ui.GetShellWindow(), self.ui.GetDesktopWindow()):
+            raise Unavailable('Bring an application window to the front first.')
+        pid = w.DWORD()
+        thread = self.ui.GetWindowThreadProcessId(w.HWND(hwnd), c.byref(pid))
+        return hwnd, pid.value, thread
+
+    def process(self, pid):
+        handle = self.kernel.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return ''
+        try:
+            path = c.create_unicode_buffer(32768)
+            size = w.DWORD(len(path))
+            if self.kernel.QueryFullProcessImageNameW(w.HANDLE(handle), 0, path, c.byref(size)):
+                return Path(path.value).name.lower()
+            return ''
+        finally:
+            self.kernel.CloseHandle(w.HANDLE(handle))
+
+    def target(self, action):
+        if action.kind == 'open':
+            return ()
+        identity = self.identity()
+        if action.kind == 'type':
+            if self.process(identity[1]) != 'notepad.exe':
+                raise Unavailable('Focus the Notepad document and try again.')
+            return identity + self.editor(identity)
+        if action.kind == 'button':
+            if self.process(identity[1]) not in ('calculatorapp.exe', 'calculator.exe', 'applicationframehost.exe'):
+                raise Unavailable('Bring Calculator to the front first.')
+        return identity
+
+    def message(self, hwnd, msg, wp=0, lp=0):
+        result = c.c_size_t()
+        if not self.ui.SendMessageTimeoutW(hwnd, msg, wp, lp, 2, 750, c.byref(result)):
+            raise OSError()
+        return result.value
+
+    def editor(self, identity):
+        class Info(c.Structure):
+            _fields_ = [('cbSize', w.DWORD), ('flags', w.DWORD)] + [
+                (name, w.HWND) for name in ('active', 'focus', 'capture', 'menu', 'move', 'caret')
+            ] + [('rect', w.RECT)]
+        info = Info()
+        info.cbSize = c.sizeof(info)
+        name = c.create_unicode_buffer(100)
+        if (not self.ui.GetGUIThreadInfo(identity[2], c.byref(info)) or not info.focus
+                or info.active != identity[0] or not self.ui.IsChild(w.HWND(identity[0]), w.HWND(info.focus))):
+            raise Unavailable('Click in the Notepad editing area first.')
+        self.ui.GetClassNameW(w.HWND(info.focus), name, len(name))
+        if name.value.lower() not in ('edit', 'richeditd2dpt', 'richedit50w'):
+            raise Unavailable('I could not identify the Notepad editor.')
+        start, end = w.DWORD(), w.DWORD()
+        self.message(info.focus, 0x00B0, c.addressof(start), c.addressof(end))
+        if start.value != end.value:
+            raise Unavailable('Clear the selection first so no text is replaced.')
+        return info.focus, start.value, self.message(info.focus, 0x000E)
+
+    def perform(self, action, target, live):
+        if action.kind == 'open':
+            executable = system_file(APPS[action.value])
+            if not live():
+                return None
+            subprocess.Popen([str(executable)], cwd=str(executable.parent))
+            def opened():
+                name = self.process(self.identity()[1])
+                return name == 'notepad.exe' if action.value == 'notepad' else name in ('calculatorapp.exe', 'calculator.exe')
+            if wait_for(opened, live, 5):
+                return action.value.title() + ' is in front.'
+            return 'I requested the app but could not verify its window.'
+        if action.kind == 'window':
+            hwnd = w.HWND(target[0])
+            cmd = {'maximize': 3, 'minimize': 6, 'restore': 9}[action.value]
+            if not live() or self.identity() != target:
+                return 'Window action cancelled.'
+            self.ui.ShowWindowAsync(hwnd, cmd)
+            def verified():
+                if not self.ui.IsWindow(hwnd):
+                    return False
+                return (bool(self.ui.IsZoomed(hwnd)), bool(self.ui.IsIconic(hwnd))) == (cmd == 3, cmd == 6)
+            if wait_for(verified, live):
+                return 'Window ' + action.value + 'd.'
+            return 'I could not verify the window change.'
+        if action.kind == 'type':
+            buffer = c.create_unicode_buffer(action.value)
+            if not live() or self.target(action) != target:
+                return 'Dictation cancelled.'
+            self.message(target[3], 0x00C2, 1, c.addressof(buffer))
+            expected = len(action.value.encode('utf-16-le')) // 2
+            if self.message(target[3], 0x000E) == target[5] + expected:
+                return 'Inserted into Notepad.'
+            return 'I could not verify the insertion. Check Notepad before repeating.'
+        return self.press(action, target, live)
+
+    def press(self, action, target, live):
+        import comtypes
+        comtypes.CoInitialize()
+        try:
+            module, api = automation()
+            root = api.ElementFromHandle(target[0])
+            def find(key):
+                condition = api.CreatePropertyCondition(30011, key)
+                return root.FindFirst(4, condition)
+            button = find(action.value)
+            display = find('CalculatorResults')
+            if (not button or not display or button.CurrentControlType != 50000
+                    or self.process(button.CurrentProcessId) not in ('calculatorapp.exe', 'calculator.exe')):
+                raise Unavailable('Open Calculator in standard mode first.')
+            before = display.CurrentName
+            pattern = button.GetCurrentPattern(10000).QueryInterface(module.IUIAutomationInvokePattern)
+            if not live() or self.identity() != target:
+                return 'Calculator action cancelled.'
+            pattern.Invoke()
+            if wait_for(lambda: display.CurrentName != before, live, .8):
+                return 'Calculator now shows ' + display.CurrentName[:90]
+            return 'I invoked the button. The display did not change.'
+        finally:
+            comtypes.CoUninitialize()
