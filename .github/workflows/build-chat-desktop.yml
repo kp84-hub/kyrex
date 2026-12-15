@@ -17,6 +17,39 @@ permissions:
   contents: read
 
 jobs:
+  previous-build-audit:
+    if: github.event_name == 'pull_request' && github.head_ref == 'kbot-release-checks'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+    steps:
+      - name: Fetch and verify the two original Windows archives without executing them
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir audit
+          cd audit
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16836620644/zip" > earlier.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16907129064/zip" > flagged.zip
+          sha256sum -c <<'SUMS'
+          669b66fefb5bd4f4d8a08ae07981ba0245be6c15511d4d40e454c205b6df0d1f  earlier.zip
+          612c4903d26045e3d4abc1fdce295a5fd727763c31fd5c0109cf34bbecd7bdcb  flagged.zip
+          SUMS
+          for name in earlier flagged; do
+            unzip -p "$name.zip" '*.exe' > "$name.exe"
+          done
+          sha256sum *.exe
+      - name: Scan in isolation with the official ClamAV database image
+        run: |
+          set -euo pipefail
+          docker pull clamav/clamav:stable
+          docker run --rm --network none --cap-drop ALL --security-opt=no-new-privileges \
+            --read-only --tmpfs /tmp:rw,noexec,nosuid,size=2g \
+            -v "$PWD/audit:/samples:ro" --entrypoint clamscan clamav/clamav:stable \
+            --fail-if-cvd-older-than=7 --max-filesize=256M --max-scansize=768M \
+            --alert-exceeds-max=yes --recursive /samples
   contracts:
     runs-on: ubuntu-latest
     timeout-minutes: 12
@@ -77,8 +110,12 @@ jobs:
       - name: Package private voice worker
         working-directory: kyrex-voice/windows
         run: |
-          python -m pip install -r requirements.txt pytest
+          python -m pip install --no-deps -r desktop-requirements.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pip check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python prepare_assets.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m pytest -q .
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m PyInstaller --noconfirm --clean --onedir --name kbot-worker --add-data "wake;wake" --collect-all sherpa_onnx --collect-all sherpa_onnx_core --collect-all sounddevice --collect-all _sounddevice_data --collect-all comtypes kbot_worker.py
@@ -86,6 +123,9 @@ jobs:
           ./dist/kbot-worker/kbot-worker.exe --self-test
       - name: Build Windows installer
         run: npm run tauri -- build --config src-tauri/voice.conf.json --bundles nsis -- --locked
+      - name: Check Windows binaries with Defender before publishing
+        shell: pwsh
+        run: ./check-windows.ps1
       - name: Smoke test native windows and tray without sign-in or microphone
         shell: pwsh
         run: |
@@ -93,9 +133,12 @@ jobs:
           if (-not $process.WaitForExit(45000)) { $process.Kill(); throw 'Companion startup timed out' }
           if ($process.ExitCode -ne 0) { throw "Companion startup failed: $($process.ExitCode)" }
       - name: Upload Windows installer
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: Kyrex-Chat-Windows
-          path: kyrex-desktop/src-tauri/target/release/bundle/nsis/*.exe
+          path: |
+            kyrex-desktop/src-tauri/target/release/bundle/nsis/*.exe
+            kyrex-desktop/src-tauri/target/release/bundle/nsis/*.exe.sha256
           if-no-files-found: error
           retention-days: 14
