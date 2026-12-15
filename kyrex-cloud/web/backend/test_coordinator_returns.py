@@ -254,3 +254,18 @@ def test_repeated_specialist_returns_append_to_existing_bot_chat(setup, monkeypa
     assert len([m for m in conversation['messages'] if m['role'] == 'assistant']) == 4
     assert len([c for c in chat.list_conversations('alice') if c.get('bot_id') == target['id']]) == 1
     assert len(store.list_tasks()) == 3, 'Presentation/reloading never submits another task.'
+
+
+def test_developer_fallback_quotes_finding_on_summary_failure(setup, monkeypatch):
+    _, tid = job(setup)
+    def execute(**kwargs):
+        kwargs['on_result']({'status': 'ok', 'final_response':
+            'Source review only.\n\n**Finding** Calendar routing misses the reply.\n\nLong trace here.'})
+    class Failed:
+        async def chat(self, **kwargs):
+            raise RuntimeError('provider failed')
+    monkeypatch.setattr(chat, 'get_provider', lambda *a, **k: Failed())
+    task_store.TaskWorker(setup[0], executor=execute).claim_and_execute_once()
+    reply = setup[0].get(tid)['result']['coordinator_reply']
+    assert 'Calendar routing misses' in reply and 'Source review only' in reply
+    assert 'Long trace' not in reply

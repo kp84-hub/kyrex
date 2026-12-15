@@ -730,3 +730,38 @@ def format_receipt(intent: dict, created) -> str:
     ref = f" (ref: {event_id})" if event_id else ""
     details = "".join(f"\n{key.capitalize()}: {intent[key]}" for key in DETAIL_LIMITS if key in intent)
     return f"\u2705 Created \u201c{intent['title']}\u201d \u2014 {_human_when(intent)}{ref}{details}"
+
+
+def proposed_pair(reply, messages, *, now=None):
+    """Resolve a direct reply to a single, unambiguous two-slot proposal.
+    Treat assistant text as untrusted draft data, never as approval.
+    """
+    if not re.fullmatch(r"(?:yes[,!]?\s+)?add both(?: shows| events| sessions)?[.!]?",
+                        reply.strip(), re.I):
+        return None
+    if not messages or messages[-1].get('role') != 'assistant':
+        return None
+    proposal = str(messages[-1].get('content') or '')[:3000].replace('**', '')
+    if not re.search(r'\b(?:calendar|event creation|submit both)\b', proposal, re.I):
+        return None
+    slot = r'(\d{1,2}:\d{2}\s*(?:am|pm)?)\s*[-–—]\s*(\d{1,2}:\d{2}\s*(am|pm))'
+    match = re.search(
+        r"(?:That['’]s |(?:^|\n)(?:[-•] )?)([^\n:?!]{1,120}?) on "
+        r"((?:(?:" + _WEEKDAY + r"),? )?[a-z]+ \d{1,2}(?:, \d{4})?):\s*"
+        + slot + r'\s+and\s+' + slot + r'(?: at ([^.!?\n]{1,160}))?(?=[.!?\n]|$)',
+        proposal, re.I)
+    if not match or len(re.findall(r'\b\d{1,2}:\d{2}\b', proposal)) != 4:
+        raise CalendarWriterError("I need the title, date and both start and end times to prepare two calendar previews.")
+    title, day, a, b, m, c, d, n, location = match.groups()
+    date = _request_date(day, now)
+    intents = []
+    for start, end, suffix in ((a, b, m), (c, d, n)):
+        if not start.lower().endswith(('am', 'pm')):
+            start += suffix
+        intent = build_intent(title.strip(), date, _parse_time(start), _parse_time(end), all_day=False)
+        if location:
+            intent = validate_intent({**intent, 'location': location.strip()})
+        intents.append(intent)
+    if intents[0]['end'] > intents[1]['start']:
+        raise CalendarWriterError("Please confirm the two time ranges in order. They appear to overlap.")
+    return intents

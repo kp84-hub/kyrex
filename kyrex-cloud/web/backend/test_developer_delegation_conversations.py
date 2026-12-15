@@ -238,3 +238,17 @@ def test_repository_work_uses_developer_chat_without_requiring_a_pr(work_chat, t
         assert 'Inspecting the relevant files…' in send(request, request)[-1]['content']
     assert 'don’t see Developer Bot PR preparation' in send('PR status', 'pr-status')[-1]['content']
     assert len(store.list_tasks()) == 1
+
+
+def test_review_this_carries_calendar_symptom_only(setup):
+    store, _, parent = setup
+    chat_service._append_message('alice', parent, 'assistant',
+        'The system refused both submissions. Calendar write scope may be missing. Private Venue')
+    chat_service._write('alice', parent)
+    async def turn():
+        return [f async for f in chat_service.stream_chat('alice', parent['conversation_id'],
+                'Have the dev bot review this and see if we have a bug')]
+    frames = asyncio.run(turn())
+    view = next(f['delegation'] for f in frames if f['type'] == 'delegation')
+    text = store.get(view['task_id'])['task_text']
+    assert 'two calendar events' in text and 'Private Venue' not in text

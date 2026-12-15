@@ -3019,6 +3019,13 @@ def build_coordinator_context(owner: str, coordinator_bot: dict) -> str:
         "not delegate across owners.\n\n"
         "You translate the owner's conversation into work for specialists. "
         + chat_followups.GUIDANCE +
+        "For Calendar requests, show event details as short Markdown bullets. "
+        "For two same-day sessions of one event, use a single Calendar bullet in the format "
+        "'- Title on Month Day, Year: H:MM AM–H:MM AM and H:MM PM–H:MM PM at Venue' "
+        "with the actual times and meridiems, omitting the venue if unknown. "
+        "Offer 'Add both events' for review. Distinguish "
+        "a draft, pending approval and verified creation. Report only the observed failure. "
+        "Never infer missing OAuth scopes from a generic refusal or repeat an approval request. "
         "Understand the current reply against the latest relevant exchange before choosing a Bot. "
         "Answer from an already available result when that is sufficient; casual interest, "
         "acknowledgment or a question about an alert is not a request to create an event. "
@@ -4685,7 +4692,7 @@ def _fitness_delegation_conversation(user, target, did, text):
     return open_bot_conversation(user, target['id'])['conversation_id']
 
 
-def _developer_turn(user, coordinator, conversation_id, turn_anchor, action):
+def _developer_turn(user, coordinator, conversation_id, turn_anchor, action, prior=()):
     """Submit repository work or inspect a scoped task in the existing workflow."""
     from developer_updates import DEVELOPER_EXECUTORS
     import rift_sandbox
@@ -4698,6 +4705,8 @@ def _developer_turn(user, coordinator, conversation_id, turn_anchor, action):
         task_text = rift_sandbox.DOCKER_TASK_TEXT
     else:
         task_text = text + '\n\n' + developer_requests.PREPARE_FOR_REVIEW if action == 'prepare' else text
+        if action == 'work':
+            task_text = developer_requests.review_request(text, prior)
     status_only = action in {'status', 'pr_status'}
     with _bot_conversation_lock(user, 'developer-work:' + conversation_id):
         records = delegation.owner_scoped_delegations(
@@ -4763,7 +4772,8 @@ async def _stream_developer_work(user, conv, coordinator, text, action, request_
     _write(user, conv)
     yield {'type': 'conversation', 'conversation_id': conversation_id}
     try:
-        view, content = _developer_turn(user, coordinator, conversation_id, anchor, action)
+        view, content = _developer_turn(user, coordinator, conversation_id, anchor, action,
+            conv['messages'][:conv['messages'].index(anchor)])
     except delegation.DelegationError as exc:
         view, content = None, sanitize_assistant_text(str(exc))
     if view:
@@ -5171,6 +5181,47 @@ async def stream_chat(
             async for frame in frames:
                 yield frame
         return
+    if (conv.get('bot_id') and not fitness_read_only and not image_ids
+            and workspace_id in (_WORKSPACE_UNSET, None, '')):
+        try:
+            pair = cal_writer.proposed_pair(user_content, conv.get('messages', []))
+            problem = None
+        except cal_writer.CalendarWriterError as exc:
+            pair, problem = None, str(exc)
+        if pair or problem:
+            selected = resolve_bot_for_user(user, conv['bot_id'])
+            if cancel_event is not None and cancel_event.is_set():
+                yield {'type': 'status', 'status': 'cancelled', 'content': ''}
+                return
+            _append_message(user, conv, 'user', user_content, identity=turn_user_identity)
+            if not problem and not dev_bot.calendar_editor_route_ready(selected):
+                problem = "I couldn't verify Calendar write access. Neither event was submitted."
+            if problem:
+                _append_message(user, conv, 'assistant', problem, identity=turn_assistant_identity)
+                _write(user, conv)
+                yield {'type': 'status', 'status': 'complete', 'content': problem}
+                return
+            conv.pop('calendar_create_draft', None)
+            _write(user, conv)
+            # Each preview uses its own owner-bound approval and replay key.
+            receipts = []
+            for intent in pair:
+                if cancel_event is not None and cancel_event.is_set():
+                    yield {'type': 'status', 'status': 'cancelled', 'content': ''}
+                    return
+                async for frame in _stream_writable_bot_task(
+                        user, conv, selected, user_content, conversation_id, cancel_event,
+                        calendar_intent=intent):
+                    if frame['type'] != 'status':
+                        yield frame
+                    elif frame.get('status') == 'complete':
+                        receipts.append(frame.get('content') or 'No receipt available.')
+                    else:
+                        yield frame
+                        return
+            yield {'type': 'status', 'status': 'complete',
+                   'content': '\n\n'.join(f'**Event {i}**\n\n{r}' for i, r in enumerate(receipts, 1))}
+            return
     dev_action = None
     if not fitness_read_only and not image_ids and can_delegate:
         dev_action = developer_requests.action(user_content, conv.get('messages', []))

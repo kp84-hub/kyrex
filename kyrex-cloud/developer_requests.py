@@ -127,3 +127,21 @@ def task_status(status, name="Developer Bot", progress="", *, preparing_pr=False
     if status == "cancelled":
         return f"{name}’s {work} was cancelled."
     return f"{name} couldn’t finish the {work}. Open the task details for the reason."
+
+
+def review_request(text, messages):
+    """Pass the symptom without forwarding private transcript or tool data."""
+    if not re.search(r'\b(?:review|investigate|debug|check|diagnose|inspect) (?:this|that|it)\b', text, re.I):
+        return text
+    previous = messages[-1] if messages else {}
+    answer = str(previous.get('content') or '')
+    if previous.get('role') != 'assistant' or not re.search(r'\bcalendar\b', answer, re.I):
+        return text
+    if not re.search(r'\b(?:refused|failed|denied|blocked|scope|couldn.t|unable)\b', answer, re.I):
+        return text
+    symptom = ("The owner confirmed two calendar events but Chat reported a submission problem."
+               if re.search(r'\bboth\b', answer, re.I) else "Chat reported a calendar request problem.")
+    return (text + "\n\nReview Kyrex Chat calendar routing. " + symptom +
+            " Trace follow-up resolution, write access checks, task submission and approval. "
+            "Do not assume a missing grant or perform live writes. "
+            "Lead with the finding, then evidence, next step and verification limits in short Markdown sections.")

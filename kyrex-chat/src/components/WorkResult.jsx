@@ -8,9 +8,9 @@ export default function WorkResult({ text, components }) {
   const markdown = value => <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>{value}</ReactMarkdown>;
   if (text.length <= 1000) return markdown(text);
   return <>
-    <div className="work-result-preview">{markdown(resultPreview(text))}</div>
+    <div className="work-result-preview"><strong className="work-result-label">Key points</strong>{markdown(resultPreview(text))}</div>
     <details className="work-result-details">
-      <summary>Full result</summary>
+      <summary>View full report</summary>
       {markdown(text)}
     </details>
   </>;
