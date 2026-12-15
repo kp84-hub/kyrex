@@ -12,6 +12,14 @@ const PHASES: &[&str] = &[
     "speaking",
     "connecting",
     "error",
+    "settings_error",
+    "setup_error",
+    "lease_error",
+    "wake_error",
+    "mic_error",
+    "transcription_error",
+    "request_error",
+    "speech_error",
 ];
 
 #[derive(Default)]
@@ -87,13 +95,14 @@ pub async fn background_voice(
     let app = app.clone();
     std::thread::spawn(move || {
         let (send, events) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        let reader = std::thread::spawn(move || {
             for line in BufReader::new(output).lines().map_while(Result::ok) {
                 if send.send(line).is_err() {
                     break;
                 }
             }
         });
+        let mut terminal = "error".to_owned();
         loop {
             let valid = session(&app).as_ref() == Some(&cookie);
             let state = app.state::<Listener>();
@@ -101,14 +110,32 @@ pub async fn background_voice(
             if slot.as_ref().is_none_or(|(pid, _)| *pid != id) {
                 break;
             }
-            if !valid || !matches!(child.try_wait(), Ok(None)) {
+            if !valid {
                 slot.take();
-                emit(&app, "error");
+                emit(&app, "session_error");
+                break;
+            }
+            if let Ok(Some(_)) = child.try_wait() {
+                // A startup failure can exit before the first 500 ms poll.
+                // Drain the pipe before selecting the terminal status.
+                let _ = reader.join();
+                let mut reason = terminal;
+                for phase in events.try_iter() {
+                    if PHASES.contains(&phase.as_str()) && phase.ends_with("_error") {
+                        reason = phase;
+                    }
+                }
+                slot.take();
+                emit(&app, &reason);
                 break;
             }
             for phase in events.try_iter() {
                 if PHASES.contains(&phase.as_str()) {
-                    emit(&app, &phase);
+                    if phase.ends_with("_error") {
+                        terminal = phase;
+                    } else {
+                        emit(&app, &phase);
+                    }
                 }
             }
             drop(slot);

@@ -29,11 +29,16 @@ class DesktopSession:
     def load(self):
         return {'origin': self.origin, 'token': ''}
 
+    def voice_settings(self, client):
+        # The desktop worker never displays conversation history. Avoid loading
+        # recent turns and attachments just to determine voice readiness.
+        return client.json('settings', method='GET', headers={'Connection': 'close'})
+
     def connect(self, saved):
         client = Client(self.origin)
         client.transport.headers.update({
             'Origin': self.origin, 'X-Voice-Client': uuid.uuid4().hex,
-            'Cookie': 'session=' + self.session,
+            'Cookie': 'session=' + self.session, 'Accept-Encoding': 'identity',
         })
         return client
 
@@ -54,11 +59,40 @@ def phase(message):
     return 'error'
 
 
+def startup_check():
+    """Exercise packaged HTTP preparation and JSON handling without a network or mic."""
+    from requests import Response
+    from requests.adapters import BaseAdapter
+    session = DesktopSession('https://example.invalid', 'synthetic')
+    client = session.connect(session.load())
+    calls = []
+
+    class Offline(BaseAdapter):
+        def send(self, request, **kwargs):
+            calls.append((request.method, request.path_url))
+            assert request.headers['Cookie'] == 'session=synthetic'
+            assert request.headers['Origin'] == session.origin
+            assert len(request.headers['X-Voice-Client']) == 32
+            reply = Response()
+            reply.status_code = 200
+            reply._content = (b'{"configured":true}' if request.method == 'GET'
+                              else b'{"lease":"synthetic-lease"}')
+            reply._content_consumed = True
+            return reply
+
+    client.transport.mount('https://', Offline())
+    assert session.voice_settings(client)['configured']
+    client.claim()
+    assert client.lease == 'synthetic-lease'
+    assert calls == [('GET', '/api/voice/settings'), ('POST', '/api/voice/listen')]
+
+
 def main():
     import tkinter as tk
     if sys.argv[1:] == ['--self-test']:
         import sounddevice, comtypes
         assert spotter().create_stream() is not None
+        startup_check()
         desktop_actions.Windows()
         desktop_actions.automation()
         return
@@ -71,7 +105,7 @@ def main():
 
     def update(message=None, **extra):
         if message:
-            print(phase(message), flush=True)
+            print(extra.get('failure') or phase(message), flush=True)
         if 'review' in extra:
             reviews.put(extra['review'])
 

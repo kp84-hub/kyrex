@@ -16,7 +16,16 @@ export function render(root, { mode, invoke, listen }) {
   const states = {
     off: 'Background voice off', connecting: 'Connecting…', listening: 'Listening for Kyrex',
     thinking: 'Thinking…', looking: 'Reading the shared window…', speaking: 'Speaking',
-    review: 'Review the window before sharing', error: 'Voice unavailable. Check sign-in, microphone and Voice settings.'
+    review: 'Review the window before sharing', error: 'The background voice worker stopped unexpectedly. Restart Kbot.',
+    session_error: 'Your desktop sign-in changed. Start listening again.',
+    settings_error: 'Kbot could not read voice settings. Check your connection and desktop sign-in.',
+    setup_error: 'Voice setup is incomplete. Open Chat → Connections → Voice to check speech settings.',
+    lease_error: 'Kbot could not start a listening session. Stop voice on other devices and retry.',
+    wake_error: 'The local wake model could not start. Reinstall the latest Kbot build.',
+    mic_error: 'Windows could not use the microphone. Check the default input and desktop microphone access.',
+    transcription_error: 'Kyrex could not transcribe the recording. Check Voice settings.',
+    request_error: 'The voice request was interrupted. Check Chat before repeating it.',
+    speech_error: 'Kyrex could not play the reply. Check your speaker and Voice settings.'
   };
   if (mode === 'launcher') {
     root.innerHTML = `<button class="orb" aria-label="Talk to Kbot" aria-description="Click to chat. Hold to read notifications. Drag to move. Press N for notifications." aria-keyshortcuts="N" title="Kbot · click to chat, hold for notifications, drag to move, right-click for settings"><span class="mascot" aria-hidden="true">
@@ -122,7 +131,7 @@ export function render(root, { mode, invoke, listen }) {
     subscribe('native-voice', phase => {
       if (!Object.hasOwn(states, phase)) return;
       const control = root.querySelector('#desktop-actions');
-      control.disabled = !['off', 'error'].includes(phase);
+      control.disabled = !['off', 'error'].includes(phase) && !phase.endsWith('_error');
       if (!control.disabled) control.checked = false;
       root.querySelector('#voice-state').textContent = states[phase];
     }).catch(report);
@@ -131,6 +140,7 @@ export function render(root, { mode, invoke, listen }) {
     }
     const refresh = value => {
       root.querySelector('#account').textContent = value.account;
+      if (value.account.startsWith('Signed in') && status.textContent.startsWith('Finish signing in')) status.textContent = '';
       root.querySelector('#pinned').checked = value.pinned;
       root.querySelector('#autostart').checked = value.autostart;
       root.querySelector('#alerts').checked = value.alerts;
