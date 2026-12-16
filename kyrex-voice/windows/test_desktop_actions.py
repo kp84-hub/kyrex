@@ -4,16 +4,19 @@ import sys
 import threading
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from desktop_actions import Action, Windows, parse, run
+from desktop_actions import Action, Windows, Unavailable, parse, run
 
 
 class Commands(unittest.TestCase):
     def test_voice(self):
         for phrase, kind, value in [
             ('Kyrex, launch calculator.', 'open', 'calculator'),
+            ('Open up my calculator', 'open', 'calculator'),
+            ('Open calc', 'open', 'calculator'),
+            ('Close Note Pad.', 'close', 'notepad'),
             ('Open Notepad', 'open', 'notepad'),
             ('Can you maximize this window?', 'window', 'maximize'),
             ('Please click five in Calculator', 'button', 'num5Button'),
@@ -22,9 +25,54 @@ class Commands(unittest.TestCase):
         ]:
             self.assertEqual(parse(phrase), Action(kind, value))
         for phrase in ['do not open calculator', 'open notepad and send it',
-                       'open cmd.exe', 'click delete in calculator', 'maximize',
+                       'close everything', 'close notepad and discard', 'close cmd', 'open cmd.exe', 'click delete in calculator', 'maximize',
                        'type into notepad: line\nbreak', 'type in notepad: ' + 'a'*501]:
             self.assertIsNone(parse(phrase))
+
+    def test_close_only_main_notepad_and_never_answer_dialog(self):
+        desktop = Windows.__new__(Windows)
+        desktop.ui = Mock()
+        desktop.identity = Mock(return_value=(42, 1, 2))
+        desktop.process = Mock(return_value='notepad.exe')
+        desktop.ui.GetClassNameW.side_effect = lambda hwnd, buf, size: setattr(buf, 'value', 'Notepad')
+        action = parse('Close Notepad')
+        target = desktop.target(action)
+        desktop.ui.IsWindow.return_value = False
+        desktop.perform(action, target, lambda: True)
+        desktop.ui.PostMessageW.assert_called_once()
+        self.assertEqual(desktop.ui.PostMessageW.call_args.args[1:], (0x10, 0, 0))
+        desktop.ui.GetClassNameW.side_effect = lambda hwnd, buf, size: setattr(buf, 'value', '#32770')
+        with self.assertRaises(Unavailable):
+            desktop.perform(action, target, lambda: True)
+        desktop.ui.PostMessageW.assert_called_once()
+
+    def test_calculator_handles_focus_gap_and_launch_fallback(self):
+        for error in [None, OSError()]:
+            desktop = Windows.__new__(Windows)
+            desktop.identity = Mock(side_effect=[Unavailable(), (42, 1, 2)])
+            desktop.process = Mock(return_value='calculatorapp.exe')
+            with patch('desktop_actions.system_file', return_value=Path('calc.exe')), \
+                 patch('desktop_actions.os.startfile', create=True, side_effect=error) as activate, \
+                 patch('desktop_actions.subprocess.Popen') as start:
+                result = desktop.perform(parse('Open Calculator'), (), lambda: True)
+                self.assertIn('in front', result)
+                activate.assert_called_once_with('calculator:')
+                self.assertEqual(start.call_count, int(error is not None))
+
+    def test_frame_host_requires_visible_calculator_child(self):
+        desktop = Windows.__new__(Windows)
+        desktop.ui = Mock()
+        desktop.foreground = Mock(return_value=42)
+        desktop.process = lambda pid: {1: 'applicationframehost.exe', 2: 'calculatorapp.exe'}[pid]
+        desktop.ui.EnumChildWindows.side_effect = lambda hwnd, visit, arg: visit(7, arg)
+        def child_pid(hwnd, pid):
+            pid._obj.value = 2
+            return 1
+        desktop.ui.GetWindowThreadProcessId.side_effect = child_pid
+        with patch.object(c, 'WINFUNCTYPE', create=True, return_value=lambda fn: fn):
+            for visible in (False, True):
+                desktop.ui.IsWindowVisible.return_value = visible
+                self.assertEqual(desktop.calculator_in_front((42, 1, 2)), visible)
 
     def test_insert_once(self):
         for case in ('cancel', 'approve', 'stop', 'expired', 'moved', 'lost', 'changed'):

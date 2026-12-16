@@ -4,6 +4,7 @@ from ctypes import wintypes as w
 from dataclasses import dataclass
 from pathlib import Path
 import re
+import os
 import subprocess
 import time
 
@@ -26,9 +27,11 @@ KEYS.update(plus='plusButton', minus='minusButton', times='multiplyButton',
 def parse(text):
     phrase = re.sub(r'^(?:kyrex[, ]+)?(?:please |can you |could you )?', '', text.strip(), flags=re.I)
     short = ' '.join(phrase.casefold().rstrip('?.!').split())
-    match = re.fullmatch(r'(?:open|launch|start) (?:the )?(notepad|calculator)(?: app)?', short)
+    match = re.fullmatch(r'(?:open(?: up)?|launch|start) (?:(?:the|my|windows) )?(notepad|note pad|calculator|calc)(?: app)?(?: please)?', short)
     if match:
-        return Action('open', match[1])
+        return Action('open', 'calculator' if match[1] in ('calc', 'calculator') else 'notepad')
+    if re.fullmatch(r'(?:close|exit|quit) (?:the )?note ?pad(?: window)?', short):
+        return Action('close', 'notepad')
     match = re.fullmatch(r'(minimize|maximize|restore) (?:this|the|my|the active) window', short)
     if match:
         return Action('window', match[1])
@@ -165,10 +168,38 @@ class Windows:
         finally:
             self.kernel.CloseHandle(w.HANDLE(handle))
 
+    def calculator_in_front(self, identity):
+        names = ('calculatorapp.exe', 'calculator.exe')
+        process = self.process(identity[1])
+        if process != 'applicationframehost.exe':
+            return process in names
+        # A frame host alone could be any packaged app. Verify its visible child.
+        found = False
+
+        @c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+        def inspect(hwnd, _):
+            nonlocal found
+            pid = w.DWORD()
+            if (self.ui.IsWindowVisible(w.HWND(hwnd))
+                    and self.ui.GetWindowThreadProcessId(w.HWND(hwnd), c.byref(pid))
+                    and self.process(pid.value) in names):
+                found = True
+                return False
+            return True
+
+        self.ui.EnumChildWindows(w.HWND(identity[0]), inspect, 0)
+        return found and self.foreground() == identity[0]
+
     def target(self, action):
         if action.kind == 'open':
             return ()
         identity = self.identity()
+        if action.kind == 'close':
+            name = c.create_unicode_buffer(100)
+            self.ui.GetClassNameW(w.HWND(identity[0]), name, len(name))
+            if (action.value != 'notepad' or self.process(identity[1]) != 'notepad.exe'
+                    or name.value.casefold() != 'notepad'):
+                raise Unavailable('Bring the main Notepad window to the front first.')
         if action.kind == 'type':
             if self.process(identity[1]) != 'notepad.exe':
                 raise Unavailable('Focus the Notepad document and try again.')
@@ -209,13 +240,38 @@ class Windows:
             executable = system_file(APPS[action.value])
             if not live():
                 return None
-            subprocess.Popen([str(executable)], cwd=str(executable.parent))
+            try:
+                if action.value == 'calculator':
+                    # Activate the packaged Windows app without a command shell.
+                    os.startfile('calculator:')
+                else:
+                    subprocess.Popen([str(executable)], cwd=str(executable.parent))
+            except OSError:
+                if action.value != 'calculator' or not live():
+                    raise
+                subprocess.Popen([str(executable)], cwd=str(executable.parent))
+
             def opened():
-                name = self.process(self.identity()[1])
-                return name == 'notepad.exe' if action.value == 'notepad' else name in ('calculatorapp.exe', 'calculator.exe')
-            if wait_for(opened, live, 5):
+                try:
+                    identity = self.identity()
+                except Unavailable:
+                    return False  # The shell can own focus during activation.
+                if action.value == 'notepad':
+                    return self.process(identity[1]) == 'notepad.exe'
+                return self.calculator_in_front(identity)
+            if wait_for(opened, live, 8):
                 return action.value.title() + ' is in front.'
             return 'I requested the app but could not verify its window.'
+        if action.kind == 'close':
+            if not live() or self.target(action) != target or not live():
+                return 'Close cancelled.'
+            hwnd = w.HWND(target[0])
+            # WM_CLOSE leaves document handling and any save prompt to Notepad.
+            if not self.ui.PostMessageW(hwnd, 0x0010, 0, 0):
+                return 'Windows declined the close request.'
+            if wait_for(lambda: not self.ui.IsWindow(hwnd), live):
+                return 'The Notepad window closed.'
+            return 'I requested close. Check Notepad for a save prompt.'
         if action.kind == 'window':
             hwnd = w.HWND(target[0])
             cmd = {'maximize': 3, 'minimize': 6, 'restore': 9}[action.value]

@@ -12,6 +12,10 @@ class VoiceError(ValueError):
     pass
 
 
+class VoiceTurnBusy(VoiceError):
+    """An existing voice command still owns the reservation."""
+
+
 class VoiceConnectionUnavailable(VoiceError):
     """A transient transport/service failure; heartbeat may renew the same lease."""
 
@@ -65,6 +69,11 @@ class Client:
         except requests.RequestException:
             raise VoiceConnectionUnavailable('Voice connection failed. Check your voice chat before repeating a request.') from None
         if response.status_code != 200:
+            if path == 'listen' and response.status_code == 409:
+                reason = response.headers.get('X-Voice-Reason')
+                if reason == 'turn_busy':
+                    response.close()
+                    raise VoiceTurnBusy('A previous voice request is still running. Check Chat before retrying.')
             if path == 'heartbeat':
                 code = response.status_code
                 reason = response.headers.get('X-Voice-Reason', '')

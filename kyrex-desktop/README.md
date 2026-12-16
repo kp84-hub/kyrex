@@ -62,7 +62,11 @@ again from the tray's **Companion settings / Sign in** action.
 
 ### Background voice on Windows
 
-Right-click Kbot and choose **Start listening** after signing in. This moves
+Click the floating Kbot for normal Kyrex Chat. Select **Kbot Control** in
+the tray menu to focus the local session controls. Opening this panel never
+starts the microphone or gives Chat permission to act on the PC.
+
+Right-click Kbot and choose **Chat only** for voice without screen or control, or **Kbot Control** for reviewed snapshots after signing in. This moves
 the active voice session to this PC. No separate pairing code or tray app is
 needed. The bundled worker uses the desktop session in memory. Wake detection
 runs locally. Commands go to the configured speech provider. Save credentials
@@ -192,8 +196,8 @@ assets and use the same Kbot artwork.
 
 ### Voice control preview for Windows
 
-Right-click Kbot, check **Control this PC for this listening session**, then
-select **Start listening**. If the mic is already active, stop first. Anyone
+Right-click Kbot, check **Allow PC actions for this session**, then
+select **Kbot Control**. If the mic is already active, stop first. Anyone
 within earshot can speak these commands during the session. Use **Stop** in
 settings or **Stop background listening** in the tray to turn it off.
 
@@ -201,6 +205,7 @@ With an unlocked desktop, say “Kyrex”, wait for the tone, then try these
 commands individually. Each acts on the foreground window after transcription.
 
 - “Open Calculator” or “Open Notepad” launches the Windows app.
+- “Close Notepad” requests a normal close of the foreground Notepad window. Handle any save prompt yourself.
 - “Maximize this window”, “restore this window” and “minimize this window”
   change the foreground window. Restore requires a visible target.
 - With standard Calculator in front, “press five in Calculator” invokes the
@@ -211,5 +216,5 @@ commands individually. Each acts on the foreground window after transcription.
 
 The usual speech provider transcribes voice. Only the Windows worker performs
 these commands. It accepts no server-supplied actions or arbitrary executable
-paths. This preview does not save, submit, close apps or control arbitrary
+paths. This preview does not save, submit, force quit apps or control arbitrary
 web pages. Some packaged apps and protected windows can block automation.

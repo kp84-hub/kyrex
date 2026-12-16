@@ -307,6 +307,8 @@ def test_voice_final_event_disconnect_finishes_turn_without_another_http_read(cl
         assert 'Working' in await anext(response.body_iterator)
         assert VoiceDevices().turn_remaining('alice', rid) > 300
         assert f'"type": "{event}"' in await anext(response.body_iterator)
+        assert rid not in chat_api._active_streams
+        assert VoiceDevices().turn_remaining('alice', rid) == 0
         # Native clients stop reading at the final event, rather than waiting
         # for HTTP EOF. The upstream generator must still unwind immediately.
         await response.body_iterator.aclose()
@@ -885,3 +887,49 @@ def test_running_read_deliveries_do_not_poll_for_an_approval(tmp_path, monkeypat
                         SimpleNamespace(get_running_loop=asyncio.get_running_loop, sleep=unexpected_sleep))
     assert asyncio.run(find(store, 'alice', cid, asyncio.Event(), turn=parent)) is None
     assert store.status(tid) == 'running'
+
+
+@pytest.mark.parametrize('race', ['finish', 'new_listener', 'unknown'])
+def test_windows_restart_waits_only_for_known_voice_work(client, monkeypatch, race):
+    headers = claim(client, browser())
+    store = VoiceDevices()
+    rid = 'd' * 32
+    previous = 'browser:' + 'a' * 32
+    store.reserve('alice', previous, headers['X-Voice-Lease'], rid)
+    if race != 'unknown':
+        chat_api._active_streams[rid] = {'user': 'alice', 'voice_client': previous}
+    waits = []
+    async def finish(delay):
+        waits.append(delay)
+        chat_api._active_streams.pop(rid)
+        store.finish('alice', rid)
+        if race == 'new_listener':
+            store.claim('alice', 'new', 'New PC', True)
+    monkeypatch.setattr(api, 'asyncio', SimpleNamespace(get_running_loop=asyncio.get_running_loop, sleep=finish))
+    response = client.post('/api/voice/listen', headers=browser(identity='b'*32),
+                           json={'name': 'Windows PC', 'takeover': True})
+    assert waits == ([] if race == 'unknown' else [.25])
+    if race == 'finish':
+        assert response.status_code == 200
+        store.check('alice', 'browser:' + 'b'*32, response.json()['lease'])
+    else:
+        assert response.status_code == 409
+        assert response.headers['X-Voice-Reason'] == ('moved' if race == 'new_listener' else 'turn_busy')
+        if race == 'unknown':
+            assert store.turn_remaining('alice', rid) > 300
+
+
+@pytest.mark.parametrize('mode', ['chat', 'review', 'control', 'untrusted'])
+def test_desktop_mode_is_fixed_per_turn_context(client, monkeypatch, mode):
+    received = []
+    async def stream(user, cid, text, cancel, **kwargs):
+        received.append((text, kwargs.get('desktop_mode')))
+        yield {'type': 'status', 'status': 'complete', 'content': 'OK'}
+    monkeypatch.setattr(chat_service, 'stream_chat', stream)
+    headers = claim(client, browser())
+    headers['X-Kbot-Mode'] = mode
+    response = client.post('/api/voice/chat', headers=headers,
+                           json={'message': 'Can you see this?', 'request_id': 'f'*32})
+    assert response.status_code == 200
+    assert received == [('Can you see this?', None if mode == 'untrusted' else mode)]
+    assert bool(chat_service.desktop_voice_context(mode)) == (mode != 'untrusted')
