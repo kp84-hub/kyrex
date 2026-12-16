@@ -186,7 +186,10 @@ test('worker failures identify the step and allow another start', async () => {
     assert.equal(f.root.querySelector('#desktop-actions').disabled, false);
   }
   event('lease_error');
-  assert.match(state.textContent, /listening session/);
+  assert.match(state.textContent, /could not start listening/);
+  assert.doesNotMatch(state.textContent, /other devices/);
+  event('turn_busy_error');
+  assert.match(state.textContent, /previous voice request/);
   assert.doesNotMatch(state.textContent, /microphone/);
   assert.equal(f.root.querySelector('#desktop-actions').disabled, false);
   event('mic_error');

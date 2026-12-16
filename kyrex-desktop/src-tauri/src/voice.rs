@@ -22,6 +22,7 @@ const PHASES: &[&str] = &[
     "settings_error",
     "setup_error",
     "lease_error",
+    "turn_busy_error",
     "wake_error",
     "mic_error",
     "transcription_error",

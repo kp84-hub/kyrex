@@ -70,3 +70,22 @@ def test_audio_import_failure_reports_only_stage(monkeypatch):
     Controller(update, session).run(True, threading.Event())
     session.progress.assert_called_once_with('audio_start')
     update.assert_called_once_with('Desktop voice stopped', failure='audio_error')
+
+
+def test_busy_response_is_distinct_and_does_not_resend():
+    from unittest.mock import Mock
+    from client import Client, VoiceTurnBusy
+    transport = Mock()
+    response = transport.request.return_value
+    response.status_code = 409
+    response.headers = {'X-Voice-Reason': 'turn_busy'}
+    client = Client('https://example.org', transport=transport)
+    try:
+        client.claim()
+    except VoiceTurnBusy:
+        pass
+    else:
+        raise AssertionError('Missing pending voice request reason')
+    response.close.assert_called_once()
+    transport.request.assert_called_once()
+    assert not client.lease

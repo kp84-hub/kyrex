@@ -17,6 +17,13 @@ class VoiceLeaseError(ValueError):
         self.reason = reason
 
 
+class VoiceTurnBusy(VoiceLeaseError):
+    def __init__(self, request_id, lease_digest):
+        super().__init__('turn_busy', 'A voice request is still running. Check the voice chat before switching devices.')
+        self.request_id = request_id
+        self.lease_digest = lease_digest
+
+
 class VoiceDevices:
     LEASE_SECONDS = 45
     COOLDOWN_SECONDS = 2
@@ -121,17 +128,20 @@ class VoiceDevices:
                 db.execute('DELETE FROM codes WHERE owner=?', (owner,))
                 db.execute('DELETE FROM voice_leases WHERE owner=?', (owner,))
 
-    def claim(self, owner, client, name, takeover=False):
+    def claim(self, owner, client, name, takeover=False, *, pending=None):
         secret = secrets.token_urlsafe(32)
         now = time.time()
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE')
-            row = db.execute('SELECT client, name, expires FROM voice_leases WHERE owner=?', (owner,)).fetchone()
+            row = db.execute('SELECT client, name, expires, secret FROM voice_leases WHERE owner=?', (owner,)).fetchone()
+            # A deferred claim must never take over a newer listening session.
+            if pending is not None and row and row[3] != pending.lease_digest:
+                raise VoiceLeaseError('moved', 'Another listener started while waiting. Start again to switch.')
             if row and row[2] > now and row[0] != client and not takeover:
                 raise VoiceLeaseError('active', f'Voice is listening on {row[1]}. Select Use this browser to switch.')
-            busy = db.execute('SELECT until, state FROM voice_turns WHERE owner=?', (owner,)).fetchone()
+            busy = db.execute('SELECT until, state, request FROM voice_turns WHERE owner=?', (owner,)).fetchone()
             if busy and busy[0] > now and busy[1] != 'cooldown':
-                raise ValueError('A voice request is still running. Check the voice chat before switching devices.')
+                raise VoiceTurnBusy(busy[2], row[3] if row else None)
             # A deliberate new claim fences the previous lease. Its completed
             # turn's wake debounce must not prevent starting voice again.
             db.execute("DELETE FROM voice_turns WHERE owner=? AND state='cooldown'", (owner,))

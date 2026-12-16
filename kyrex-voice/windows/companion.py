@@ -16,7 +16,7 @@ import time
 import wave
 import webbrowser
 import screen_review
-from client import Client, VoiceError, VoiceConnectionUnavailable, command_wav
+from client import Client, VoiceError, VoiceConnectionUnavailable, VoiceTurnBusy, command_wav
 
 VERSION = '0.7'
 
@@ -241,6 +241,8 @@ class Controller:
         except Exception as error:
             if not stopped.is_set():
                 if hasattr(self.account, 'voice_settings'):
+                    if isinstance(error, VoiceTurnBusy):
+                        failure = 'turn_busy_error'
                     self.update('Desktop voice stopped', failure=failure)
                 else:
                     self.update(str(error) if isinstance(error, VoiceError) else 'Voice could not start or complete. Check microphone access and your voice chat.')

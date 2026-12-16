@@ -15,7 +15,7 @@ import chat_identity
 import voice_approval
 from voice_progress import VoiceProgress
 from chat_api import _drive_stream, _with_chat_keepalive
-from voice_devices import VoiceDevices
+from voice_devices import VoiceDevices, VoiceTurnBusy
 from voice_speech import VoiceSpeech, SpeechError
 
 router = APIRouter()
@@ -211,7 +211,26 @@ async def listen(request: Request):
     if not isinstance(name, str) or not 1 <= len(name.strip()) <= 60:
         raise HTTPException(400, 'Choose a device name of up to 60 characters.')
     try:
-        result = VoiceDevices().claim(user, client, name.strip(), data.get('takeover') is True)
+        devices = VoiceDevices()
+        takeover = data.get('takeover') is True
+        try:
+            result = devices.claim(user, client, name.strip(), takeover)
+        except VoiceTurnBusy as busy:
+            # Only wait for a known local producer. Never resubmit a command,
+            # cancel work, or clear an unknown reservation on disconnect.
+            entry = chat_api._active_streams.get(busy.request_id)
+            if (not takeover or name.strip() != 'Windows PC' or not entry
+                    or entry.get('user') != user or not entry.get('voice_client')):
+                raise
+            deadline = asyncio.get_running_loop().time() + 12
+            while chat_api._active_streams.get(busy.request_id) is entry:
+                if asyncio.get_running_loop().time() >= deadline or await request.is_disconnected():
+                    raise
+                await asyncio.sleep(.25)
+            current_user, _, current_client = identity(request)
+            if (current_user, current_client) != (user, client) or await request.is_disconnected():
+                raise
+            result = devices.claim(user, client, name.strip(), takeover, pending=busy)
     except ValueError as exc:
         raise HTTPException(409, str(exc), headers={'X-Voice-Reason': getattr(exc, 'reason', 'unavailable')}) from None
     return JSONResponse(result, headers={'Cache-Control': 'no-store'})
@@ -362,6 +381,7 @@ async def _voice_turn(request, data, screenshot, identity):
     chat_api._active_streams[request_id] = entry
     async def stream():
         complete = False
+        terminal = None
         async def observed():
             nonlocal complete
             if command in voice_approval.APPROVE:
@@ -430,6 +450,12 @@ async def _voice_turn(request, data, screenshot, identity):
                         aclosing(_drive_stream(frames, request_id, cid)) as driven,
                         aclosing(_with_chat_keepalive(driven)) as kept):
                 async for frame in kept:
+                    # Finalize before handing off the terminal SSE. A native
+                    # reader may vanish without requesting another chunk.
+                    if frame.startswith('data: ') and json.loads(frame[6:]).get('type') in ('done', 'error', 'cancelled'):
+                        terminal = frame
+                        complete = True
+                        break
                     yield frame
             complete = True
         finally:
@@ -444,6 +470,8 @@ async def _voice_turn(request, data, screenshot, identity):
                 producer.add_done_callback(forget)
             else:
                 forget()
+        if terminal is not None:
+            yield terminal
     return StreamingResponse(stream(), media_type='text/event-stream',
                              headers={'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no'})
 
