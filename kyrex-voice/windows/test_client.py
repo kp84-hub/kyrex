@@ -135,3 +135,13 @@ def test_window_capture_never_falls_back_to_desktop(monkeypatch):
     with pytest.raises(OSError):
         screen_review.capture()
     assert calls == [{'window': 123}]
+
+
+def test_terminal_error_is_distinct_from_unknown_disconnect():
+    from client import VoiceReplyFailed
+    response = Response(lines=[b'data: {"type":"error","message":"private detail"}'])
+    transport = Transport(response)
+    with pytest.raises(VoiceReplyFailed) as exc:
+        Client('https://example.org', transport=transport).ask('Question', threading.Event())
+    assert 'private detail' not in str(exc.value)
+    assert response.closed and len(transport.calls) == 1

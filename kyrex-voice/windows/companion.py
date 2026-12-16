@@ -16,7 +16,7 @@ import time
 import wave
 import webbrowser
 import screen_review
-from client import Client, VoiceError, VoiceConnectionUnavailable, VoiceTurnBusy, command_wav
+from client import Client, VoiceError, VoiceConnectionUnavailable, VoiceTurnBusy, VoiceReplyFailed, command_wav
 
 VERSION = '0.7'
 
@@ -219,11 +219,20 @@ class Controller:
                 if desktop:
                     reply = desktop(text, client, stopped,
                         lambda: connection.healthy.is_set() and connection.epoch == epoch, self.update)
-                if reply is NotImplemented and screen_review.requested(text):
-                    reply = screen_review.describe(client, stopped,
-                        lambda: connection.healthy.is_set() and connection.epoch == epoch, self.update)
-                elif reply is NotImplemented:
-                    reply = client.ask(text, stopped)
+                failed_turn = False
+                try:
+                    if reply is NotImplemented and screen_review.requested(text):
+                        reply = screen_review.describe(client, stopped,
+                            lambda: connection.healthy.is_set() and connection.epoch == epoch, self.update)
+                    elif reply is NotImplemented:
+                        reply = client.ask(text, stopped)
+                except VoiceReplyFailed:
+                    # Only a terminal error can return to wake mode. Never
+                    # resubmit, re-claim a lease, or open a follow-up on error.
+                    if not wake or not hasattr(self.account, 'voice_settings'):
+                        raise
+                    failed_turn = True
+                    reply = 'I couldn’t finish that request. Check Chat before repeating it.'
                 if stopped.is_set() or reply is None: return
                 settings = client.json('settings', method='GET')
                 if stopped.is_set(): return
@@ -235,7 +244,7 @@ class Controller:
                     self.play(audio, stopped)
                 else:
                     self.speak_device(reply, stopped)
-                following_up = settings.get('follow_up_seconds', 8)
+                following_up = 0 if failed_turn else settings.get('follow_up_seconds', 8)
                 if type(following_up) is not int or following_up not in (8, 15): following_up = 0
                 if not wake and not following_up: break
         except Exception as error:

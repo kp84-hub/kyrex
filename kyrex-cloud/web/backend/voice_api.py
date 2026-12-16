@@ -441,12 +441,20 @@ async def _voice_turn(request, data, screenshot, identity):
                         if isinstance(content, str):
                             frame = {**frame, 'content': strip_tool_call_markers(content).strip()}
                 yield frame
-        try:
+        # Construct the stream inside _drive_stream's error boundary. A
+        # synchronous adapter failure must also produce a terminal event.
+        async def dispatch():
             if screenshot is not None:
                 source = _screen_frames(user, conv, screenshot, text, request_id, cancel_event)
             else:
                 source = chat_service.stream_chat(user, cid, text.strip(), cancel_event, request_id=request_id, voice_reply=True, **hint,
                     **({'device_location': device_location} if chat_maps.requested(text) else {}))
+            async with aclosing(source):
+                async for frame in source:
+                    yield frame
+
+        source = dispatch()
+        try:
             # Close every suspended generator before deciding whether execution
             # is finished. Detached booking producers keep their existing guard.
             async with (aclosing(source), aclosing(observed()) as frames,
