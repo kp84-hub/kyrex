@@ -909,8 +909,12 @@ pub fn run() {
             if !std::env::args().any(|arg| arg == "--background") { show_settings_window(app.handle()); }
             let flight_app = app.handle().clone();
             tauri::async_runtime::spawn(async move {
+                // Pace movement independently of the time spent querying Windows.
+                // Never replay a burst of missed positions after a slow frame.
+                let mut frames = tokio::time::interval(Duration::from_nanos(1_000_000_000 / 60));
+                frames.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 loop {
-                    tokio::time::sleep(Duration::from_millis(33)).await;
+                    frames.tick().await;
                     fly_kbot(&flight_app);
                 }
             });

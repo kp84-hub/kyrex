@@ -89,6 +89,8 @@ impl Flight {
         paused: bool,
     ) -> Frame {
         let dt = seconds.clamp(0.0, 0.1);
+        // Keep pose timers independent from the distance moved after a stall.
+        let motion_dt = dt.min(0.025);
         if !enabled {
             *self = Self::default();
             return Frame {
@@ -151,7 +153,12 @@ impl Flight {
                     let dx = bounds.left + (bounds.right - bounds.left) * x - p.x;
                     let dy = bounds.top + (bounds.bottom - bounds.top) * y - p.y;
                     let distance = dx.hypot(dy);
-                    let travel = (52.0 * bounds.scale * dt * self.age.min(1.0)).min(distance);
+                    // Ease both ends of a leg, including turns triggered by the
+                    // time limit before reaching a distant waypoint.
+                    let ramp = (self.age.min(12.0 - self.age) / 0.8).clamp(0.0, 1.0);
+                    let ease = ramp * ramp * (3.0 - 2.0 * ramp);
+                    let speed = (42.0 * bounds.scale * ease).min(distance * 3.0);
+                    let travel = speed * motion_dt;
                     if distance > 0.0 {
                         p.x += dx / distance * travel;
                         p.y += dy / distance * travel;
@@ -168,8 +175,8 @@ impl Flight {
                 }
             }
             Stage::Boost => {
-                p.y =
-                    (p.y - (80.0 + self.age.min(1.0) * 260.0) * bounds.scale * dt).max(bounds.top);
+                p.y = (p.y - (30.0 + self.age.min(1.0) * 150.0) * bounds.scale * motion_dt)
+                    .max(bounds.top);
                 if p.y <= bounds.top {
                     self.enter(Stage::Bonk);
                     "bonk"
@@ -275,6 +282,27 @@ mod tests {
                 assert_eq!(frame.mood, "idle");
             }
         }
+    }
+
+    #[test]
+    fn cruise_limits_stalled_frames_and_coasts_into_timed_turns() {
+        let mut flight = Flight::default();
+        let mut p = start();
+        let mut last = 0.0;
+        for i in 0..720 {
+            let frame = flight.step(1.0 / 60.0, p, bounds(), true, false);
+            last = (frame.position.x - p.x).hypot(frame.position.y - p.y);
+            if i == 360 {
+                assert!((last - 1.05).abs() < 0.001);
+            }
+            p = frame.position;
+        }
+        assert!(last < 0.01);
+        for _ in 0..120 {
+            p = flight.step(1.0 / 60.0, p, bounds(), true, false).position;
+        }
+        let after = flight.step(2.0, p, bounds(), true, false).position;
+        assert!((after.x - p.x).hypot(after.y - p.y) < 1.58);
     }
 
     #[test]
