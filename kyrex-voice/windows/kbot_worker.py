@@ -94,7 +94,7 @@ def check_pipe():
     if not getattr(sys, 'frozen', False):
         cmd.append(__file__)
     with subprocess.Popen(cmd + ['--startup-probe'], stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE) as child:
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
         try:
             child.stdin.write(b'{"origin":"https://example.invalid","session":"synthetic"}\n')
             child.stdin.flush()
