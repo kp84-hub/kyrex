@@ -12,6 +12,7 @@
   "app": {
     "windows": [
       { "label": "launcher", "title": "Kyrex", "width": 84, "height": 84, "resizable": false, "decorations": false, "transparent": true, "alwaysOnTop": true, "skipTaskbar": true, "shadow": false, "visible": false },
+      { "label": "speech", "title": "Kbot Control", "width": 292, "height": 132, "resizable": false, "decorations": false, "transparent": true, "alwaysOnTop": true, "skipTaskbar": true, "shadow": false, "visible": false, "focus": false },
       { "label": "settings", "title": "Kyrex companion", "width": 480, "height": 700, "minWidth": 420, "minHeight": 550, "url": "index.html", "visible": false }
     ],
     "security": {

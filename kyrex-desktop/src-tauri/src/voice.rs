@@ -44,7 +44,7 @@ fn session(app: &AppHandle) -> Option<String> {
 }
 
 fn emit(app: &AppHandle, phase: &str) {
-    for label in ["launcher", "settings"] {
+    for label in ["launcher", "settings", "speech"] {
         let _ = app.emit_to(label, "native-voice", phase);
     }
 }
@@ -89,7 +89,8 @@ pub async fn background_voice(
         .map_err(|_| "Voice component unavailable. Reinstall Kbot.")?;
     let mut input = child.stdin.take().unwrap();
     let output = child.stdout.take().unwrap();
-    let origin = app.state::<AppState>().origin.origin().ascii_serialization();
+    let origin = app.state::<AppState>().origin.origin();
+    let origin = origin.ascii_serialization();
     let data = serde_json::json!({
         "origin": origin, "session": cookie, "control": control, "desktop": desktop,
     });
@@ -107,7 +108,7 @@ pub async fn background_voice(
         (true, false) => "review",
         _ => "chat",
     };
-    for label in ["launcher", "settings"] {
+    for label in ["launcher", "settings", "speech"] {
         let _ = app.emit_to(label, "native-mode", mode);
     }
     emit(&app, "connecting");
@@ -139,7 +140,7 @@ pub async fn background_voice(
                 break;
             }
             if let Ok(Some(_)) = child.try_wait() {
-                // A startup failure can exit before the first 500 ms poll.
+                // A startup failure can exit before the first poll.
                 // Drain the pipe before selecting the terminal status.
                 let _ = reader.join();
                 let mut reason = terminal;
@@ -153,6 +154,15 @@ pub async fn background_voice(
                 break;
             }
             for phase in events.try_iter() {
+                if let Some(frame) = phase.strip_prefix("caption:") {
+                    if !desktop || !ready || frame.len() > 32768 {
+                        continue;
+                    }
+                    if let Ok(text) = serde_json::from_str::<String>(frame) {
+                        let _ = app.emit_to("speech", "spoken-reply", text);
+                    }
+                    continue;
+                }
                 if PHASES.contains(&phase.as_str()) {
                     if phase.ends_with("_error") {
                         terminal = phase;
@@ -176,7 +186,7 @@ pub async fn background_voice(
                 break;
             }
             drop(slot);
-            std::thread::sleep(Duration::from_millis(500));
+            std::thread::sleep(Duration::from_millis(120));
         }
         // Stop or sign-out may arrive before the worker starts watching stdin.
         if !ready {

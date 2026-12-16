@@ -54,8 +54,14 @@ const server = createServer(async (req, res) => {
     res.end("import {render} from '/launcher-ui.js';window.companionEvents={};render(document.querySelector('#app'),{mode:'launcher',invoke:async(name,data)=>{await window.nativeCommand(name,data);return{unread:8};},listen:async(name,fn)=>{window.companionEvents[name]=fn;return()=>delete window.companionEvents[name];}});"); return;
   }
   try {
-    const file = url.pathname === '/launcher-ui.js' ? resolve(shell, 'ui.js') : url.pathname === '/launcher.css' ? resolve(shell, 'style.css') : resolve(root, '.' + (url.pathname === '/' ? '/index.html' : url.pathname));
-    if (!file.startsWith(root + '/') && ![resolve(shell, 'ui.js'), resolve(shell, 'style.css')].includes(file)) { res.writeHead(404); res.end(); return; }
+    const localModule = new Map([
+      ['/launcher-ui.js', 'ui.js'],
+      ['/speech.js', 'speech.js'],
+      ['/launcher.css', 'style.css'],
+    ]).get(url.pathname);
+    const file = localModule ? resolve(shell, localModule)
+      : resolve(root, '.' + (url.pathname === '/' ? '/index.html' : url.pathname));
+    if (!localModule && !file.startsWith(root + '/')) { res.writeHead(404); res.end(); return; }
     const content = url.pathname === '/companion.png' ? await readFile(resolve(shell, '../public/companion.png')) : await readFile(file);
     res.writeHead(200, { 'Content-Type': ({ '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png' })[extname(file)] || 'application/octet-stream' }); res.end(content);
   } catch { res.writeHead(404); res.end(); }

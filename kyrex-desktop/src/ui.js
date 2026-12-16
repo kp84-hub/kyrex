@@ -1,3 +1,4 @@
+import { speech } from './speech.js';
 // All native authority lives in Rust. This document has only companion controls.
 export function render(root, { mode, invoke, listen }) {
   const doc = root.ownerDocument;
@@ -44,7 +45,9 @@ export function render(root, { mode, invoke, listen }) {
     if (code !== 'connecting') states[code] = label[0].toUpperCase() + label.slice(1) + '…';
     states[code + '_timeout_error'] = 'Voice timed out while ' + label + '. Choose a voice mode to retry.';
   }
-  if (mode === 'launcher') {
+  if (mode === 'speech') {
+    unlisten.push(speech(root, { invoke, subscribe, states, modes, ended }));
+  } else if (mode === 'launcher') {
     root.innerHTML = `<button class="orb" aria-label="Talk to Kbot" aria-description="Click to chat. Hold to read notifications. Drag to move. Press N for notifications." aria-keyshortcuts="N" title="Kbot · click to chat, hold for notifications, drag to move, right-click for settings"><span class="mascot" aria-hidden="true">
       <svg class="mascot-clips" width="0" height="0"><defs><clipPath id="mascot-body-clip" clipPathUnits="objectBoundingBox"><path clip-rule="evenodd" d="M0 0H1V1H0Z M.218 .652L.265 .667L.286 .743L.188 .866L.071 .858L.076 .745L.161 .667Z M.746 .652L.794 .639L.865 .671L.946 .765L.948 .864L.884 .865L.797 .812L.735 .721Z M.337 .829L.433 .842L.475 1L.270 1L.295 .867Z M.598 .850L.684 .840L.767 1L.535 1L.548 .906Z"/></clipPath></defs></svg>
       <img class="mascot-body" src="/companion.png" alt="" draggable="false">
