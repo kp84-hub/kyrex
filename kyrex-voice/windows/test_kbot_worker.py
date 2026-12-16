@@ -52,3 +52,21 @@ def test_lease_failure_is_distinct_from_settings_and_microphone(monkeypatch):
         assert update.call_args.kwargs['failure'] == expected
         assert 'private' not in str(update.call_args)
     client.claim.assert_called_once()
+
+
+def test_worker_handshake_with_parent_pipe_open():
+    from kbot_worker import check_pipe
+    check_pipe()
+
+
+def test_audio_import_failure_reports_only_stage(monkeypatch):
+    import threading
+    from unittest.mock import Mock
+    from kbot_worker import Controller
+    monkeypatch.setitem(sys.modules, 'sounddevice', None)
+    session = DesktopSession('https://example.org', 'synthetic')
+    session.progress = Mock()
+    update = Mock()
+    Controller(update, session).run(True, threading.Event())
+    session.progress.assert_called_once_with('audio_start')
+    update.assert_called_once_with('Desktop voice stopped', failure='audio_error')

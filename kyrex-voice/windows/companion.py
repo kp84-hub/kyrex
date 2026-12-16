@@ -131,12 +131,16 @@ class Controller:
                 return
 
     def run(self, wake, stopped):
-        import numpy as np
-        import sounddevice as sd
+        progress = getattr(self.account, 'progress', lambda stage: None)
         client = None
         connection = ListeningConnection()
-        failure = 'settings_error'
+        failure = 'audio_error'
         try:
+            progress('audio_start')
+            import numpy as np
+            import sounddevice as sd
+            failure = 'settings_error'
+            progress('settings_start')
             saved = self.account.load()
             if not saved:
                 raise VoiceError('Pair this PC from Kyrex Chat → Connections → Voice first.')
@@ -152,10 +156,13 @@ class Controller:
                 raise VoiceError('Set up the speech key in Kyrex Chat → Connections → Voice once for all devices.')
             if stopped.is_set(): return
             failure = 'lease_error'
+            progress('lease_start')
             client.claim()
             failure = 'wake_error'
+            progress('wake_start')
             threading.Thread(target=self.heartbeat, args=(client, stopped, connection), daemon=True).start()
             kws = spotter() if wake else None
+            first_open = True
             following_up = 0
             while not stopped.is_set():
                 if not connection.healthy.is_set():
@@ -168,6 +175,9 @@ class Controller:
                     failure = 'wake_error'
                     stream = kws.create_stream()
                     failure = 'mic_error'
+                    if first_open:
+                        progress('mic_start')
+                        first_open = False
                     with sd.RawInputStream(samplerate=16000, channels=1, dtype='int16', blocksize=1600) as mic:
                         self.update('Listening for Kyrex')
                         while not stopped.is_set() and connection.healthy.is_set() and connection.epoch == epoch:

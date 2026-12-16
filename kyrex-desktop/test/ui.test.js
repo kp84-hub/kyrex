@@ -178,6 +178,13 @@ test('worker failures identify the step and allow another start', async () => {
   const state = f.root.querySelector('#voice-state');
   const event = payload => f.handlers.get('native-voice')({ payload });
   event('connecting');
+  for (const code of ['connecting', 'pipe_ready', 'audio_start', 'settings_start', 'lease_start', 'wake_start', 'mic_start']) {
+    event(code);
+    assert.equal(f.root.querySelector('#desktop-actions').disabled, true);
+    event(code + '_timeout_error');
+    assert.match(state.textContent, /timed out while/);
+    assert.equal(f.root.querySelector('#desktop-actions').disabled, false);
+  }
   event('lease_error');
   assert.match(state.textContent, /listening session/);
   assert.doesNotMatch(state.textContent, /microphone/);

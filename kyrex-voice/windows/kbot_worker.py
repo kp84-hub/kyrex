@@ -87,20 +87,65 @@ def startup_check():
     assert calls == [('GET', '/api/voice/settings'), ('POST', '/api/voice/listen')]
 
 
+def check_pipe():
+    """Keep stdin open like Kbot. No real cookie, network, mic or review."""
+    import subprocess
+    cmd = [sys.executable]
+    if not getattr(sys, 'frozen', False):
+        cmd.append(__file__)
+    with subprocess.Popen(cmd + ['--startup-probe'], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
+        try:
+            child.stdin.write(b'{"origin":"https://example.invalid","session":"synthetic"}\n')
+            child.stdin.flush()
+            child.wait(timeout=30)
+            phases = child.stdout.read().splitlines()
+            if child.returncode or phases != [b'pipe_ready', b'audio_start', b'settings_start', b'setup_error']:
+                raise RuntimeError('Worker startup pipe check failed')
+        finally:
+            if child.poll() is None:
+                child.kill()
+
+
+def wait_for_parent_close():
+    """After the single config frame, EOF or any extra byte means stop."""
+    if sys.platform != 'win32':
+        sys.stdin.buffer.read(1)
+        return
+    # A blocking CRT stdin read can hold a descriptor lock during Windows
+    # runtime startup or shutdown. Observe the pipe without consuming data.
+    import ctypes
+    import msvcrt
+    import time
+    from ctypes import wintypes
+    peek = ctypes.WinDLL('kernel32', use_last_error=True).PeekNamedPipe
+    peek.argtypes = (wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD,
+                     wintypes.LPDWORD, wintypes.LPDWORD, wintypes.LPDWORD)
+    peek.restype = wintypes.BOOL
+    handle = msvcrt.get_osfhandle(sys.stdin.fileno())
+    available = wintypes.DWORD()
+    while peek(handle, None, 0, None, ctypes.byref(available), None):
+        if available.value:
+            return
+        time.sleep(.1)
+
+
 def main():
-    import tkinter as tk
     if sys.argv[1:] == ['--self-test']:
         import sounddevice, comtypes
         assert spotter().create_stream() is not None
         startup_check()
+        check_pipe()
         desktop_actions.Windows()
         desktop_actions.automation()
         return
     config = json.loads(sys.stdin.buffer.readline(8192))
     account = DesktopSession(config['origin'], config['session'])
     account.controls = config.get('control') is True
-    root = tk.Tk()
-    root.withdraw()
+    if sys.argv[1:] == ['--startup-probe']:
+        account.voice_settings = lambda client: {'configured': False}
+    print('pipe_ready', flush=True)
+    account.progress = lambda stage: print(stage, flush=True)
     reviews = queue.Queue()
 
     def update(message=None, **extra):
@@ -114,27 +159,34 @@ def main():
 
     def watch_parent():
         # Stop or a crashed parent closes the pipe. Never leave a detached mic.
-        sys.stdin.buffer.read(1)
-        controller.stopped.set()
-        controller.thread.join(timeout=1)
-        os._exit(0)
+        try:
+            wait_for_parent_close()
+        finally:
+            controller.stopped.set()
+            controller.thread.join(timeout=1)
+            os._exit(0)
 
     threading.Thread(target=watch_parent, daemon=True).start()
 
-    def refresh():
-        if not controller.thread.is_alive():
-            root.destroy()
-            return
-        if not reviews.empty():
-            review = reviews.get_nowait()
-            try:
-                review.show(root)
-            except Exception:
-                review.finish()
-        root.after(100, refresh)
-
-    refresh()
-    root.mainloop()
+    # Stay on the main thread for Tk, but only initialize it for an actual review.
+    root = None
+    while controller.thread.is_alive():
+        if root is not None:
+            root.update()
+        try:
+            review = reviews.get(timeout=.1)
+        except queue.Empty:
+            continue
+        try:
+            if root is None:
+                import tkinter as tk
+                root = tk.Tk()
+                root.withdraw()
+            review.show(root)
+        except Exception:
+            review.finish()
+    if root is not None:
+        root.destroy()
     os._exit(0)
 
 
