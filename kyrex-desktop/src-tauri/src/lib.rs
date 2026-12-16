@@ -96,7 +96,7 @@ struct AppState {
 struct SmokeLinks(Mutex<Vec<Url>>);
 
 fn local_control(window: &WebviewWindow) -> Result<(), String> {
-    if !matches!(window.label(), "launcher" | "settings") {
+    if !matches!(window.label(), "launcher" | "settings" | "speech") {
         return Err("This action is only available from companion controls.".into());
     }
     Ok(())
@@ -170,8 +170,10 @@ fn position_bubble(app: &AppHandle) {
     if chat.inner_size().ok() != Some(size) {
         let _ = chat.set_size(size);
     }
-    let anchor =
-        serde_json::json!({"side": placement.side, "y": placement.tail_y, "size": bubble_size});
+    let anchor = serde_json::json!({
+        "side": placement.side, "y": placement.tail_y,
+        "size": bubble_size, "floatingControl": true
+    });
     let _ = chat.eval(format!("window.__kyrexKbotAnchor = {anchor}; window.dispatchEvent(new Event('kyrex-kbot-anchor'));"));
 }
 
@@ -184,6 +186,53 @@ fn resize_chat_window(app: &AppHandle, size: policy::BubbleSize) {
             app,
             "The window size changed, but could not be saved for next time.",
         );
+    }
+}
+
+fn position_speech(app: &AppHandle) {
+    let (Some(icon), Some(panel)) = (
+        app.get_webview_window("launcher"),
+        app.get_webview_window("speech"),
+    ) else {
+        return;
+    };
+    let (Ok(p), Ok(size), Ok(Some(monitor))) = (
+        icon.outer_position(),
+        icon.outer_size(),
+        icon.current_monitor(),
+    ) else {
+        return;
+    };
+    let area = monitor.work_area();
+    let scale = monitor.scale_factor();
+    let w = (292.0 * scale).round() as i32;
+    let h = (132.0 * scale).round() as i32;
+    let left = area.position.x;
+    let top = area.position.y;
+    let right = left + area.size.width as i32;
+    let after = p.x + size.width as i32;
+    let flip = after + w > right;
+    let mouth = p.y + (size.height as f64 * 0.41) as i32;
+    let x = if flip { p.x - w } else { after };
+    let y = (mouth - h / 2).clamp(top, (top + area.size.height as i32 - h).max(top));
+    let _ = panel.set_position(tauri::PhysicalPosition::new(x.max(left), y));
+    let _ = panel.emit_to(
+        "speech",
+        "speech-anchor",
+        (flip, ((mouth - y) as f64 / scale).round() as i32),
+    );
+}
+
+#[tauri::command]
+fn speech_visible(window: WebviewWindow, app: AppHandle, visible: bool) -> Result<(), String> {
+    if window.label() != "speech" {
+        return Err("Local speech panel only".into());
+    }
+    if visible {
+        position_speech(&app);
+        window.show().map_err(|e| e.to_string())
+    } else {
+        window.hide().map_err(|e| e.to_string())
     }
 }
 
@@ -288,6 +337,7 @@ async fn launcher_activity(
     }
     let state = app.state::<AppState>();
     let mut runtime = state.flight.lock().unwrap();
+    let _ = app.emit_to("speech", "launcher-hover", hovered || focused);
     runtime.hovered = hovered;
     runtime.focused = focused;
     runtime.reduced_motion = reduced_motion;
@@ -403,7 +453,7 @@ fn fly_kbot(app: &AppHandle) {
     let state = app.state::<AppState>();
     let enabled = state.preferences.lock().unwrap().roaming;
     let visible = window.is_visible().unwrap_or(false);
-    let busy = ["chat", "settings"].iter().any(|label| {
+    let busy = ["chat", "settings", "speech"].iter().any(|label| {
         app.get_webview_window(label)
             .is_some_and(|w| w.is_visible().unwrap_or(false))
     });
@@ -503,6 +553,19 @@ fn create_chat(app: &AppHandle) -> tauri::Result<()> {
             if let Some(size) = policy::bubble_resize(&nav_origin, url) {
                 resize_chat_window(&nav_app, size);
                 // Cancel navigation: keep the same document, draft and task.
+                return false;
+            }
+            // Hosted Chat can request the local chooser, never start a worker.
+            if policy::same_origin(&nav_origin, url)
+                && url.path() == "/__companion__/control"
+                && url.query().is_none()
+                && url.fragment().is_none()
+            {
+                if let Some(icon) = nav_app.get_webview_window("launcher") {
+                    let _ = icon.show();
+                    hide_chat(&nav_app);
+                    let _ = nav_app.emit_to("speech", "choose-control", ());
+                }
                 return false;
             }
             if policy::bubble_close(&nav_origin, url) {
@@ -651,6 +714,9 @@ pub fn run() {
                     if runtime.parked_until > Instant::now() {
                         runtime.parked_until = Instant::now() + Duration::from_secs(30);
                     }
+                }
+                if window.app_handle().get_webview_window("speech").is_some_and(|w| w.is_visible().unwrap_or(false)) {
+                    position_speech(window.app_handle());
                 }
                 if window.app_handle().get_webview_window("chat").is_some_and(|chat| chat.is_visible().unwrap_or(false)) {
                     position_bubble(window.app_handle());
@@ -850,7 +916,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![toggle_chat, open_chat, show_settings, drag_launcher,
-            companion_status, set_option, start_login, launcher_activity, voice::background_voice])
+            speech_visible, companion_status, set_option, start_login, launcher_activity, voice::background_voice])
         .run(tauri::generate_context!())
         .expect("could not start Kyrex companion");
 }

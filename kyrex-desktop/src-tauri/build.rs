@@ -3,6 +3,7 @@ fn main() {
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
             "toggle_chat",
+            "speech_visible",
             "background_voice",
             "open_chat",
             "show_settings",

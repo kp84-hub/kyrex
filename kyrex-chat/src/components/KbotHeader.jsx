@@ -41,6 +41,13 @@ export default function KbotHeader({ phase, botName, conversationId, onHistory, 
     <button type="button" className="kbot-icon-btn" onClick={onHistory} aria-label="Kbot conversations and settings" title="Conversations and settings">☰</button>
     <div className="kbot-heading"><strong>Kbot</strong><span role="status"><i className={`kbot-status-dot phase-${phase}`} />{labels[phase] || labels.idle}</span><small title={botName}>{botName}</small></div>
     <BotPicker compact bots={bots} activeBotId={activeBotId} onSelectBot={onSelectBot} disabled={botPickerDisabled} />
+    {anchor && window.__kyrexKbotAnchor?.floatingControl === true &&
+      <button type="button" className="kbot-icon-btn" aria-label="Kbot Control" title="Kbot Control · switch to floating mode"
+        onClick={() => window.location.assign('/__companion__/control')}>
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" aria-hidden="true">
+          <path d="M11 17H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v7M8 21h5m-2-4v4M14 11l8 5-4 1 2 4-2 1-2-4-2 2z"/>
+        </svg>
+      </button>}
     {anchor?.size && <label className="kbot-size-picker" title="Window size">
       <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><rect x="2.5" y="3" width="15" height="14" rx="2" /><path d="M3 7h14M10 10h4v4M14 10l-5 5" /></svg>
       <select aria-label="Kbot window size" value={anchor.size} onChange={event => onResize(event.target.value)}>

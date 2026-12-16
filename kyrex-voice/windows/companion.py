@@ -229,6 +229,8 @@ class Controller:
                 if stopped.is_set(): return
                 failure = 'speech_error'
                 self.update('Preparing the reply…')
+                if getattr(self.account, 'desktop_mode', False):
+                    self.update(None, spoken_reply=reply)
                 if settings['engine'] == 'openai':
                     audio = client.speech(reply)
                     if stopped.is_set(): return

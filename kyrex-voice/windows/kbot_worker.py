@@ -155,7 +155,15 @@ def main():
     account.progress = lambda stage: print(stage, flush=True)
     reviews = queue.Queue()
 
+    pending_caption = None
+
     def update(message=None, **extra):
+        nonlocal pending_caption
+        if account.desktop_mode and isinstance(extra.get('spoken_reply'), str):
+            pending_caption = extra['spoken_reply'][:2400]
+        if message == 'Speaking the reply' and pending_caption:
+            print('caption:' + json.dumps(pending_caption, ensure_ascii=True), flush=True)
+            pending_caption = None
         if message:
             print(extra.get('failure') or phase(message), flush=True)
         if 'review' in extra:

@@ -49,6 +49,11 @@ assert.equal(host.dataset.tail, 'left');
 assert.equal(host.style.getPropertyValue('--kbot-tail-y'), '90px');
 assert.equal(host.querySelector('[aria-label="Kbot window size"]'), null, 'Older companions keep their existing header');
 
+assert.equal(host.querySelector('[aria-label="Kbot Control"]'), null);
+window.__kyrexKbotAnchor = { side: 'left', y: 90, floatingControl: true };
+await act(async () => window.dispatchEvent(new Event('kyrex-kbot-anchor')));
+assert.ok(host.querySelector('button[aria-label="Kbot Control"]'));
+
 const sizesRequested = [];
 await act(async () => root.render(React.createElement(KbotHeader, {
   phase: 'idle', botName: 'Kyrex', conversationId: 'same-thread', onHistory: () => {},

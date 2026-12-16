@@ -229,3 +229,48 @@ test('tray opens Kbot Control without starting voice or granting access', async 
   assert.equal(f.calls.some(([name]) => name === 'background_voice'), false);
   f.dispose();
 });
+
+test('floating shortcut requires a local choice and returns to Chat with voice stopped', async () => {
+  const f = fixture('speech'); await tick();
+  const emit = (name, payload) => f.handlers.get(name)({ payload });
+  emit('choose-control');
+  assert.deepEqual(f.calls, [['speech_visible', { visible: true }]]);
+  f.root.querySelector('#grant').click();
+  assert.deepEqual(f.calls.at(-1), ['background_voice', { enabled: true, desktop: true, control: true }]);
+  emit('native-mode', 'control');
+  emit('native-voice', 'listening');
+  emit('launcher-hover', true);
+  assert.equal(f.root.querySelector('#mute').hidden, false);
+  emit('spoken-reply', '<img> Hello');
+  emit('native-voice', 'speaking');
+  assert.equal(f.root.querySelector('[role=status]').textContent, '<img>');
+  assert.equal(f.root.querySelector('img'), null);
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.match(f.root.textContent, /Hello/);
+  f.root.querySelector('#return').click();
+  emit('native-voice', 'off'); await tick();
+  assert.doesNotMatch(f.root.textContent, /Hello/);
+  assert.deepEqual(f.calls.filter(([name]) => name !== 'speech_visible').slice(-2),
+    [['background_voice', { enabled: false, desktop: false, control: false }], ['open_chat', undefined]]);
+  f.dispose();
+});
+
+test('floating captions ignore Chat only, stop and stale replies', async () => {
+  const f = fixture('speech'); await tick();
+  const emit = (name, payload) => f.handlers.get(name)({ payload });
+  emit('native-mode', 'chat');
+  emit('spoken-reply', 'private');
+  assert.doesNotMatch(f.root.textContent, /private/);
+  emit('native-voice', 'off');
+  emit('choose-control');
+  f.root.querySelector('#review').click();
+  assert.deepEqual(f.calls.at(-1)[1], { enabled: true, desktop: true, control: false });
+  emit('native-mode', 'review');
+  emit('launcher-hover', true);
+  f.root.querySelector('#mute').click();
+  emit('native-voice', 'off');
+  emit('spoken-reply', 'stale');
+  assert.match(f.root.textContent, /Mic off/);
+  assert.doesNotMatch(f.root.textContent, /stale/);
+  f.dispose();
+});
