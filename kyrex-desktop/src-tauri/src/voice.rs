@@ -5,6 +5,13 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 const PHASES: &[&str] = &[
+    "pipe_ready",
+    "audio_start",
+    "settings_start",
+    "lease_start",
+    "wake_start",
+    "mic_start",
+    "audio_error",
     "listening",
     "thinking",
     "looking",
@@ -83,7 +90,9 @@ pub async fn background_voice(
     let data = serde_json::json!({
         "origin": origin, "session": cookie, "control": control,
     });
-    if writeln!(input, "{data}").is_err() {
+    // Match the bounded reader in kbot_worker.py, including the newline.
+    let frame = format!("{data}\n");
+    if frame.len() > 8192 || input.write_all(frame.as_bytes()).is_err() {
         let _ = child.kill();
         let _ = child.wait();
         return Err("Voice could not start.".into());
@@ -103,6 +112,9 @@ pub async fn background_voice(
             }
         });
         let mut terminal = "error".to_owned();
+        let started = std::time::Instant::now();
+        let mut ready = false;
+        let mut stage = "connecting".to_owned();
         loop {
             let valid = session(&app).as_ref() == Some(&cookie);
             let state = app.state::<Listener>();
@@ -134,12 +146,30 @@ pub async fn background_voice(
                     if phase.ends_with("_error") {
                         terminal = phase;
                     } else {
+                        if !ready {
+                            ready = phase == "listening";
+                            stage.clone_from(&phase);
+                            eprintln!("Kbot voice {:?}: {phase}", started.elapsed());
+                        }
                         emit(&app, &phase);
                     }
                 }
             }
+            if !ready && started.elapsed() >= Duration::from_secs(30) {
+                slot.take();
+                let _ = child.kill();
+                if terminal == "error" {
+                    terminal = format!("{stage}_timeout_error");
+                }
+                emit(&app, &terminal);
+                break;
+            }
             drop(slot);
             std::thread::sleep(Duration::from_millis(500));
+        }
+        // Stop or sign-out may arrive before the worker starts watching stdin.
+        if !ready {
+            let _ = child.kill();
         }
         let _ = child.wait();
     });

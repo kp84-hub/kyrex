@@ -13,7 +13,17 @@ export function render(root, { mode, invoke, listen }) {
     if (status) { status.textContent = String(failure); status.classList.add('error'); }
     else invoke('show_settings').catch(() => {});
   };
+  const startup = {
+    connecting: 'waiting for the worker handshake',
+    pipe_ready: 'starting the voice thread',
+    audio_start: 'loading audio libraries',
+    settings_start: 'checking voice settings',
+    lease_start: 'claiming the listening session',
+    wake_start: 'loading the wake-word model',
+    mic_start: 'opening the microphone',
+  };
   const states = {
+    audio_error: 'Could not load audio libraries. Restart Kbot and try again.',
     off: 'Background voice off', connecting: 'Connecting…', listening: 'Listening for Kyrex',
     thinking: 'Thinking…', looking: 'Reading the shared window…', speaking: 'Speaking',
     review: 'Review the window before sharing', error: 'The background voice worker stopped unexpectedly. Restart Kbot.',
@@ -27,6 +37,10 @@ export function render(root, { mode, invoke, listen }) {
     request_error: 'The voice request was interrupted. Check Chat before repeating it.',
     speech_error: 'Kyrex could not play the reply. Check your speaker and Voice settings.'
   };
+  for (const [code, label] of Object.entries(startup)) {
+    if (code !== 'connecting') states[code] = label[0].toUpperCase() + label.slice(1) + '…';
+    states[code + '_timeout_error'] = 'Voice timed out while ' + label + '. Select Start listening to retry.';
+  }
   if (mode === 'launcher') {
     root.innerHTML = `<button class="orb" aria-label="Talk to Kbot" aria-description="Click to chat. Hold to read notifications. Drag to move. Press N for notifications." aria-keyshortcuts="N" title="Kbot · click to chat, hold for notifications, drag to move, right-click for settings"><span class="mascot" aria-hidden="true">
       <svg class="mascot-clips" width="0" height="0"><defs><clipPath id="mascot-body-clip" clipPathUnits="objectBoundingBox"><path clip-rule="evenodd" d="M0 0H1V1H0Z M.218 .652L.265 .667L.286 .743L.188 .866L.071 .858L.076 .745L.161 .667Z M.746 .652L.794 .639L.865 .671L.946 .765L.948 .864L.884 .865L.797 .812L.735 .721Z M.337 .829L.433 .842L.475 1L.270 1L.295 .867Z M.598 .850L.684 .840L.767 1L.535 1L.548 .906Z"/></clipPath></defs></svg>
