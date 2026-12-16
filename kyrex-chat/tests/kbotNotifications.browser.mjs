@@ -170,7 +170,13 @@ try {
   assert.equal(await launcher.locator('.bonk-stars').evaluate(el => getComputedStyle(el).display), 'block');
   if (process.env.KYREX_KBOT_POSE_SCREENSHOT) await launcher.screenshot({path:process.env.KYREX_KBOT_POSE_SCREENSHOT,omitBackground:true});
   await mood('flying-left');
-  assert.equal(await launcher.locator('.mascot').evaluate(el => getComputedStyle(el).animationName), 'flight-left');
+  const mascot = launcher.locator('.mascot');
+  const bob = await mascot.evaluateHandle(el => el.getAnimations().find(a => a.animationName === 'mascot-hover'));
+  await mascot.evaluate(el => el.getAnimations().forEach(a => { if (a.transitionProperty === 'rotate') a.finish(); }));
+  assert.equal(await mascot.evaluate(el => getComputedStyle(el).rotate), '-4deg');
+  await mood('flying-right');
+  assert.ok(await mascot.evaluate((el, original) => !!original && el.getAnimations().includes(original), bob));
+  await bob.dispose();
   await launcher.emulateMedia({reducedMotion:'reduce'});
   await launcher.waitForTimeout(100);
   assert.ok(commands.some(([name, data]) => name === 'launcher_activity' && data.reducedMotion));

@@ -26,9 +26,11 @@ body.launcher { background: transparent; overflow: hidden; user-select: none; }
   100% { transform: scaleY(1.12) scaleX(1.03); opacity: 1; filter: brightness(1.25); }
 }
 /* Native code moves only the small launcher; these poses stay inside it. */
-.orb[data-motion="flying-left"] .mascot { animation: flight-left 1.4s ease-in-out infinite alternate; }
-.orb[data-motion="flying-right"] .mascot { animation: flight-right 1.4s ease-in-out infinite alternate; }
-.orb[data-motion="boost"] .mascot { animation: rocket-boost 110ms ease-in-out infinite alternate; }
+@media (prefers-reduced-motion: no-preference) {
+  .mascot { transition: rotate 650ms ease-in-out; will-change: transform; }
+  .orb[data-motion="flying-left"] .mascot { rotate: -4deg; }
+  .orb[data-motion="flying-right"] .mascot { rotate: 4deg; }
+}
 .orb[data-motion="boost"] .mascot-jet { animation-duration: 120ms; filter: brightness(1.6); }
 .orb[data-motion="bonk"] .mascot { animation: head-bonk 1.4s ease-out both; }
 .sleep-eye, .sleep-marks, .bonk-stars { display: none; position: absolute; }
@@ -47,9 +49,6 @@ body.launcher { background: transparent; overflow: hidden; user-select: none; }
 .orb[data-motion="waking"] .mascot { animation: wake-stretch 800ms ease-out both; }
 .orb[data-motion="waking"] .sleep-eye { display: block; animation: wake-eyes 650ms ease-out forwards; }
 .orb[data-motion="bonk"] .bonk-stars { display: block; animation: dizzy-stars 450ms ease-in-out infinite alternate; }
-@keyframes flight-left { from { transform: rotate(-6deg) translateY(1px); } to { transform: rotate(-3deg) translateY(-1px); } }
-@keyframes flight-right { from { transform: rotate(6deg) translateY(1px); } to { transform: rotate(3deg) translateY(-1px); } }
-@keyframes rocket-boost { from { transform: translateY(1px) scale(.98, 1.01); } to { transform: translateY(-1px) scale(1.01, .99); } }
 @keyframes head-bonk { 0% { transform: scale(1.12, .86) translateY(-2px); } 18% { transform: rotate(-9deg) translateY(2px); } 38% { transform: rotate(7deg); } 65% { transform: rotate(-3deg); } 100% { transform: none; } }
 @keyframes sleep-breathe { 0%, 100% { transform: rotate(-5deg) scaleY(.96); } 50% { transform: rotate(-5deg) scaleY(.98); } }
 @keyframes sleep-letters { 0%, 100% { opacity: .5; transform: translateY(1px); } 60% { opacity: 1; transform: translateY(-2px); } }
