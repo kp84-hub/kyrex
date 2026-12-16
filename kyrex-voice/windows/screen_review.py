@@ -13,7 +13,8 @@ def requested(text):
     return bool(re.fullmatch(
         r"(?:kyrex,? )?(?:please )?(?:what am i looking at|"
         r"what(?:'s| is) on my screen|(?:describe|explain|read) my screen|"
-        r"(?:can you )?(?:describe|explain) (?:this|the active) window)", phrase))
+        r"(?:can you )?(?:describe|explain) (?:this|the active) window)"
+        r"(?:,? (?:right )?now)?", phrase))
 
 
 def capture():

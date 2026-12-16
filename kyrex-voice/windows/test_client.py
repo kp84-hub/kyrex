@@ -66,6 +66,9 @@ def test_command_wav_is_mono_pcm_and_never_includes_wake_frames():
 @pytest.mark.parametrize('text,expected', [
     ('What am I looking at?', True), ('Kyrex, what’s on my screen?', True),
     ('Describe my screen.', True), ('Do not describe my screen', False),
+    ('What am I looking at now?', True), ('What’s on my screen right now?', True),
+    ('Kyrex, describe this window, now.', True), ('What about now?', False),
+    ('What am I looking at now and send it?', False),
     ('What am I looking at tomorrow?', False), ('Read my email', False),
 ])
 def test_screen_intent(text, expected):
