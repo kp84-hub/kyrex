@@ -107,6 +107,29 @@ def check_pipe():
                 child.kill()
 
 
+def wait_for_parent_close():
+    """After the single config frame, EOF or any extra byte means stop."""
+    if sys.platform != 'win32':
+        sys.stdin.buffer.read(1)
+        return
+    # A blocking CRT stdin read can hold a descriptor lock during Windows
+    # runtime startup or shutdown. Observe the pipe without consuming data.
+    import ctypes
+    import msvcrt
+    import time
+    from ctypes import wintypes
+    peek = ctypes.WinDLL('kernel32', use_last_error=True).PeekNamedPipe
+    peek.argtypes = (wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD,
+                     wintypes.LPDWORD, wintypes.LPDWORD, wintypes.LPDWORD)
+    peek.restype = wintypes.BOOL
+    handle = msvcrt.get_osfhandle(sys.stdin.fileno())
+    available = wintypes.DWORD()
+    while peek(handle, None, 0, None, ctypes.byref(available), None):
+        if available.value:
+            return
+        time.sleep(.1)
+
+
 def main():
     if sys.argv[1:] == ['--self-test']:
         import sounddevice, comtypes
@@ -136,10 +159,12 @@ def main():
 
     def watch_parent():
         # Stop or a crashed parent closes the pipe. Never leave a detached mic.
-        sys.stdin.buffer.read(1)
-        controller.stopped.set()
-        controller.thread.join(timeout=1)
-        os._exit(0)
+        try:
+            wait_for_parent_close()
+        finally:
+            controller.stopped.set()
+            controller.thread.join(timeout=1)
+            os._exit(0)
 
     threading.Thread(target=watch_parent, daemon=True).start()
 
