@@ -28,7 +28,7 @@ def test_desktop_commands_are_off_by_default(monkeypatch):
     assert 'enable' in session.desktop('Open calculator', None, None, None, None)
     assert 'Chat only' in session.desktop('What am I looking at now?', None, None, None, None)
     assert session.connect(session.load()).transport.headers['X-Kbot-Mode'] == 'chat'
-    session.skydive = True
+    session.desktop_mode = True
     assert session.desktop('What am I looking at now?', None, None, None, None) is NotImplemented
     assert session.connect(session.load()).transport.headers['X-Kbot-Mode'] == 'review'
     assert 'enable' in session.desktop('Close Notepad', None, None, None, None)

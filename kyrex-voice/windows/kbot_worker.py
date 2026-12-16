@@ -18,16 +18,16 @@ class DesktopSession:
         self.session = session
 
     controls = False
-    skydive = False
+    desktop_mode = False
 
     def desktop(self, text, client, stopped, valid, update):
-        if not self.skydive and screen_review.requested(text):
-            return 'Chat only is on. Stop listening and select Start Skydive to review your current window.'
+        if not self.desktop_mode and screen_review.requested(text):
+            return 'Chat only is on. Stop listening and select Kbot Control to review your current window.'
         action = desktop_actions.parse(text)
         if not action:
             return NotImplemented
-        if not (self.skydive and self.controls):
-            return 'To use desktop controls, stop listening, enable PC control and select Start Skydive.'
+        if not (self.desktop_mode and self.controls):
+            return 'To use desktop controls, stop listening, enable PC actions and select Kbot Control.'
         return desktop_actions.run(action, client, stopped, valid, update)
 
     def load(self):
@@ -40,7 +40,7 @@ class DesktopSession:
 
     def connect(self, saved):
         client = Client(self.origin)
-        mode = ('control' if self.controls else 'review') if self.skydive else 'chat'
+        mode = ('control' if self.controls else 'review') if self.desktop_mode else 'chat'
         client.transport.headers['X-Kbot-Mode'] = mode
         client.transport.headers.update({
             'Origin': self.origin, 'X-Voice-Client': uuid.uuid4().hex,
@@ -147,8 +147,8 @@ def main():
         return
     config = json.loads(sys.stdin.buffer.readline(8192))
     account = DesktopSession(config['origin'], config['session'])
-    account.skydive = config.get('skydive') is True
-    account.controls = account.skydive and config.get('control') is True
+    account.desktop_mode = config.get('desktop') is True
+    account.controls = account.desktop_mode and config.get('control') is True
     if sys.argv[1:] == ['--startup-probe']:
         account.voice_settings = lambda client: {'configured': False}
     print('pipe_ready', flush=True)

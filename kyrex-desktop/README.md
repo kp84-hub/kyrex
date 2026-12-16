@@ -62,7 +62,7 @@ again from the tray's **Companion settings / Sign in** action.
 
 ### Background voice on Windows
 
-Right-click Kbot and choose **Chat only** for voice without screen or control, or **Start Skydive** for reviewed snapshots after signing in. This moves
+Right-click Kbot and choose **Chat only** for voice without screen or control, or **Kbot Control** for reviewed snapshots after signing in. This moves
 the active voice session to this PC. No separate pairing code or tray app is
 needed. The bundled worker uses the desktop session in memory. Wake detection
 runs locally. Commands go to the configured speech provider. Save credentials
@@ -192,8 +192,8 @@ assets and use the same Kbot artwork.
 
 ### Voice control preview for Windows
 
-Right-click Kbot, check **Allow PC control in Skydive**, then
-select **Start Skydive**. If the mic is already active, stop first. Anyone
+Right-click Kbot, check **Allow PC actions for this session**, then
+select **Kbot Control**. If the mic is already active, stop first. Anyone
 within earshot can speak these commands during the session. Use **Stop** in
 settings or **Stop background listening** in the tray to turn it off.
 

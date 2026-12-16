@@ -4954,8 +4954,8 @@ VOICE_REPLY_CONTEXT = (
 def desktop_voice_context(mode):
     description = {
         'chat': 'Chat only. Screen sharing and local PC control are off.',
-        'review': 'Skydive review. User-approved window snapshots only. PC control is off.',
-        'control': 'Skydive with PC control enabled for supported local voice commands only. '
+        'review': 'Kbot Control review. User-approved window snapshots only. PC control is off.',
+        'control': 'Kbot Control with PC control enabled for supported local voice commands only. '
                    'Kbot handles Calculator, Notepad and window commands locally.',
     }.get(mode)
     if not description:

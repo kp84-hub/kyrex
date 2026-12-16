@@ -94,7 +94,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid #75cfff; outline-
 .orb[data-voice="speaking"] .mascot-mouth { opacity: 1; animation: mascot-talk .18s infinite alternate; }
 @media (prefers-reduced-motion: reduce) { .orb[data-voice] .mascot-mouth { animation: none; } }
 
-.voice-box #skydive { background: #163c40; color: #aff8ed; border-color: #46867e; }
+.voice-box #desktop { background: #163c40; color: #aff8ed; border-color: #46867e; }
 .voice-box .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
 .voice-box button { padding: 8px 11px; }
 .orb:is([data-mode="review"], [data-mode="control"])::after {

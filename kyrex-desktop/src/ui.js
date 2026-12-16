@@ -22,7 +22,7 @@ export function render(root, { mode, invoke, listen }) {
     wake_start: 'loading the wake-word model',
     mic_start: 'opening the microphone',
   };
-  const modes = { chat: 'Chat only', review: 'Skydive · Review only', control: 'Skydive · PC control on' };
+  const modes = { chat: 'Chat only', review: 'Kbot Control · Review only', control: 'Kbot Control · PC control on' };
   const ended = phase => ['off', 'error'].includes(phase) || phase.endsWith('_error');
   const states = {
     audio_error: 'Could not load audio libraries. Restart Kbot and try again.',
@@ -136,9 +136,9 @@ export function render(root, { mode, invoke, listen }) {
       <section class="voice-box">
         <strong id="voice-mode" aria-live="polite">Background voice</strong>
         <p id="voice-state" aria-live="polite">Background voice off</p>
-        <div class="actions"><button id="wake" class="primary">Chat only</button><button id="skydive">Start Skydive</button><button id="silence">Stop</button></div>
-        <small>Chat only starts voice without screen access or PC control. Skydive lets you review a window before sharing it. Stop to switch modes.</small>
-        <label class="option"><input id="desktop-actions" type="checkbox"><span>Allow PC control in Skydive<small>Optional for this session. Open Calculator or Notepad, close the foreground Notepad window, press Calculator buttons, resize windows or review dictation. Stop turns control off.</small></span></label>
+        <div class="actions"><button id="wake" class="primary">Chat only</button><button id="desktop">Kbot Control</button><button id="silence">Stop</button></div>
+        <small>Chat only starts voice without screen access or PC control. Kbot Control lets you review a window before sharing it. Stop to switch modes.</small>
+        <label class="option"><input id="desktop-actions" type="checkbox"><span>Allow PC actions for this session<small>Optional for this session. Open Calculator or Notepad, close the foreground Notepad window, press Calculator buttons, resize windows or review dictation. Stop turns control off.</small></span></label>
         <small>Both modes listen for “Kyrex” while Chat is hidden. Starting moves listening here. Wake audio stays local. Commands go to your speech provider.</small>
       </section>
       <label class="option"><input type="checkbox" id="roaming"><span>Fly around<small>Flights, sleepy breaks and the occasional rocket mishap. He stays put during chats and while you hover. Windows reduced motion keeps him still.</small></span></label>
@@ -153,7 +153,7 @@ export function render(root, { mode, invoke, listen }) {
     const modeLabel = root.querySelector('#voice-mode');
     const control = root.querySelector('#desktop-actions');
     const chatOnly = root.querySelector('#wake');
-    const skydive = root.querySelector('#skydive');
+    const desktop = root.querySelector('#desktop');
     subscribe('native-mode', mode => {
       if (!Object.hasOwn(modes, mode)) return;
       modeLabel.textContent = modes[mode];
@@ -161,16 +161,16 @@ export function render(root, { mode, invoke, listen }) {
     }).catch(report);
     subscribe('native-voice', phase => {
       if (!Object.hasOwn(states, phase)) return;
-      control.disabled = chatOnly.disabled = skydive.disabled = !ended(phase);
+      control.disabled = chatOnly.disabled = desktop.disabled = !ended(phase);
       if (ended(phase)) {
         control.checked = false;
         modeLabel.textContent = 'Background voice';
       }
       root.querySelector('#voice-state').textContent = states[phase];
     }).catch(report);
-    for (const id of ['wake', 'skydive', 'silence']) {
+    for (const id of ['wake', 'desktop', 'silence']) {
       root.querySelector('#' + id).onclick = () => invoke('background_voice', {
-        enabled: id !== 'silence', skydive: id === 'skydive', control: id === 'skydive' && control.checked,
+        enabled: id !== 'silence', desktop: id === 'desktop', control: id === 'desktop' && control.checked,
       }).catch(report);
     }
     const refresh = value => {

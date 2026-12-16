@@ -159,11 +159,11 @@ test('background voice is opt-in and shows only known native activity', async ()
   const settings = fixture('settings'), mascot = fixture('launcher');
   await tick();
   assert.equal(settings.calls.some(([name]) => name === 'background_voice'), false);
-  for (const [id, enabled] of [['skydive', true], ['silence', false]]) {
+  for (const [id, enabled] of [['desktop', true], ['silence', false]]) {
     const control = settings.root.querySelector('#desktop-actions');
     if (enabled) { assert.equal(control.checked, false); control.click(); }
     settings.root.querySelector('#' + id).click();
-    assert.deepEqual(settings.calls.at(-1), ['background_voice', { enabled, skydive: enabled, control: enabled }]);
+    assert.deepEqual(settings.calls.at(-1), ['background_voice', { enabled, desktop: enabled, control: enabled }]);
   }
   for (const payload of ['listening', 'review', 'looking', 'speaking', 'off', 'unexpected']) {
     for (const f of [settings, mascot]) f.handlers.get('native-voice')({ payload });
@@ -199,14 +199,15 @@ test('worker failures identify the step and allow another start', async () => {
   f.dispose();
 });
 
-test('Skydive is explicit and chat cannot inherit PC control', async () => {
+test('Kbot Control is explicit and chat cannot inherit PC control', async () => {
   const f = fixture('settings'), bot = fixture('launcher'); await tick();
   const click = id => f.root.querySelector('#' + id).click();
-  click('skydive');
-  assert.deepEqual(f.calls.at(-1)[1], { enabled: true, skydive: true, control: false });
+  assert.equal(f.root.querySelector('#desktop').textContent, 'Kbot Control');
+  click('desktop');
+  assert.deepEqual(f.calls.at(-1)[1], { enabled: true, desktop: true, control: false });
   click('desktop-actions');
   click('wake');
-  assert.deepEqual(f.calls.at(-1)[1], { enabled: true, skydive: false, control: false });
+  assert.deepEqual(f.calls.at(-1)[1], { enabled: true, desktop: false, control: false });
   for (const view of [f, bot]) {
     view.handlers.get('native-mode')({ payload: 'control' });
     view.handlers.get('native-voice')({ payload: 'listening' });
