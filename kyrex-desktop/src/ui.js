@@ -131,7 +131,7 @@ export function render(root, { mode, invoke, listen }) {
         <strong>Background voice</strong>
         <p id="voice-state" aria-live="polite">Background voice off</p>
         <small>Listen for “Kyrex” on this PC while Chat is hidden. Starting moves listening here from other devices. Wake audio stays local. Commands go to your speech provider. Review each window before sharing.</small>
-        <label class="option"><input id="desktop-actions" type="checkbox"><span>Control this PC for this listening session<small>Choose before Start. Open Notepad or Calculator, press Calculator buttons, resize the active window, or review dictation before inserting it. Stop turns control off.</small></span></label>
+        <label class="option"><input id="desktop-actions" type="checkbox"><span>Control this PC for this listening session<small>Choose before Start. Open Notepad or Calculator, close the foreground Notepad window, press Calculator buttons, resize the active window, or review dictation before inserting it. Stop turns control off.</small></span></label>
         <div class="actions"><button id="wake" class="primary">Start listening</button><button id="silence">Stop</button></div>
       </section>
       <label class="option"><input type="checkbox" id="roaming"><span>Fly around<small>Flights, sleepy breaks and the occasional rocket mishap. He stays put during chats and while you hover. Windows reduced motion keeps him still.</small></span></label>

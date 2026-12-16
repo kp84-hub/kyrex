@@ -201,6 +201,7 @@ With an unlocked desktop, say “Kyrex”, wait for the tone, then try these
 commands individually. Each acts on the foreground window after transcription.
 
 - “Open Calculator” or “Open Notepad” launches the Windows app.
+- “Close Notepad” requests a normal close of the foreground Notepad window. Handle any save prompt yourself.
 - “Maximize this window”, “restore this window” and “minimize this window”
   change the foreground window. Restore requires a visible target.
 - With standard Calculator in front, “press five in Calculator” invokes the
@@ -211,5 +212,5 @@ commands individually. Each acts on the foreground window after transcription.
 
 The usual speech provider transcribes voice. Only the Windows worker performs
 these commands. It accepts no server-supplied actions or arbitrary executable
-paths. This preview does not save, submit, close apps or control arbitrary
+paths. This preview does not save, submit, force quit apps or control arbitrary
 web pages. Some packaged apps and protected windows can block automation.
