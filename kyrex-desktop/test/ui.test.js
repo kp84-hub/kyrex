@@ -220,3 +220,12 @@ test('Kbot Control is explicit and chat cannot inherit PC control', async () => 
   assert.equal(bot.root.querySelector('.orb').dataset.mode, undefined);
   f.dispose(); bot.dispose();
 });
+
+test('tray opens Kbot Control without starting voice or granting access', async () => {
+  const f = fixture('settings'); await tick();
+  f.handlers.get('show-kbot-control')({ payload: null });
+  assert.equal(f.dom.window.document.activeElement.id, 'desktop');
+  assert.equal(f.root.querySelector('#desktop-actions').checked, false);
+  assert.equal(f.calls.some(([name]) => name === 'background_voice'), false);
+  f.dispose();
+});

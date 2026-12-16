@@ -154,6 +154,9 @@ export function render(root, { mode, invoke, listen }) {
     const control = root.querySelector('#desktop-actions');
     const chatOnly = root.querySelector('#wake');
     const desktop = root.querySelector('#desktop');
+    subscribe('show-kbot-control', () => {
+      (desktop.disabled ? root.querySelector('#silence') : desktop).focus();
+    }).catch(report);
     subscribe('native-mode', mode => {
       if (!Object.hasOwn(modes, mode)) return;
       modeLabel.textContent = modes[mode];

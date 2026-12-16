@@ -675,6 +675,7 @@ pub fn run() {
             }
             create_chat(app.handle())?;
             let open = MenuItem::with_id(app, "open", "Open Kyrex Chat", true, None::<&str>)?;
+            let control = MenuItem::with_id(app, "kbot_control", "Kbot Control", true, None::<&str>)?;
             let notifications = MenuItem::with_id(app, "notifications", "Notifications", true, None::<&str>)?;
             let talk = MenuItem::with_id(app, "talk", "Talk to Kyrex", true, None::<&str>)?;
             let stop_voice = MenuItem::with_id(app, "stop_voice", "Stop background listening", true, None::<&str>)?;
@@ -682,11 +683,15 @@ pub fn run() {
             let launcher = MenuItem::with_id(app, "launcher", "Show / hide floating icon", true, None::<&str>)?;
             let reset = MenuItem::with_id(app, "reset", "Reset icon position", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit Kyrex", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &notifications, &talk, &stop_voice, &settings, &launcher, &reset, &quit])?;
+            let menu = Menu::with_items(app, &[&open, &control, &notifications, &talk, &stop_voice, &settings, &launcher, &reset, &quit])?;
             TrayIconBuilder::with_id("kyrex").icon(app.default_window_icon().unwrap().clone())
                 .tooltip("Kyrex Chat").menu(&menu).show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open" => show_chat(app, false), "talk" => show_chat(app, true),
+                    "kbot_control" => {
+                        show_settings_window(app);
+                        let _ = app.emit_to("settings", "show-kbot-control", ());
+                    }
                     "notifications" => show_notifications(app),
                     "settings" => show_settings_window(app),
                     "stop_voice" => voice::stop(app),

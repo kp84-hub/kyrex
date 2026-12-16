@@ -62,6 +62,10 @@ again from the tray's **Companion settings / Sign in** action.
 
 ### Background voice on Windows
 
+Click the floating Kbot for normal Kyrex Chat. Select **Kbot Control** in
+the tray menu to focus the local session controls. Opening this panel never
+starts the microphone or gives Chat permission to act on the PC.
+
 Right-click Kbot and choose **Chat only** for voice without screen or control, or **Kbot Control** for reviewed snapshots after signing in. This moves
 the active voice session to this PC. No separate pairing code or tray app is
 needed. The bundled worker uses the desktop session in memory. Wake detection
