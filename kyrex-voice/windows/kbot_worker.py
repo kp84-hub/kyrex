@@ -9,6 +9,7 @@ import uuid
 from client import Client, checked_origin
 from companion import Controller, spotter
 import desktop_actions
+import screen_review
 
 
 class DesktopSession:
@@ -17,13 +18,16 @@ class DesktopSession:
         self.session = session
 
     controls = False
+    skydive = False
 
     def desktop(self, text, client, stopped, valid, update):
+        if not self.skydive and screen_review.requested(text):
+            return 'Chat only is on. Stop listening and select Start Skydive to review your current window.'
         action = desktop_actions.parse(text)
         if not action:
             return NotImplemented
-        if not self.controls:
-            return 'To use desktop controls, stop listening, enable Control this PC in Kbot settings and start again.'
+        if not (self.skydive and self.controls):
+            return 'To use desktop controls, stop listening, enable PC control and select Start Skydive.'
         return desktop_actions.run(action, client, stopped, valid, update)
 
     def load(self):
@@ -36,6 +40,8 @@ class DesktopSession:
 
     def connect(self, saved):
         client = Client(self.origin)
+        mode = ('control' if self.controls else 'review') if self.skydive else 'chat'
+        client.transport.headers['X-Kbot-Mode'] = mode
         client.transport.headers.update({
             'Origin': self.origin, 'X-Voice-Client': uuid.uuid4().hex,
             'Cookie': 'session=' + self.session, 'Accept-Encoding': 'identity',
@@ -141,7 +147,8 @@ def main():
         return
     config = json.loads(sys.stdin.buffer.readline(8192))
     account = DesktopSession(config['origin'], config['session'])
-    account.controls = config.get('control') is True
+    account.skydive = config.get('skydive') is True
+    account.controls = account.skydive and config.get('control') is True
     if sys.argv[1:] == ['--startup-probe']:
         account.voice_settings = lambda client: {'configured': False}
     print('pipe_ready', flush=True)

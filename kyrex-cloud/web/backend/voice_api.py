@@ -343,6 +343,9 @@ async def chat(request: Request):
 
 async def _voice_turn(request, data, screenshot, identity):
     user, cid, client, secret = identity
+    # Fixed presentation hints only. The server never grants desktop access.
+    mode = request.headers.get('x-kbot-mode')
+    hint = {'desktop_mode': mode} if mode in ('chat', 'review', 'control') else {}
     text = data.get('message')
     request_id = data.get('request_id')
     if not isinstance(text, str) or not text.strip() or len(text) > 4000:
@@ -442,7 +445,7 @@ async def _voice_turn(request, data, screenshot, identity):
             if screenshot is not None:
                 source = _screen_frames(user, conv, screenshot, text, request_id, cancel_event)
             else:
-                source = chat_service.stream_chat(user, cid, text.strip(), cancel_event, request_id=request_id, voice_reply=True,
+                source = chat_service.stream_chat(user, cid, text.strip(), cancel_event, request_id=request_id, voice_reply=True, **hint,
                     **({'device_location': device_location} if chat_maps.requested(text) else {}))
             # Close every suspended generator before deciding whether execution
             # is finished. Detached booking producers keep their existing guard.

@@ -60,12 +60,14 @@ pub async fn background_voice(
     app: AppHandle,
     enabled: bool,
     control: bool,
+    skydive: bool,
 ) -> Result<(), String> {
     local_control(&window)?;
     if !enabled {
         stop(&app);
         return Ok(());
     }
+    let control = control && skydive;
     let cookie = session(&app).ok_or("Sign in to Kbot first.")?;
     let state = app.state::<Listener>();
     let mut guard = state.0.lock().unwrap();
@@ -89,7 +91,7 @@ pub async fn background_voice(
     let output = child.stdout.take().unwrap();
     let origin = app.state::<AppState>().origin.origin().ascii_serialization();
     let data = serde_json::json!({
-        "origin": origin, "session": cookie, "control": control,
+        "origin": origin, "session": cookie, "control": control, "skydive": skydive,
     });
     // Match the bounded reader in kbot_worker.py, including the newline.
     let frame = format!("{data}\n");
@@ -100,6 +102,14 @@ pub async fn background_voice(
     }
     let id = child.id();
     *guard = Some((id, input));
+    let mode = match (skydive, control) {
+        (true, true) => "control",
+        (true, false) => "review",
+        _ => "chat",
+    };
+    for label in ["launcher", "settings"] {
+        let _ = app.emit_to(label, "native-mode", mode);
+    }
     emit(&app, "connecting");
     drop(guard);
     let app = app.clone();

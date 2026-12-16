@@ -26,7 +26,14 @@ def test_desktop_commands_are_off_by_default(monkeypatch):
     session = DesktopSession('https://example.org', 'synthetic')
     monkeypatch.setattr(desktop_actions, 'run', lambda *args: 'executed')
     assert 'enable' in session.desktop('Open calculator', None, None, None, None)
+    assert 'Chat only' in session.desktop('What am I looking at now?', None, None, None, None)
+    assert session.connect(session.load()).transport.headers['X-Kbot-Mode'] == 'chat'
+    session.skydive = True
+    assert session.desktop('What am I looking at now?', None, None, None, None) is NotImplemented
+    assert session.connect(session.load()).transport.headers['X-Kbot-Mode'] == 'review'
+    assert 'enable' in session.desktop('Close Notepad', None, None, None, None)
     session.controls = True
+    assert session.connect(session.load()).transport.headers['X-Kbot-Mode'] == 'control'
     assert session.desktop('open calculator', None, None, None, None) == 'executed'
     assert session.desktop('what time is it?', None, None, None, None) is NotImplemented
 

@@ -917,3 +917,19 @@ def test_windows_restart_waits_only_for_known_voice_work(client, monkeypatch, ra
         assert response.headers['X-Voice-Reason'] == ('moved' if race == 'new_listener' else 'turn_busy')
         if race == 'unknown':
             assert store.turn_remaining('alice', rid) > 300
+
+
+@pytest.mark.parametrize('mode', ['chat', 'review', 'control', 'untrusted'])
+def test_desktop_mode_is_fixed_per_turn_context(client, monkeypatch, mode):
+    received = []
+    async def stream(user, cid, text, cancel, **kwargs):
+        received.append((text, kwargs.get('desktop_mode')))
+        yield {'type': 'status', 'status': 'complete', 'content': 'OK'}
+    monkeypatch.setattr(chat_service, 'stream_chat', stream)
+    headers = claim(client, browser())
+    headers['X-Kbot-Mode'] = mode
+    response = client.post('/api/voice/chat', headers=headers,
+                           json={'message': 'Can you see this?', 'request_id': 'f'*32})
+    assert response.status_code == 200
+    assert received == [('Can you see this?', None if mode == 'untrusted' else mode)]
+    assert bool(chat_service.desktop_voice_context(mode)) == (mode != 'untrusted')

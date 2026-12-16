@@ -22,6 +22,8 @@ export function render(root, { mode, invoke, listen }) {
     wake_start: 'loading the wake-word model',
     mic_start: 'opening the microphone',
   };
+  const modes = { chat: 'Chat only', review: 'Skydive · Review only', control: 'Skydive · PC control on' };
+  const ended = phase => ['off', 'error'].includes(phase) || phase.endsWith('_error');
   const states = {
     audio_error: 'Could not load audio libraries. Restart Kbot and try again.',
     off: 'Background voice off', connecting: 'Connecting…', listening: 'Listening for Kyrex',
@@ -40,7 +42,7 @@ export function render(root, { mode, invoke, listen }) {
   };
   for (const [code, label] of Object.entries(startup)) {
     if (code !== 'connecting') states[code] = label[0].toUpperCase() + label.slice(1) + '…';
-    states[code + '_timeout_error'] = 'Voice timed out while ' + label + '. Select Start listening to retry.';
+    states[code + '_timeout_error'] = 'Voice timed out while ' + label + '. Choose a voice mode to retry.';
   }
   if (mode === 'launcher') {
     root.innerHTML = `<button class="orb" aria-label="Talk to Kbot" aria-description="Click to chat. Hold to read notifications. Drag to move. Press N for notifications." aria-keyshortcuts="N" title="Kbot · click to chat, hold for notifications, drag to move, right-click for settings"><span class="mascot" aria-hidden="true">
@@ -57,10 +59,14 @@ export function render(root, { mode, invoke, listen }) {
     </span><span class="badge" hidden></span></button>`;
     const orb = root.querySelector('.orb');
     const title = orb.title;
+    subscribe('native-mode', mode => {
+      if (Object.hasOwn(modes, mode)) orb.dataset.mode = mode;
+    }).catch(report);
     subscribe('native-voice', phase => {
       if (!Object.hasOwn(states, phase)) return;
+      if (ended(phase)) delete orb.dataset.mode;
       orb.dataset.voice = phase;
-      orb.title = phase === 'off' ? title : states[phase] + ' · Right-click for settings';
+      orb.title = phase === 'off' ? title : (modes[orb.dataset.mode] ? modes[orb.dataset.mode] + ' · ' : '') + states[phase] + ' · Right-click for settings';
     }).catch(report);
     subscribe('companion-phase', phase => {
       if (['idle', 'listening', 'thinking', 'replying', 'speaking'].includes(phase)) orb.dataset.phase = phase;
@@ -128,11 +134,12 @@ export function render(root, { mode, invoke, listen }) {
       <p class="status" id="account">Checking connection…</p>
       <div class="actions"><button class="primary" id="chat">Open Chat</button><button id="notifications">Notifications</button><button id="signin">Sign in</button></div>
       <section class="voice-box">
-        <strong>Background voice</strong>
+        <strong id="voice-mode" aria-live="polite">Background voice</strong>
         <p id="voice-state" aria-live="polite">Background voice off</p>
-        <small>Listen for “Kyrex” on this PC while Chat is hidden. Starting moves listening here from other devices. Wake audio stays local. Commands go to your speech provider. Review each window before sharing.</small>
-        <label class="option"><input id="desktop-actions" type="checkbox"><span>Control this PC for this listening session<small>Choose before Start. Open Notepad or Calculator, close the foreground Notepad window, press Calculator buttons, resize the active window, or review dictation before inserting it. Stop turns control off.</small></span></label>
-        <div class="actions"><button id="wake" class="primary">Start listening</button><button id="silence">Stop</button></div>
+        <div class="actions"><button id="wake" class="primary">Chat only</button><button id="skydive">Start Skydive</button><button id="silence">Stop</button></div>
+        <small>Chat only starts voice without screen access or PC control. Skydive lets you review a window before sharing it. Stop to switch modes.</small>
+        <label class="option"><input id="desktop-actions" type="checkbox"><span>Allow PC control in Skydive<small>Optional for this session. Open Calculator or Notepad, close the foreground Notepad window, press Calculator buttons, resize windows or review dictation. Stop turns control off.</small></span></label>
+        <small>Both modes listen for “Kyrex” while Chat is hidden. Starting moves listening here. Wake audio stays local. Commands go to your speech provider.</small>
       </section>
       <label class="option"><input type="checkbox" id="roaming"><span>Fly around<small>Flights, sleepy breaks and the occasional rocket mishap. He stays put during chats and while you hover. Windows reduced motion keeps him still.</small></span></label>
       <label class="option"><input type="checkbox" id="pinned"><span>Keep Chat on top<small>The floating icon always stays on top.</small></span></label>
@@ -143,15 +150,28 @@ export function render(root, { mode, invoke, listen }) {
       <p><small>Drag the icon to move it. Right-click the tray icon to hide it or quit. Closing Chat hides its panel; accepted tasks keep running. Background voice stays on until stopped or you quit.</small></p>
     </main>`;
     const status = root.querySelector('[role="status"]');
+    const modeLabel = root.querySelector('#voice-mode');
+    const control = root.querySelector('#desktop-actions');
+    const chatOnly = root.querySelector('#wake');
+    const skydive = root.querySelector('#skydive');
+    subscribe('native-mode', mode => {
+      if (!Object.hasOwn(modes, mode)) return;
+      modeLabel.textContent = modes[mode];
+      control.checked = mode === 'control';
+    }).catch(report);
     subscribe('native-voice', phase => {
       if (!Object.hasOwn(states, phase)) return;
-      const control = root.querySelector('#desktop-actions');
-      control.disabled = !['off', 'error'].includes(phase) && !phase.endsWith('_error');
-      if (!control.disabled) control.checked = false;
+      control.disabled = chatOnly.disabled = skydive.disabled = !ended(phase);
+      if (ended(phase)) {
+        control.checked = false;
+        modeLabel.textContent = 'Background voice';
+      }
       root.querySelector('#voice-state').textContent = states[phase];
     }).catch(report);
-    for (const [id, enabled] of [['wake', true], ['silence', false]]) {
-      root.querySelector('#' + id).onclick = () => invoke('background_voice', { enabled, control: enabled && root.querySelector('#desktop-actions').checked }).catch(report);
+    for (const id of ['wake', 'skydive', 'silence']) {
+      root.querySelector('#' + id).onclick = () => invoke('background_voice', {
+        enabled: id !== 'silence', skydive: id === 'skydive', control: id === 'skydive' && control.checked,
+      }).catch(report);
     }
     const refresh = value => {
       root.querySelector('#account').textContent = value.account;

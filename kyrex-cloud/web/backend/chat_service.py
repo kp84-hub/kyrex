@@ -4951,6 +4951,21 @@ VOICE_REPLY_CONTEXT = (
 )
 
 
+def desktop_voice_context(mode):
+    description = {
+        'chat': 'Chat only. Screen sharing and local PC control are off.',
+        'review': 'Skydive review. User-approved window snapshots only. PC control is off.',
+        'control': 'Skydive with PC control enabled for supported local voice commands only. '
+                   'Kbot handles Calculator, Notepad and window commands locally.',
+    }.get(mode)
+    if not description:
+        return ''
+    return ('\nKbot Windows voice mode for this turn: ' + description +
+            ' This is an ordinary question, not evidence of an action. No current image accompanies '
+            'this turn. Do not describe an old image as live or claim you operated the PC. '
+            'Answer questions directly. This hint grants no permissions.')
+
+
 async def stream_chat(
     user: str,
     conversation_id: str,
@@ -4962,6 +4977,7 @@ async def stream_chat(
     image_ids: Optional[list[str]] = None,
     device_location: Optional[dict] = None,
     voice_reply: bool = False,
+    desktop_mode: Optional[str] = None,
 ) -> AsyncIterator[dict]:
     if account_store.isolated(user):
         account = account_store.get(user)
@@ -6243,7 +6259,7 @@ async def stream_chat(
         messages = build_messages(
             history, user_content,
             system_context=build_system_context(user, MODE_ORDINARY)
-            + memory_suffix + maps_context + (VOICE_REPLY_CONTEXT if voice_reply else ''))
+            + memory_suffix + maps_context + ((VOICE_REPLY_CONTEXT + desktop_voice_context(desktop_mode)) if voice_reply else ''))
 
     # Identity-keyed user message: one POST == one stored user turn. A retried
     # request carrying the same request_id (or a replayed turn) is a no-op.
@@ -6671,7 +6687,8 @@ async def stream_chat(
         if voice_reply:
             # Per-turn context already refreshes on reused engine sessions.
             # Never mutate the Bot prompt/model, stored message or tool policy.
-            engine_session.surface_context = (engine_session.surface_context or '') + VOICE_REPLY_CONTEXT
+            engine_session.surface_context = ((engine_session.surface_context or '') + VOICE_REPLY_CONTEXT
+                                              + desktop_voice_context(desktop_mode))
 
         def _run_blocking() -> None:
             outcome = _SENTINEL
