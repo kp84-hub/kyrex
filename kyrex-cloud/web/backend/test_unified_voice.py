@@ -933,3 +933,45 @@ def test_desktop_mode_is_fixed_per_turn_context(client, monkeypatch, mode):
     assert response.status_code == 200
     assert received == [('Can you see this?', None if mode == 'untrusted' else mode)]
     assert bool(chat_service.desktop_voice_context(mode)) == (mode != 'untrusted')
+
+
+@pytest.mark.parametrize('mode', ['chat', 'review', 'control', 'untrusted'])
+def test_voice_through_installed_stream_wrappers(client, monkeypatch, mode):
+    import budget_bank_chat
+    import jev_stream_router as jev
+
+    calls = []
+    async def connected_stream_chat(*args, **kwargs):
+        calls.append((kwargs['voice_reply'], kwargs.get('desktop_mode')))
+        yield {'type': 'status', 'status': 'complete', 'content': 'Ready'}
+
+    # Exercise both explicit signatures, including functools.wraps. Keep the
+    # model and the private budget store outside this HTTP integration test.
+    chat = SimpleNamespace(stream_chat=connected_stream_chat, get_conversation=lambda *_: {})
+    dev = SimpleNamespace(**{name: lambda *_: False for name in (
+        'is_writable_bot_policy', 'browser_route_ready', 'gmail_route_ready', 'email_calendar_route_ready')})
+    monkeypatch.setattr(jev, '_installed', False)
+    jev.install(chat, dev)
+    budget_bank_chat.install(chat)
+    monkeypatch.setattr(chat_service, 'stream_chat', chat.stream_chat)
+    headers = {**claim(client, browser()), 'X-Kbot-Mode': mode}
+    response = client.post('/api/voice/chat', headers=headers,
+                           json={'message': 'Tell me a story', 'request_id': '1'*32})
+    assert 'Ready' in response.text
+    assert calls == [(True, None if mode == 'untrusted' else mode)]
+
+
+def test_voice_dispatch_failure_releases_turn_without_replay(client, monkeypatch):
+    calls = []
+    def broken(*args, **kwargs):
+        calls.append(kwargs['request_id'])
+        raise TypeError('private dispatch detail')
+    monkeypatch.setattr(chat_service, 'stream_chat', broken)
+    headers = {**claim(client, browser()), 'X-Kbot-Mode': 'chat'}
+    response = client.post('/api/voice/chat', headers=headers,
+                           json={'message': 'Tell me a story', 'request_id': '2'*32})
+    assert 'private dispatch detail' not in response.text
+    assert '"error"' in response.text
+    assert calls == ['2'*32]
+    assert '2'*32 not in chat_api._active_streams
+    claim(client, browser(identity='b'*32))

@@ -109,7 +109,7 @@ def install(chat):
     @functools.wraps(original)
     async def private_stream(user, conversation_id, user_content, cancel_event=None,
             workspace_id=None, request_id=None, fitness_read_only=False,
-            image_ids=None, device_location=None, voice_reply=False):
+            image_ids=None, device_location=None, voice_reply=False, desktop_mode=None):
         # Managed/new-account chat may not have created a conversation yet.
         conv = chat.get_conversation(user, conversation_id) if conversation_id else None
         if not image_ids and not fitness_read_only and _OPEN.fullmatch(
@@ -139,6 +139,8 @@ def install(chat):
         kwargs = {'cancel_event': cancel_event, 'request_id': request_id,
             'fitness_read_only': fitness_read_only, 'image_ids': image_ids, 'device_location': device_location}
         if voice_reply: kwargs['voice_reply'] = True
+        if voice_reply and desktop_mode in ('chat', 'review', 'control'):
+            kwargs['desktop_mode'] = desktop_mode
         if workspace_id is not None: kwargs['workspace_id'] = workspace_id
         async for frame in original(user, conversation_id, user_content, **kwargs):
             yield frame

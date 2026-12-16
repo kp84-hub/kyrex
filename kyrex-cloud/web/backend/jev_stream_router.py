@@ -1027,6 +1027,7 @@ def install(chat_service, dev_bot) -> None:
         image_ids=None,
         device_location=None,
         voice_reply=False,
+        desktop_mode=None,
     ):
         route_hint = None
         bot_target_hint = None
@@ -1142,6 +1143,8 @@ def install(chat_service, dev_bot) -> None:
                 kwargs['device_location'] = device_location
             if voice_reply:
                 kwargs['voice_reply'] = True
+                if desktop_mode in ('chat', 'review', 'control'):
+                    kwargs['desktop_mode'] = desktop_mode
             if workspace_id is not None:
                 kwargs["workspace_id"] = workspace_id
             agen = original_stream_chat(

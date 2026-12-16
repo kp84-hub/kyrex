@@ -96,3 +96,40 @@ def test_busy_response_is_distinct_and_does_not_resend():
     response.close.assert_called_once()
     transport.request.assert_called_once()
     assert not client.lease
+
+
+def test_terminal_failure_returns_to_wake_without_replay(monkeypatch):
+    import threading
+    from unittest.mock import Mock, MagicMock
+    import companion
+    import sounddevice
+    from client import VoiceReplyFailed
+
+    session = DesktopSession('https://example.org', 'test')
+    client = Mock()
+    session.connect = lambda _: client
+    client.json.side_effect = [{'configured': True}, {'text': 'Tell me a story'},
+                               {'engine': 'device', 'follow_up_seconds': 15}]
+    client.ask.side_effect = VoiceReplyFailed('private detail')
+    stopped = threading.Event()
+    wake_events = []
+    def update(message=None, **extra):
+        if message == 'Listening for Kyrex':
+            wake_events.append(message)
+            if len(wake_events) == 2:
+                stopped.set()
+    mic = MagicMock()
+    mic.__enter__.return_value.read.return_value = (bytes(3200), False)
+    monkeypatch.setattr(sounddevice, 'RawInputStream', lambda **kw: mic)
+    monkeypatch.setattr(companion, 'spotter', lambda: Mock(is_ready=lambda _: False))
+    controller = companion.Controller(update, session)
+    controller.heartbeat = lambda *_: None
+    controller.record_command = Mock(return_value=[bytes(3200)])
+    controller.speak_device = Mock()
+    controller.run(True, stopped)
+    assert len(wake_events) == 2
+    client.claim.assert_called_once()
+    client.ask.assert_called_once()
+    controller.record_command.assert_called_once()
+    controller.speak_device.assert_called_once()
+    assert 'Check Chat' in controller.speak_device.call_args.args[0]

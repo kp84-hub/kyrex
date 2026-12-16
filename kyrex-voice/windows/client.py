@@ -12,6 +12,10 @@ class VoiceError(ValueError):
     pass
 
 
+class VoiceReplyFailed(VoiceError):
+    """Explicit terminal SSE error, distinct from an ambiguous disconnect."""
+
+
 class VoiceTurnBusy(VoiceError):
     """An existing voice command still owns the reservation."""
 
@@ -145,7 +149,7 @@ class Client:
                 if event.get('type') == 'approval_request':
                     reply = 'This needs your approval. Open your voice chat in Kyrex to review it.'
                 if event.get('type') == 'error':
-                    raise VoiceError('Kyrex reported an error. Check voice chat before repeating the request.')
+                    raise VoiceReplyFailed('Kyrex reported an error. Check voice chat before repeating the request.')
             if not reply:
                 raise VoiceError('The connection ended. Check voice chat before repeating the request.')
             return reply
