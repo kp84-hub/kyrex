@@ -817,7 +817,12 @@ pub fn run() {
                     passed &= chat.is_visible().unwrap_or(false);
                     show_settings_window(&handle);
                     passed &= settings.is_visible().unwrap_or(false);
-                    passed &= handle.webview_windows().len() == 3;
+                    let expected_windows = || {
+                        let windows = handle.webview_windows();
+                        windows.len() == 4 && ["chat", "settings", "launcher", "speech"].iter().all(|label| windows.contains_key(*label))
+                    };
+                    passed &= expected_windows();
+                    passed &= handle.get_webview_window("speech").is_some_and(|w| matches!(w.is_visible(), Ok(false)));
                     tokio::time::sleep(Duration::from_secs(1)).await;
                     let (tx, rx) = std::sync::mpsc::channel();
                     let _ = settings.eval_with_callback("document.querySelector('#account')?.textContent || ''", move |value| { let _ = tx.send(value); });
@@ -835,7 +840,7 @@ pub fn run() {
                     let _ = chat.eval(format!("const draft=document.createElement('textarea');draft.id='smoke-draft';draft.value='keep this unsent';const link=document.createElement('a');link.href={href};link.target='_blank';link.rel='noopener noreferrer';document.body.append(draft,link);link.click();"));
                     tokio::time::sleep(Duration::from_millis(500)).await;
                     passed &= *handle.state::<SmokeLinks>().inner().0.lock().unwrap() == vec![full_chat];
-                    passed &= chat.url().is_ok_and(|url| url.as_str() == "about:blank") && handle.webview_windows().len() == 3;
+                    passed &= chat.url().is_ok_and(|url| url.as_str() == "about:blank") && expected_windows();
                     let (tx, rx) = std::sync::mpsc::channel();
                     let _ = chat.eval_with_callback("document.querySelector('#smoke-draft')?.value === 'keep this unsent'", move |value| { let _ = tx.send(value); });
                     passed &= rx.recv_timeout(Duration::from_secs(5)).is_ok_and(|value| value == "true");
@@ -858,7 +863,7 @@ pub fn run() {
                         hide_chat(&handle);
                         show_chat(&handle, false);
                         passed &= handle.state::<AppState>().preferences.lock().unwrap().bubble_size == size;
-                        passed &= chat.url().is_ok_and(|url| url.as_str() == "about:blank") && handle.webview_windows().len() == 3;
+                        passed &= chat.url().is_ok_and(|url| url.as_str() == "about:blank") && expected_windows();
                         let (tx, rx) = std::sync::mpsc::channel();
                         let _ = chat.eval_with_callback("document.querySelector('#smoke-draft')?.value === 'keep this unsent'", move |value| { let _ = tx.send(value); });
                         passed &= rx.recv_timeout(Duration::from_secs(5)).is_ok_and(|value| value == "true");
