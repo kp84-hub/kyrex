@@ -39,7 +39,16 @@ nano automation/jev-router.env
 Set the existing `TYPESAFE_API_KEY` and paste a freshly generated value as
 `KYREX_JEV_ROUTER_TOKEN` in `automation/jev-router.env`. Keep this file
 separate from `automation.env` so the Email Watcher never receives the Jev key.
-Then start the sidecar:
+The gateway requests `jev-1.16.0` by default. To override it, set
+`KYREX_JEV_MODEL` in the gateway's `automation/jev-router.env`. To restore
+rolling updates, use `jev-latest`. Recreate the gateway after changes.
+Railway's model setting applies only to direct calls.
+After a routing decision, look for `[jev] source=typesafe` on OVH and
+`[jev] source=remote` on Railway. Each reports the requested and returned
+models, optional provider version and elapsed milliseconds. An older gateway
+may omit the requested model. An unknown version does not confirm a build.
+
+Start the sidecar with
 
 ```sh
 docker compose -f automation/docker-compose.jev.yml up -d --build

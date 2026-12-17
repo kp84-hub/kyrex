@@ -13,13 +13,32 @@ secret. The key is never logged, returned, or embedded in exceptions.
 from __future__ import annotations
 
 import os
+import re
+import sys
 import time
 from typing import Any
 
 import requests
 
 SYSTEMONE_URL = "https://api.typesafe.ai/v1/systemone"
-DEFAULT_MODEL = "jev-latest"
+DEFAULT_MODEL = "jev-1.16.0"
+_MODEL_ID = re.compile(r"jev-(?:latest|[0-9]{1,3}(?:[.][0-9]{1,3}){1,3}(?:-[0-9]{8})?)")
+
+
+def log_decision(result: dict, started: float, *, requested: str | None = None) -> None:
+    """Only bounded model identifiers and elapsed time may reach diagnostics."""
+    def label(value):
+        return value if isinstance(value, str) and _MODEL_ID.fullmatch(value) else "unknown"
+
+    source = "remote" if requested is None else "typesafe"
+    if requested is None:
+        requested = result.get("requested_model")
+    elapsed = round((time.monotonic() - started) * 1000)
+    print(f"[jev] source={source} requested={label(requested)} "
+          f"returned={label(result.get('model'))} version={label(result.get('model_version'))} "
+          f"elapsed_ms={elapsed}", file=sys.stderr, flush=True)
+
+
 DEFAULT_TIMEOUT = 30.0
 MAX_RETRIES = 3          # total attempts for retryable statuses
 BASE_DELAY = 0.5         # seconds; bounded exponential backoff for 429/529
@@ -54,13 +73,17 @@ class JevClient:
         self,
         api_key: str | None = None,
         base_url: str = SYSTEMONE_URL,
-        model: str = DEFAULT_MODEL,
+        model: str | None = None,
         timeout: float = DEFAULT_TIMEOUT,
         transport=None,
         sleep=time.sleep,
     ):
         self._api_key = api_key if api_key is not None else _get_api_key()
         self._base_url = base_url
+        if model is None:
+            model = os.environ.get("KYREX_JEV_MODEL", "").strip() or DEFAULT_MODEL
+            if not _MODEL_ID.fullmatch(model):
+                raise JevError("Invalid KYREX_JEV_MODEL")
         self._model = model
         self._timeout = timeout
         self._transport = transport
@@ -101,6 +124,7 @@ class JevClient:
         """
         if not isinstance(questions, dict) or not questions:
             raise JevError("questions must be a non-empty map")
+        started = time.monotonic()
         payload = {"state": state, "model": self._model, "questions": questions}
 
         try:
@@ -130,7 +154,11 @@ class JevClient:
             body = resp.json()
         except ValueError as e:
             raise JevError("Jev returned a non-JSON response") from e
-        return _parse_result(body)
+        result = _parse_result(body)
+        if isinstance(self._model, str) and _MODEL_ID.fullmatch(self._model):
+            result["requested_model"] = self._model
+        log_decision(result, started, requested=self._model)
+        return result
 
 
 def _parse_result(body: Any) -> dict:
@@ -148,7 +176,11 @@ def _parse_result(body: Any) -> dict:
     usage = body.get("usage")
     if usage is not None and not isinstance(usage, dict):
         raise JevError("Jev response 'usage' must be an object")
-    return {"model": model, "answers": answers, "usage": usage or {}}
+    result = {"model": model, "answers": answers, "usage": usage or {}}
+    version = body.get("model_version")
+    if isinstance(version, str) and _MODEL_ID.fullmatch(version):
+        result["model_version"] = version
+    return result
 
 
 def _validate_answer(name: str, ans: Any) -> None:

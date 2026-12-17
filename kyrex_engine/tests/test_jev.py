@@ -133,11 +133,12 @@ def test_bearer_auth_and_url():
     assert calls[0]["url"] == "https://api.typesafe.ai/v1/systemone"
 
 
-def test_default_model_jev_latest():
+def test_default_model_pinned(monkeypatch):
+    monkeypatch.delenv("KYREX_JEV_MODEL", raising=False)
     calls = []
     c = JevClient(api_key="k", transport=make_transport([FakeResponse(200, CHOICE_BODY)], calls))
     c.decide("s", {"risk": RISK_QUESTION})
-    assert calls[0]["payload"]["model"] == "jev-latest"
+    assert calls[0]["payload"]["model"] == "jev-1.16.0"
 
 
 def test_state_string_preserved():
@@ -426,3 +427,30 @@ def test_live_smoke_risk_question():
     rendered = format_decision(result, "risk")
     key = os.environ["TYPESAFE_API_KEY"]
     assert key not in rendered
+
+
+def test_model_override_and_redacted_diagnostics(monkeypatch, capsys):
+    monkeypatch.setenv("KYREX_JEV_MODEL", " jev-latest ")
+    calls = []
+    body = dict(CHOICE_BODY, model="jev-1.16.0", model_version="jev-1.16-20261216")
+    c = JevClient(api_key="secret-key", transport=make_transport([FakeResponse(200, body)], calls))
+    result = c.decide("private request", {"risk": RISK_QUESTION})
+    assert calls[0]["payload"]["model"] == "jev-latest"
+    assert result["requested_model"] == "jev-latest"
+    assert result["model_version"] == body["model_version"]
+    log = capsys.readouterr().err
+    assert "requested=jev-latest returned=jev-1.16.0 version=jev-1.16-20261216 elapsed_ms=" in log
+    assert "secret-key" not in log and "private request" not in log
+
+
+def test_bad_override_and_untrusted_model_labels(monkeypatch, capsys):
+    monkeypatch.setenv("KYREX_JEV_MODEL", "bad value")
+    with pytest.raises(JevError, match="Invalid KYREX_JEV_MODEL"):
+        JevClient(api_key="k")
+    body = dict(CHOICE_BODY, model="private\nforged", model_version="private")
+    calls = []
+    c = JevClient(api_key="k", model="jev-1.16.0", transport=make_transport([FakeResponse(200, body)], calls))
+    assert "model_version" not in c.decide("private", {"risk": RISK_QUESTION})
+    log = capsys.readouterr().err
+    assert "private" not in log and "forged" not in log
+    assert "returned=unknown version=unknown" in log

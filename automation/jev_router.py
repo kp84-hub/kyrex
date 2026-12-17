@@ -72,7 +72,6 @@ def make_handler(secret: str, client=None):
                 if not isinstance(payload, dict):
                     raise ValueError
                 result = decision_client.decide(payload.get("state"), payload.get("questions"))
-                print("[jev-router] decision completed", flush=True)
                 raw = json.dumps(result, separators=(",", ":")).encode("utf-8")
                 if len(raw) > MAX_RESPONSE:
                     self._send(502, {"error": "invalid_jev_response"})
