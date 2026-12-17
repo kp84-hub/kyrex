@@ -28,6 +28,11 @@ KEYS.update(plus='plusButton', minus='minusButton', times='multiplyButton',
 def parse(text):
     phrase = re.sub(r'^(?:kyrex[, ]+)?(?:please |can you |could you )?', '', text.strip(), flags=re.I)
     short = ' '.join(phrase.casefold().rstrip('?.!').split())
+    # Recover joined speech tokens only for complete, supported commands.
+    # Keep dictation, questions, negations and close requests untouched.
+    short = re.sub(r'^(open|maximize|minimize|restore)(?=note ?pad|calculator)', r'\1 ', short)
+    if re.fullmatch(r'open ?noped(?: please)?', short):
+        return Action('open', 'notepad')
     match = re.fullmatch(r'(?:open(?: up)?|launch|start) (?:(?:the|my|windows) )?(notepad|note pad|calculator|calc)(?: app)?(?: please)?', short)
     if match:
         return Action('open', 'calculator' if match[1] in ('calc', 'calculator') else 'notepad')

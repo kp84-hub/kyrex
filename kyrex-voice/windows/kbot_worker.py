@@ -7,7 +7,7 @@ import threading
 import uuid
 
 from client import Client, checked_origin
-from companion import Controller, spotter
+from companion import CONTROL_HELP, Controller, spotter
 import desktop_actions
 import screen_review
 
@@ -25,6 +25,10 @@ class DesktopSession:
             return 'Chat only is on. Stop listening and select Kbot Control to review your current window.'
         action = desktop_actions.parse(text)
         if not action:
+            if self.desktop_mode and self.controls:
+                if screen_review.requested(text):
+                    return 'For a shared window review, stop PC control and choose Review only.'
+                return CONTROL_HELP
             return NotImplemented
         if not (self.desktop_mode and self.controls):
             return 'To use desktop controls, stop listening, enable PC actions and select Kbot Control.'

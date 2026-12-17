@@ -19,6 +19,8 @@ import screen_review
 from client import Client, VoiceError, VoiceConnectionUnavailable, VoiceTurnBusy, VoiceReplyFailed, command_wav
 
 VERSION = '0.7'
+CONTROL_HELP = ('Kbot Control is on. I didn’t recognize that PC command. '
+                'Try “Open Notepad” or “Maximize this window.”')
 
 
 def protect(data, decrypt=False):
@@ -219,6 +221,10 @@ class Controller:
                 if desktop:
                     reply = desktop(text, client, stopped,
                         lambda: connection.healthy.is_set() and connection.epoch == epoch, self.update)
+                # The active PC session owns every turn, including follow-ups.
+                # No unhandled command may enter either remote conversation path.
+                if reply is NotImplemented and getattr(self.account, 'controls', False) is True:
+                    reply = CONTROL_HELP
                 failed_turn = False
                 try:
                     if reply is NotImplemented and screen_review.requested(text):

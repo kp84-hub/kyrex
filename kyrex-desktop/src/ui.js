@@ -134,13 +134,14 @@ export function render(root, { mode, invoke, listen }) {
     root.innerHTML = `<main class="settings-panel">
       <header class="brand"><img src="/companion.png" alt=""><div><p class="eyebrow">YOUR DESKTOP COMPANION</p><h1>Kbot, close at hand.</h1></div></header>
       <p>Click Kbot to chat. Hold him briefly to read notifications, or focus him and press N. Drag him to park for 30 seconds. Hover to wake him or catch him mid-flight.</p>
+      <small id="build"></small>
       <p class="status" id="account">Checking connection…</p>
       <div class="actions"><button class="primary" id="chat">Open Chat</button><button id="notifications">Notifications</button><button id="signin">Sign in</button></div>
       <section class="voice-box">
         <strong id="voice-mode" aria-live="polite">Background voice</strong>
         <p id="voice-state" aria-live="polite">Background voice off</p>
         <div class="actions"><button id="wake" class="primary">Chat only</button><button id="desktop">Kbot Control</button><button id="silence">Stop</button></div>
-        <small>Chat only starts voice without screen access or PC control. Kbot Control lets you review a window before sharing it. Stop to switch modes.</small>
+        <small>PC control sends voice commands to Kbot only. Choose Review only to share a window or Chat only for conversation. Stop to switch modes.</small>
         <label class="option"><input id="desktop-actions" type="checkbox"><span>Allow PC actions for this session<small>Optional for this session. Open Calculator or Notepad, close the foreground Notepad window, press Calculator buttons, resize windows or review dictation. Stop turns control off.</small></span></label>
         <small>Both modes listen for “Kyrex” while Chat is hidden. Starting moves listening here. Wake audio stays local. Commands go to your speech provider.</small>
       </section>
@@ -181,6 +182,8 @@ export function render(root, { mode, invoke, listen }) {
     }
     const refresh = value => {
       root.querySelector('#account').textContent = value.account;
+      root.querySelector('#build').textContent = /^[a-f0-9]{40}$/i.test(value.build)
+        ? 'Desktop build · ' + value.build.slice(0, 8) : 'Local desktop build';
       if (value.account.startsWith('Signed in') && status.textContent.startsWith('Finish signing in')) status.textContent = '';
       root.querySelector('#pinned').checked = value.pinned;
       root.querySelector('#autostart').checked = value.autostart;
