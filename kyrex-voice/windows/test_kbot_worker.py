@@ -133,3 +133,20 @@ def test_terminal_failure_returns_to_wake_without_replay(monkeypatch):
     controller.record_command.assert_called_once()
     controller.speak_device.assert_called_once()
     assert 'Check Chat' in controller.speak_device.call_args.args[0]
+
+
+def test_conversational_notepad_request_stays_local(monkeypatch):
+    import desktop_actions
+    from unittest.mock import Mock
+    session = DesktopSession('https://example.org', 'test')
+    run = Mock(return_value='Window maximized.')
+    monkeypatch.setattr(desktop_actions, 'run', run)
+    text = 'On my PC, I want you to maximize the notepad.'
+    for session.desktop_mode, session.controls in [(False, False), (True, False), (False, True)]:
+        assert 'enable' in session.desktop(text, None, None, None, None)
+    run.assert_not_called()
+    session.desktop_mode = session.controls = True
+    assert session.desktop(text, None, None, None, None) == 'Window maximized.'
+    assert run.call_args.args[0] == desktop_actions.Action('window', 'maximize', 'notepad')
+    assert session.desktop('How do I maximize Notepad?', None, None, None, None) is NotImplemented
+    run.assert_called_once()

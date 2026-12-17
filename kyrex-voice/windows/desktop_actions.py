@@ -15,6 +15,7 @@ from screen_review import Review
 class Action:
     kind: str
     value: str
+    app: str = ""
 
 
 APPS = {'notepad': 'notepad.exe', 'calculator': 'calc.exe'}
@@ -32,9 +33,21 @@ def parse(text):
         return Action('open', 'calculator' if match[1] in ('calc', 'calculator') else 'notepad')
     if re.fullmatch(r'(?:close|exit|quit) (?:the )?note ?pad(?: window)?', short):
         return Action('close', 'notepad')
-    match = re.fullmatch(r'(minimize|maximize|restore) (?:this|the|my|the active) window', short)
+    # Anchor the whole request. Never extract a command from a question,
+    # negation, quoted example, or dictation payload.
+    location = r'on (?:my|this|the) (?:pc|computer|desktop)'
+    request = r"(?:i (?:want|need) you to|i(?:'|’)d like you to|(?:can|could|would) you)"
+    match = re.fullmatch(
+        rf'(?:{location},? )?(?:{request} )?(?:please,? )?'
+        r'(minimize|maximize|restore) '
+        r'(?:(?:this|the|my|the active|the current) window|'
+        r'(?:(?:the|my|windows) )?(note ?pad|calculator|calc)(?: app)?(?: window)?)'
+        rf'(?: {location})?(?:,? please)?', short)
     if match:
-        return Action('window', match[1])
+        app = match[2] or ''
+        if app:
+            app = 'calculator' if app in ('calculator', 'calc') else 'notepad'
+        return Action('window', match[1], app)
     match = re.fullmatch(r'(?:press|click|tap) (\w+) (?:in|on) (?:the )?calculator', short)
     if match and match[1] in KEYS:
         return Action('button', KEYS[match[1]])
@@ -190,10 +203,53 @@ class Windows:
         self.ui.EnumChildWindows(w.HWND(identity[0]), inspect, 0)
         return found and self.foreground() == identity[0]
 
+    def notepad_window(self):
+        # Prefer a focused document. Otherwise require one unambiguous main
+        # window, including a minimized one. Never match a document by title.
+        def identify(hwnd):
+            if not hwnd:
+                return None
+            handle = w.HWND(hwnd)
+            name = c.create_unicode_buffer(100)
+            self.ui.GetClassNameW(handle, name, len(name))
+            if (name.value.casefold() != 'notepad' or not self.ui.IsWindowVisible(handle)
+                    or not self.ui.IsWindowEnabled(handle)):
+                return None
+            pid = w.DWORD()
+            thread = self.ui.GetWindowThreadProcessId(handle, c.byref(pid))
+            if thread and self.process(pid.value) == 'notepad.exe':
+                return hwnd, pid.value, thread
+            return None
+
+        active = identify(self.foreground())
+        if active:
+            return active
+        matches = []
+
+        @c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+        def inspect(hwnd, _):
+            try:
+                candidate = identify(hwnd)
+                if candidate:
+                    matches.append(candidate)
+                return len(matches) < 2
+            except Exception:
+                return False
+
+        if self.ui.EnumWindows(inspect, 0) and len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            raise Unavailable('Which Notepad window? Bring the one you want to the front.')
+        raise Unavailable('Open Notepad or bring its main window to the front first.')
+
     def target(self, action):
         if action.kind == 'open':
             return ()
+        if action.kind == 'window' and action.app == 'notepad':
+            return self.notepad_window()
         identity = self.identity()
+        if action.kind == 'window' and action.app == 'calculator' and not self.calculator_in_front(identity):
+            raise Unavailable('Bring Calculator to the front first.')
         if action.kind == 'close':
             name = c.create_unicode_buffer(100)
             self.ui.GetClassNameW(w.HWND(identity[0]), name, len(name))
@@ -275,7 +331,7 @@ class Windows:
         if action.kind == 'window':
             hwnd = w.HWND(target[0])
             cmd = {'maximize': 3, 'minimize': 6, 'restore': 9}[action.value]
-            if not live() or self.identity() != target:
+            if not live() or self.target(action) != target or not live():
                 return 'Window action cancelled.'
             self.ui.ShowWindowAsync(hwnd, cmd)
             def verified():
@@ -312,7 +368,7 @@ class Windows:
                 raise Unavailable('Open Calculator in standard mode first.')
             before = display.CurrentName
             pattern = button.GetCurrentPattern(10000).QueryInterface(module.IUIAutomationInvokePattern)
-            if not live() or self.identity() != target:
+            if not live() or self.target(action) != target or not live():
                 return 'Calculator action cancelled.'
             pattern.Invoke()
             if wait_for(lambda: display.CurrentName != before, live, .8):

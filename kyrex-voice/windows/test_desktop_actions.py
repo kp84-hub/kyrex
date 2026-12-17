@@ -11,6 +11,46 @@ from desktop_actions import Action, Windows, Unavailable, parse, run
 
 
 class Commands(unittest.TestCase):
+    def test_named_window_requests(self):
+        for text in ('Maximize Notepad', 'Kyrex, can you please maximize the Note Pad window?',
+                     'On my PC, I want you to maximize the notepad.', 'Maximize Notepad on my computer.'):
+            self.assertEqual(parse(text), Action('window', 'maximize', 'notepad'))
+        self.assertEqual(parse('Restore my Notepad'), Action('window', 'restore', 'notepad'))
+        self.assertEqual(parse('Minimize Calculator'), Action('window', 'minimize', 'calculator'))
+        for text in ('Do not maximize Notepad', 'Why did you maximize Notepad?',
+                     'Maximize Notepad and close it', 'I want you to maximize my browser'):
+            self.assertIsNone(parse(text))
+
+    def test_notepad_target_identity_and_ambiguity(self):
+        desktop = Windows.__new__(Windows)
+        ui = desktop.ui = Mock()
+        desktop.foreground = Mock(return_value=1)
+        desktop.process = lambda pid: 'notepad.exe' if pid != 1 else 'other.exe'
+        ui.GetClassNameW.side_effect = lambda h, buf, size: setattr(buf, 'value', 'Notepad')
+        def identify(hwnd, pid):
+            pid._obj.value = hwnd.value
+            return 8
+        ui.GetWindowThreadProcessId.side_effect = identify
+        windows = [1, 2]
+        ui.EnumWindows.side_effect = lambda visit, arg: all(visit(h, arg) for h in windows)
+        ui.IsIconic.return_value = False
+        ui.IsZoomed.return_value = True
+        action = parse('Maximize Notepad')
+        with patch.object(c, 'WINFUNCTYPE', create=True, return_value=lambda fn: fn):
+            target = desktop.target(action)
+            self.assertEqual(target, (2, 2, 8))
+            self.assertEqual(desktop.perform(action, target, lambda: True), 'Window maximized.')
+            self.assertEqual(ui.ShowWindowAsync.call_args.args[0].value, 2)
+            windows.append(3)
+            with self.assertRaisesRegex(Unavailable, 'Which Notepad'):
+                desktop.target(action)
+            desktop.foreground.return_value = 3
+            self.assertEqual(desktop.perform(action, target, lambda: True), 'Window action cancelled.')
+            ui.ShowWindowAsync.assert_called_once()
+            ui.IsWindowEnabled.return_value = False
+            with self.assertRaises(Unavailable):
+                desktop.target(action)
+
     def test_voice(self):
         for phrase, kind, value in [
             ('Kyrex, launch calculator.', 'open', 'calculator'),
