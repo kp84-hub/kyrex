@@ -75,6 +75,10 @@ def accessible_label(item):
     return normalize(item.CurrentName or item.CurrentHelpText)
 
 
+class Ambiguous(TargetError):
+    pass
+
+
 class Missing(TargetError):
     pass
 
@@ -96,12 +100,13 @@ def scope(root, api, page):
     return root
 
 
-def locate(root, api, label, page, live):
+def locate(root, api, label, page, live, *, types=None):
     root = scope(root, api, page)
-    types = (50000, 50005, 50006, 50011, 50019, 50004, 50002, 50007)
+    types = types or (50000, 50005, 50006, 50011, 50019, 50004, 50002, 50007, 50025, 50031)
     condition = api.CreatePropertyCondition(30003, types[0])
     for kind in types[1:]:
         condition = api.CreateOrCondition(condition, api.CreatePropertyCondition(30003, kind))
+    condition = api.CreateAndCondition(condition, api.CreatePropertyCondition(30022, False))
     items = root.FindAll(4, condition)
     if items.Length > 500:
         raise TargetError('There are too many controls here. Narrow the view and try again.')
@@ -113,6 +118,20 @@ def locate(root, api, label, page, live):
         if item.CurrentIsOffscreen or item.CurrentIsPassword:
             continue
         rank = score(label, accessible_label(item))
+        if not rank:
+            for field in ('CurrentHelpText', 'CurrentAutomationId', 'CurrentAriaProperties'):
+                try:
+                    value = getattr(item, field, '')
+                except Exception:
+                    continue
+                if isinstance(value, str) and value:
+                    if field == 'CurrentAriaProperties':
+                        names = re.findall(r'(?:^|;)\s*(?:label|aria-label)=([^;]+)', value, re.I)
+                        value = ' '.join(names)
+                    value = re.sub(r'([a-z])([A-Z])', r'\1 \2', value)
+                    if score(label, normalize(value)):
+                        rank = 1
+                        break
         if not rank:
             continue
         rect = item.CurrentBoundingRectangle
@@ -126,7 +145,7 @@ def locate(root, api, label, page, live):
     best = max(rank for rank, _ in candidates.values())
     matches = [(center, item) for center, (rank, item) in candidates.items() if rank == best]
     if len(matches) != 1:
-        raise TargetError('More than one control matches. Give me a more specific label.')
+        raise Ambiguous('More than one control matches. Give me a more specific label.')
     return matches[0]
 
 

@@ -7,6 +7,8 @@ class Prompt(Review):
         super().__init__(image, '', stopped, valid)
         self.text = text
         self.button = button
+        self.boxes = None
+        self.choice = None
 
     def show(self, root):
         import tkinter as tk
@@ -25,13 +27,26 @@ class Prompt(Review):
                 from PIL import Image, ImageTk
                 import io
                 img = Image.open(io.BytesIO(self.raw))
-                img.thumbnail((min(700, root.winfo_screenwidth()-60),
+                width, height = img.size
+                img.thumbnail((min(1350 if self.boxes else 700, root.winfo_screenwidth()-60),
                                max(100, root.winfo_screenheight()-340)))
                 win.preview = ImageTk.PhotoImage(img)
-                ttk.Label(win, image=win.preview).pack(padx=12, pady=8)
+                panel = tk.Label(win, image=win.preview, bd=0, highlightthickness=0, padx=0, pady=0)
+                panel.pack(padx=12, pady=8)
+                if self.boxes:
+                    def select(event):
+                        index = hit(self.boxes, event.x*width/img.width, event.y*height/img.height)
+                        if index:
+                            self.choice = index
+                            finish(True)
+                        else:
+                            win.bell()
+                    panel.configure(cursor='crosshair')
+                    panel.bind('<ButtonRelease-1>', select)
             ttk.Label(win, text=self.text, wraplength=490).pack(padx=18, pady=14)
             ttk.Button(win, text='Cancel', command=finish).pack(side='left', padx=12, pady=12)
-            ttk.Button(win, text=self.button, command=lambda: finish(True)).pack(side='right', padx=12, pady=12)
+            if self.button:
+                ttk.Button(win, text=self.button, command=lambda: finish(True)).pack(side='right', padx=12, pady=12)
             win.protocol('WM_DELETE_WINDOW', finish)
             win.bind('<Escape>', lambda _: finish())
             def tick():
@@ -50,3 +65,21 @@ def confirm(text, button, image, stopped, valid, update):
     while review.active() and not review.done.wait(.1):
         pass
     return review.done.is_set() and review.active() and review.approved
+
+
+def hit(boxes, x, y):
+    matches = [((r-l)*(b-t), i) for i, (l, t, r, b) in enumerate(boxes, 1)
+               if l <= x < r and t <= y < b]
+    matches.sort()
+    if matches and (len(matches) == 1 or matches[0][0] < matches[1][0]):
+        return matches[0][1]
+
+
+def pick(text, image, boxes, allow_share, stopped, valid, update):
+    review = Prompt(text, 'Analyze window once' if allow_share else None, image, stopped, valid)
+    review.boxes = boxes
+    update('Review the window on your PC.', review=review)
+    while review.active() and not review.done.wait(.1):
+        pass
+    if review.done.is_set() and review.active() and review.approved:
+        return review.choice or ('analyze' if allow_share else None)

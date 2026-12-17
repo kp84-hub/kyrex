@@ -237,17 +237,35 @@ speech playback still use configured voice services.
 The usual speech provider transcribes voice. Only the Windows worker performs
 these commands. Some apps and protected windows can block automation.
 
-### Optional Kbot advice
+### Finding controls and navigating
 
-For natural phrasing outside the local grammar or icons without matching
-labels, configure one running Vision Bot with Groq on the same account.
-Kbot offers to share the instruction or a numbered sheet of small control
-crops. Check the preview for private details before sharing. These requests
-use the desktop voice lease and a separate advice endpoint, with no tools,
-Chat message or screenshot history. Provider processing still applies.
+- “Click on Dot” checks visible controls, accessibility labels, help text,
+  automation IDs and ARIA labels first. A nested icon can use its parent button.
+- If no single label matches, Kbot can show the active window with selectable
+  controls marked in pink. Select inside a rectangle to identify the target
+  locally. Kbot remembers up to 12 picks in memory for this session only.
+  Reuse requires the same window, title, control identity, position and pixels.
+  A click still requires a fresh preview. Stop clears the session.
+- **Analyze window once** sends the pictured window and requested label to
+  the account’s Vision Bot through Kyrex. Check for private details before
+  sharing. The model can only choose a marked control or decline. When
+  uncertain or offline, Kbot offers local selection. Unmarked canvas artwork
+  and controls without a Windows Invoke action remain unsupported for clicks.
+- “Navigate to NC Triangle” tries a visible link or button first. Otherwise
+  Kbot offers a Google search with the exact recognized words for review.
+  “Navigate to NC Triangle on Facebook” offers a Facebook search instead.
+  YouTube search is also supported. Kbot verifies the results address and
+  does not choose a search result for you.
 
-Review proposed plans before running them. Kbot parses every proposed step
-against its local vocabulary and rejects plans longer than five steps.
-A proposed icon number can only select a control from the reviewed sheet.
-No arbitrary coordinates, URLs or executables are accepted. Canvas-only
-artwork without an accessible control rectangle is unsupported.
+### Optional Groq planning
+
+Enable text planning in the floating chooser or settings before starting PC
+actions. It sends unfamiliar PC instructions to the configured Groq Vision
+Bot for this session without a per-command sharing prompt. Leave it unchecked
+to keep planning local. This option never authorizes sharing a window.
+The separate advice endpoint has no tools or Chat history. It requires one
+eligible, running Groq Vision Bot on the account. Provider processing applies.
+
+Kbot checks each suggested step against the local vocabulary and rejects
+plans longer than five steps. Model-proposed launches and window operations
+require plan review. Generic clicks still require separate approval.

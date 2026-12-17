@@ -18,6 +18,7 @@ class DesktopSession:
         self.origin = checked_origin(origin)
         self.session = session
 
+    planning = False
     controls = False
     desktop_mode = False
 
@@ -157,6 +158,7 @@ def main():
     account = DesktopSession(config['origin'], config['session'])
     account.desktop_mode = config.get('desktop') is True
     account.controls = account.desktop_mode and config.get('control') is True
+    account.planning = account.controls and config.get('planning') is True
     if sys.argv[1:] == ['--startup-probe']:
         account.voice_settings = lambda client: {'configured': False}
     print('pipe_ready', flush=True)

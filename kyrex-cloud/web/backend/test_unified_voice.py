@@ -1036,3 +1036,16 @@ def test_kbot_advice_has_no_tools_or_chat_dispatch(client, monkeypatch):
     target['owner'] = 'bob'
     with pytest.raises(HTTPException):
         asyncio.run(kbot_advisor.suggest('alice', 'voice-alice', data))
+
+
+def test_window_advice_only_returns_visible_control_index():
+    import kbot_advisor as advice
+    data = dict(task='scene', text='Dot', count=90, image=base64.b64encode(b'\xff\xd8test\xff\xd9').decode())
+    assert advice.validate(data)[0] == advice.SCENE
+    assert advice.decode({'content':'{"index":55}'}, data) == {'index':55}
+    for content in ('{"index":91}', '{"index":5,"x":100}', '{"index":"2"}', '{"steps":["click"]}'):
+        with pytest.raises(ValueError):
+            advice.decode({'content':content}, data)
+    for change in ({'count':121}, {'task':'icon'}, {'task':'plan'}, {'image':'https://example.org/'}):
+        with pytest.raises(ValueError):
+            advice.validate({**data, **change})

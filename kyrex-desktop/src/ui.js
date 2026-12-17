@@ -142,7 +142,8 @@ export function render(root, { mode, invoke, listen }) {
         <p id="voice-state" aria-live="polite">Background voice off</p>
         <div class="actions"><button id="wake" class="primary">Chat only</button><button id="desktop">Kbot Control</button><button id="silence">Stop</button></div>
         <small>PC control sends voice commands to Kbot only. Choose Review only to share a window or Chat only for conversation. Stop to switch modes.</small>
-        <label class="option"><input id="desktop-actions" type="checkbox"><span>Allow PC actions for this session<small>Open apps and sites, scroll, or point to a control and say “Now click that.” Review each new target before clicking. Sharing icon crops or a planning request with Vision Bot is optional. Stop turns control off.</small></span></label>
+        <label class="option"><input id="desktop-actions" type="checkbox"><span>Allow PC actions for this session<small>Open apps and sites, scroll, or point to a control and say “Now click that.” Review each new target before clicking. You choose whether to share a window preview. Stop turns control off.</small></span></label>
+        <label class="option"><input id="plan-text" type="checkbox" disabled><span>Use Groq text planning for this session<small>Send unfamiliar PC commands to Vision Bot automatically. Images still require review.</small></span></label>
         <small>Both modes listen for “Kyrex” while Chat is hidden. Starting moves listening here. Wake audio stays local. Commands go to your speech provider.</small>
       </section>
       <label class="option"><input type="checkbox" id="roaming"><span>Fly around<small>Flights, sleepy breaks and the occasional rocket mishap. He stays put during chats and while you hover. Windows reduced motion keeps him still.</small></span></label>
@@ -156,6 +157,11 @@ export function render(root, { mode, invoke, listen }) {
     const status = root.querySelector('[role="status"]');
     const modeLabel = root.querySelector('#voice-mode');
     const control = root.querySelector('#desktop-actions');
+    const planning = root.querySelector('#plan-text');
+    control.onchange = () => {
+      planning.disabled = !control.checked || control.disabled;
+      if (!control.checked) planning.checked = false;
+    };
     const chatOnly = root.querySelector('#wake');
     const desktop = root.querySelector('#desktop');
     subscribe('show-kbot-control', () => {
@@ -165,12 +171,15 @@ export function render(root, { mode, invoke, listen }) {
       if (!Object.hasOwn(modes, mode)) return;
       modeLabel.textContent = modes[mode];
       control.checked = mode === 'control';
+      planning.disabled = true;
+      if (!control.checked) planning.checked = false;
     }).catch(report);
     subscribe('native-voice', phase => {
       if (!Object.hasOwn(states, phase)) return;
       control.disabled = chatOnly.disabled = desktop.disabled = !ended(phase);
       if (ended(phase)) {
-        control.checked = false;
+        control.checked = planning.checked = false;
+        planning.disabled = true;
         modeLabel.textContent = 'Background voice';
       }
       root.querySelector('#voice-state').textContent = states[phase];
@@ -178,6 +187,7 @@ export function render(root, { mode, invoke, listen }) {
     for (const id of ['wake', 'desktop', 'silence']) {
       root.querySelector('#' + id).onclick = () => invoke('background_voice', {
         enabled: id !== 'silence', desktop: id === 'desktop', control: id === 'desktop' && control.checked,
+        ...(id === 'desktop' && control.checked && planning.checked ? { planning: true } : {}),
       }).catch(report);
     }
     const refresh = value => {

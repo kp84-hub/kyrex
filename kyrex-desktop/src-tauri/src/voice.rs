@@ -61,6 +61,7 @@ pub async fn background_voice(
     enabled: bool,
     control: bool,
     desktop: bool,
+    planning: Option<bool>,
 ) -> Result<(), String> {
     local_control(&window)?;
     if !enabled {
@@ -93,6 +94,7 @@ pub async fn background_voice(
     let origin = origin.ascii_serialization();
     let data = serde_json::json!({
         "origin": origin, "session": cookie, "control": control, "desktop": desktop,
+        "planning": control && planning.unwrap_or(false),
     });
     // Match the bounded reader in kbot_worker.py, including the newline.
     let frame = format!("{data}\n");

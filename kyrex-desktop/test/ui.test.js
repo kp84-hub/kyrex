@@ -281,3 +281,24 @@ test('settings identify the installed companion commit', async () => {
   assert.equal(f.root.querySelector('#build').textContent, 'Desktop build · 12345678');
   f.dispose();
 });
+
+test('text planning belongs only to the explicitly enabled PC session', async () => {
+  for (const view of ['settings', 'speech']) {
+    const f = fixture(view);
+    await tick();
+    const click = id => f.root.querySelector('#' + id).click();
+    const plan = f.root.querySelector('#plan-text');
+    assert.equal(plan.checked, false);
+    if (view === 'settings') {
+      assert.ok(plan.disabled);
+      click('desktop-actions');
+    } else f.handlers.get('choose-control')({ payload: null });
+    click('plan-text');
+    click(view === 'settings' ? 'desktop' : 'grant');
+    assert.deepEqual(f.calls.at(-1)[1], { enabled: true, desktop: true, control: true, planning: true });
+    f.handlers.get('native-mode')({ payload: 'control' });
+    f.handlers.get('native-voice')({ payload: 'off' });
+    assert.equal(plan.checked, false);
+    f.dispose();
+  }
+});
