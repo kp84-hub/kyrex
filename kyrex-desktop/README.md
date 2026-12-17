@@ -202,8 +202,8 @@ within earshot can speak these commands during the session. Use **Stop** in
 settings or **Stop background listening** in the tray to turn it off.
 
 With an unlocked desktop, say “Kyrex”, wait for the tone, then try these
-commands individually. With PC control active, Kbot handles commands and
-follow-ups locally. Unknown commands stay in Kbot. Switch to Chat only for
+commands. With PC control active, Kbot handles execution and follow-ups
+locally. Unknown commands stay out of regular Chat. Switch to Chat only for
 conversation or Review only for a reviewed screenshot. Transcription and
 speech playback still use configured voice services.
 
@@ -213,9 +213,17 @@ speech playback still use configured voice services.
 - “Move the mouse over to the Dot icon on the ChatGPT page” looks for a
   visible named control on the front browser page. “Hover over Search”
   searches the active window. Kbot uses local Windows accessibility labels
-  and tooltips. It cannot identify unlabeled artwork by appearance. Move
-  your mouse to interrupt. Moving the pointer does not click.
-
+  and tooltips. Move your mouse to interrupt. Moving the pointer does not click.
+- “Now click that” uses the last control found by pointing or scrolling for up to 45 seconds.
+  Review the exact target before choosing **Click once**. Kbot checks the
+  foreground window, control identity and nearby pixels again. Only controls
+  supporting Windows Invoke can be clicked. A click may submit a form or
+  start another action. Cancel if the target or consequence is unclear.
+- “Scroll down”, “again”, “scroll to the top” and “scroll down until Settings”
+  work in a single identifiable accessible scroll area. Search stops after six pages.
+- “Open Notepad and maximize it” and “Open Notepad and type: Call Sam”
+  run in order. Dictation still requires local review. Kbot stops a sequence
+  when an intermediate result is uncertain. It never retries a click.
 - “Open Calculator” or “Open Notepad” launches the Windows app.
 - “Close Notepad” requests a normal close of the foreground Notepad window. Handle any save prompt yourself.
 - “Maximize this window”, “restore this window” and “minimize this window”
@@ -227,6 +235,19 @@ speech playback still use configured voice services.
   are refused. The check verifies the change in document length.
 
 The usual speech provider transcribes voice. Only the Windows worker performs
-these commands. It accepts no server-supplied actions or arbitrary executable
-paths. This preview does not save, submit, force quit apps or control arbitrary
-web pages. Some packaged apps and protected windows can block automation.
+these commands. Some apps and protected windows can block automation.
+
+### Optional Kbot advice
+
+For natural phrasing outside the local grammar or icons without matching
+labels, configure one running Vision Bot with Groq on the same account.
+Kbot offers to share the instruction or a numbered sheet of small control
+crops. Check the preview for private details before sharing. These requests
+use the desktop voice lease and a separate advice endpoint, with no tools,
+Chat message or screenshot history. Provider processing still applies.
+
+Review proposed plans before running them. Kbot parses every proposed step
+against its local vocabulary and rejects plans longer than five steps.
+A proposed icon number can only select a control from the reviewed sheet.
+No arbitrary coordinates, URLs or executables are accepted. Canvas-only
+artwork without an accessible control rectangle is unsupported.
