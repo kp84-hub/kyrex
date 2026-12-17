@@ -124,3 +124,18 @@ body.speech { background: transparent; overflow: hidden; }
   .orb[data-voice=thinking] .mascot { animation-duration: 1.2s; }
 }
 .orb[data-voice=listening] .mascot-body { filter: drop-shadow(0 0 3px #60e4ff); }
+
+.orb .watch-light {
+  position: absolute;
+  z-index: 4;
+  bottom: 2px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 2px 4px;
+  border-radius: 6px;
+  background: #062830;
+  color: #8dffce;
+  font: 700 10px/1.2 "Segoe UI", sans-serif;
+  pointer-events: none;
+}
+.orb .watch-light[data-state="changed"] { color: #ffda74; }

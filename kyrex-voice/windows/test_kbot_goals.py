@@ -1,0 +1,265 @@
+"""Windows input is mocked at the OS boundary, never on a real desktop."""
+from contextlib import nullcontext
+from pathlib import Path
+import sys
+import threading
+from unittest.mock import Mock
+from urllib.parse import urlsplit
+
+from PIL import Image
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from desktop_actions import Action
+import kbot_apps as apps
+import kbot_approval as approval
+import kbot_feed as feed
+import kbot_goal as goal
+import kbot_input as controls
+import kbot_plan as plan
+import kbot_ui as ui
+import kbot_watch as watch
+from kbot_worker import DesktopSession
+from pointer_control import TargetError
+
+
+@pytest.mark.parametrize('phrase,expected', [
+    ('Can you double click on the center?', Action('mouse','the center','double click')),
+    ('Right-click here.', Action('mouse','here','right click')),
+    ('Move the mouse left 30 pixels', Action('mouse','left 30','move')),
+    ('Click at 300, 140', Action('mouse','300, 140','click')),
+    ('Drag grid 4 to grid 12', Action('drag','grid 4','grid 12')),
+    ('Press control plus t', Action('keys','control t')),
+    ('Go back', Action('keys','alt left')),
+    ('Mouse wheel down', Action('wheel','down')),
+    ('Type here: Keith and then press Enter.', Action('write','Keith and then press Enter.')),
+    ('Open Word', Action('app','word')),
+    ('Switch to Paint', Action('switch','paint')),
+    ('Watch this window', Action('watch','start')),
+    ('What changed?', Action('watch','compare')),
+    ('Stop watching', Action('watch','stop')),
+    ('Find posts about bikes on Facebook', Action('research','bikes','facebook')),
+    ('Research helmets in this group', Action('research','helmets','group')),
+    ('Visually click Dot', Action('goal','visually click dot')),
+    ('Open example.org', Action('domain','example.org')),
+])
+def test_language(phrase, expected):
+    assert plan.local_plan(phrase) == [expected]
+
+
+def test_outcomes_and_remote_boundaries():
+    assert plan.local_plan('Open example.org and find the shipping policy') == [
+        Action('domain','example.org'), Action('goal','find the shipping policy')]
+    assert plan.local_plan('Research bikes in my NC Triangle Facebook group') == [
+        Action('group','nc triangle'), Action('research','bikes','group')]
+    for phrase in ('press enter', 'right click here', 'type here: private', 'open word', 'watch this page'):
+        assert not plan.suggested_steps({'steps':[phrase]})
+    for phrase in ('open cmd.exe', 'open C:\\test.exe', 'open https://a@b.com', 'open powershell',
+                   'do not click here', 'never open Paint', 'press windows r'):
+        assert not plan.local_plan(phrase)
+    for step in ({'action':'click','x':False,'y':1}, {'action':'click','x':-1,'y':40},
+                 {'action':'done','answer':'fine','extra':0}, {'action':'search','query':'invented'},
+                 {'action':'keys','key':'enter'}):
+        with pytest.raises(TargetError):
+            goal.decision(step, 'find bikes')
+    assert goal.decision({'action':'search','query':'bikes'}, 'find bikes') == ('search','bikes')
+
+
+def frame(color='navy'):
+    def crop(bounds, margin=0):
+        return crop.image.crop(bounds)
+    crop.origin = (0,0)
+    crop.image = Image.new('RGB', (1000, 500), color)
+    crop.image.paste('white', (50, 50, 200, 250))
+    return crop
+
+
+@pytest.fixture
+def env(monkeypatch):
+    session = DesktopSession('https://example.org','test')
+    session.desktop_mode = session.controls = True
+    win, api, client, update = Mock(), Mock(), Mock(), Mock()
+    win.identity.return_value = (2,3,4)
+    win.foreground.return_value = 2
+    win.process.return_value = 'chrome.exe'
+    win.ui.GetAsyncKeyState.return_value = 0
+    win.ui.GetAncestor.return_value = 2
+    win.ui.WindowFromPhysicalPoint.return_value = 2
+    api.ElementFromHandle.return_value.CurrentName = 'Test site'
+    monkeypatch.setattr(ui, 'connection', lambda: nullcontext((win, Mock(), api)))
+    monkeypatch.setattr(ui, 'snapshot', lambda *_: frame())
+    monkeypatch.setattr(ui, 'browser_location', lambda *_: urlsplit('https://example.org/'))
+    monkeypatch.setattr(ui.native, 'Windows', lambda: win)
+    confirm = Mock(return_value=True)
+    monkeypatch.setattr(plan.kbot_review,'confirm',confirm)
+    stopped = threading.Event()
+    stopped.wait = Mock(return_value=False)
+    def say(text):
+        return session.desktop(text, client, stopped, lambda: True, update)
+    yield session, win, api, client, confirm, say
+    client.ask.assert_not_called()
+
+
+def responses(client, *replies):
+    sequence = iter(replies)
+    def answer(path, **kw):
+        if path == 'kbot-advice':
+            assert kw['json']['task'] == 'guide'
+            return next(sequence)
+        return {}
+    client.json.side_effect = answer
+
+
+def test_guide_checks_fresh_views_and_clicks_once(env, monkeypatch):
+    session, win, api, client, confirm, say = env
+    responses(client, {'action':'scroll','direction':'down','x':500,'y':600},
+              {'action':'click','x':250,'y':300}, {'action':'done','answer':'Shipping is free.'})
+    monkeypatch.setattr(controls, 'glide', Mock())
+    monkeypatch.setattr(controls, 'cursor', Mock(side_effect=[(500,300),(250,150)]))
+    monkeypatch.setattr(controls, 'changed', Mock())
+    sent = Mock()
+    monkeypatch.setattr(controls, 'send', sent)
+    assert say('Find the shipping policy on this page') == 'From the preview, Shipping is free.'
+    assert [r.args[1] for r in confirm.call_args_list] == ['Guide this task','Use mouse once']
+    assert sent.call_count == 2
+    assert sent.call_args_list[0].args[1][0].event.mouse.flags == 0x800
+    assert [e.event.mouse.flags for e in sent.call_args.args[1]] == [2,4]
+    assert sum(c.args[0]=='kbot-advice' for c in client.json.call_args_list) == 3
+
+
+def test_visual_goal_rejects_repeated_click(env, monkeypatch):
+    session, win, api, client, confirm, say = env
+    click = {'action':'click','x':250,'y':300}
+    responses(client, click, click)
+    gesture = Mock()
+    monkeypatch.setattr(controls, 'gesture', gesture)
+    assert 'progress' in say('Find the shipping policy')
+    gesture.assert_called_once()
+
+
+def test_guide_cancellation_and_window_change(env):
+    session, win, api, client, confirm, say = env
+    confirm.return_value = False
+    assert 'Cancelled' in say('Find the shipping policy')
+    assert all(c.args[0] == 'heartbeat' for c in client.json.call_args_list)
+    confirm.return_value = True
+    def change(path, **kw):
+        if path == 'kbot-advice':
+            win.identity.return_value = (5,6,7)
+            return {'action':'click','x':1,'y':1}
+    client.json.side_effect = change
+    assert 'window changed' in say('Find the shipping policy')
+    win.ui.SendInput.assert_not_called()
+
+
+def test_stale_mouse_preview_and_spoken_review(env, monkeypatch):
+    session, win, api, client, confirm, say = env
+    monkeypatch.setattr(ui, 'snapshot', Mock(side_effect=[frame(),frame('red')]))
+    assert 'target changed' in say('Double click the center')
+    win.ui.SendInput.assert_not_called()
+    for label in ('Use mouse once','Type once','Press keys once','Watch window','Guide this task',
+                  'Launch app','Switch window','Open website','Research posts'):
+        prompt = plan.kbot_review.Prompt('Check this?',label,None,threading.Event(),lambda: True)
+        assert approval.instruction(prompt)
+        assert approval.decision(prompt,'yes approve') == (True,None)
+        assert approval.decision(prompt,'cancel') == (False,None)
+    prompt.boxes = [()] * 48
+    assert approval.decision(prompt,'forty-eight') == (True,48)
+
+
+def test_keyboard_checks_focused_field(env, monkeypatch):
+    session, win, api, client, confirm, say = env
+    item = api.GetFocusedElement.return_value
+    item.CurrentIsPassword = item.CurrentIsOffscreen = False
+    item.CurrentIsEnabled = True
+    item.CurrentControlType = 50004
+    monkeypatch.setattr(ui, 'binding', lambda _: ((1,),50004,(1,2,3,4),'search'))
+    value = item.GetCurrentPattern.return_value.QueryInterface.return_value
+    value.CurrentIsReadOnly = False
+    value.CurrentValue = 'Start '
+    value.SetValue.side_effect = lambda v: setattr(value,'CurrentValue',v)
+    assert 'verified' in say('Type here: Hello and then press Enter')
+    assert value.CurrentValue == 'Start Hello and then press Enter'
+    item.CurrentIsPassword = True
+    assert 'password' in say('Type here: nope')
+    value.SetValue.assert_called_once()
+    win.ui.SendInput.assert_not_called()
+
+
+def test_launch_identity_rechecked(env, monkeypatch):
+    session, win, api, client, confirm, say = env
+    item = Mock()
+    monkeypatch.setattr(apps, 'installed', Mock(side_effect=[('Paint','a',item),('Paint','b',item)]))
+    assert 'changed' in say('Open Paint')
+    item.InvokeVerb.assert_not_called()
+
+
+def test_watch_memory_and_no_background_upload(env, monkeypatch):
+    session, win, api, client, confirm, say = env
+    monkeypatch.setattr(watch.threading, 'Thread', Mock())
+    assert 'Watching locally' in say('Watch this window')
+    sampler = session.watch
+    sampler.record(frame().image)
+    assert sampler.previous is None
+    sampler.record(frame('red').image)
+    assert sampler.previous and sampler.latest
+    assert all(c.args[0]=='heartbeat' for c in client.json.call_args_list)
+    assert 'cleared' in say('Stop watching')
+    assert sampler.closed.is_set() and sampler.latest is sampler.previous is None
+
+
+def test_research_deduplicates_and_binds_search(env, monkeypatch):
+    session, win, api, client, confirm, say = env
+    url = ['https://www.facebook.com/search/posts/?q=bikes']
+    monkeypatch.setattr(ui, 'browser_location', lambda *_: urlsplit(url[0]))
+    monkeypatch.setattr(feed.os,'startfile',Mock(),raising=False)
+    monkeypatch.setattr(feed,'document',Mock())
+    monkeypatch.setattr(ui,'scroll',Mock())
+    monkeypatch.setattr(feed,'visible_posts',Mock(side_effect=[
+        ['Bikes for sale $10'],['Bikes for sale $10','Bikes wanted'],['Bikes wanted'],['Bikes wanted'],
+        ['Bikes for sale $10','Bike for sale $15'],['Bike for sale $15'],['Bike for sale $15']]))
+    answer = say('Research bikes on Facebook')
+    assert answer.startswith('From the feed, ') and '2 matched' in answer and '$10' in answer
+    more = say('Keep looking')
+    assert '$10' not in more and '$15' in more
+    url[0] = 'https://www.facebook.com/search/posts/?q=cars'
+    assert 'verify' in say('Keep looking')
+    assert feed.os.startfile.call_count == 1
+    assert all(c.args[0]=='heartbeat' for c in client.json.call_args_list)
+
+
+def test_visual_research_needs_separate_consent(env, monkeypatch):
+    session, win, api, client, confirm, say = env
+    monkeypatch.setattr(ui, 'browser_location', lambda *_: urlsplit('https://www.facebook.com/groups/12'))
+    monkeypatch.setattr(feed, 'document', Mock())
+    monkeypatch.setattr(feed, 'visible_posts', Mock(return_value=[]))
+    monkeypatch.setattr(feed, 'wait_for', Mock(return_value=False))
+    confirm.side_effect = [True, False]
+    assert 'Cancelled' in say('Research bikes in this group')
+    assert [r.args[1] for r in confirm.call_args_list] == ['Research posts','Read feed visually']
+    assert all(c.args[0]=='heartbeat' for c in client.json.call_args_list)
+
+
+def test_watch_compare_approved_pair_only(env, monkeypatch):
+    session, win, api, client, confirm, say = env
+    monkeypatch.setattr(watch.threading, 'Thread', Mock())
+    say('Watch this window')
+    sampler = session.watch
+    sampler.record(frame('red').image)
+    client.json.side_effect = lambda path, **kw: {'answer':'New text.'} if path == 'kbot-advice' else {}
+    assert 'New text' in say('What changed?')
+    assert confirm.call_args.args[1] == 'Compare once'
+    assert sampler.previous is None and not sampler.closed.is_set()
+    assert sum(c.args[0]=='kbot-advice' for c in client.json.call_args_list) == 1
+    sampler.close()
+
+
+def test_drag_releases_button_on_interruption(env, monkeypatch):
+    session, win, api, client, confirm, say = env
+    monkeypatch.setattr(controls, 'glide', Mock(side_effect=[None,TargetError('interrupted')]))
+    monkeypatch.setattr(controls, 'cursor', Mock(return_value=(200,200)))
+    send = Mock()
+    monkeypatch.setattr(controls,'send',send)
+    assert 'interrupted' in say('Drag 200 200 to 400 400')
+    assert send.call_args_list[0].args[1][0].event.mouse.flags == 2
+    assert send.call_args_list[-1].args[1][0].event.mouse.flags == 4

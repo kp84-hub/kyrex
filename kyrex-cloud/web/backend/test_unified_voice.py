@@ -1061,3 +1061,24 @@ def test_kbot_window_question_is_read_only():
             advice.decode({'content':content}, data)
     with pytest.raises(ValueError):
         advice.validate({**data, 'count':1})
+
+
+def test_kbot_guide_bounds_and_untrusted_actions():
+    import kbot_advisor as advisor
+    import base64
+    import json
+    data = {'task':'guide', 'text':'find bikes | Prior moves: click',
+            'image':base64.b64encode(b'\xff\xd8example\xff\xd9').decode()}
+    assert advisor.validate(data)[0] == advisor.GUIDE
+    def decode(obj):
+        return advisor.decode({'content':json.dumps(obj)}, data)
+    for obj in ({'action':'scroll','x':0,'y':999,'direction':'up'},
+                {'action':'click','x':50,'y':100}, {'action':'point','x':5,'y':0},
+                {'action':'done','answer':'Visible.'}, {'action':'search','query':'bikes'}):
+        assert decode(obj) == obj
+    for obj in ({'action':'scroll','x':0,'y':0,'direction':'side'},
+                {'action':'click','x':False,'y':3}, {'action':'point','x':1000,'y':5},
+                {'action':'done','answer':'Hi','command':'run'}, {'action':'search','query':'click'},
+                {'action':'keys','value':'enter'}, {'action':'search','query':'invented'}):
+        with pytest.raises(ValueError):
+            decode(obj)

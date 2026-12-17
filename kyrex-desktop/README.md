@@ -224,8 +224,7 @@ speech playback still use configured voice services.
   and tooltips. Move your mouse to interrupt. Moving the pointer does not click.
 - “Now click that” uses the last control found by pointing or scrolling for up to 45 seconds.
   Review the exact target before choosing **Click once**. Kbot checks the
-  foreground window, control identity and nearby pixels again. Only controls
-  supporting Windows Invoke can be clicked. A click may submit a form or
+  foreground window, control identity and nearby pixels again. When Windows Invoke is unavailable Kbot can review a physical click instead. A click may submit a form or
   start another action. Cancel if the target or consequence is unclear.
 - “Scroll down”, “again”, “scroll to the top” and “scroll down until Settings”
   work in a single identifiable accessible scroll area. Search stops after six pages.
@@ -257,8 +256,7 @@ these commands. Some apps and protected windows can block automation.
 - **Analyze window once** sends the pictured window and requested label to
   the account’s Vision Bot through Kyrex. Check for private details before
   sharing. The model can only choose a marked control or decline. When
-  uncertain or offline, Kbot offers local selection. Unmarked canvas artwork
-  and controls without a Windows Invoke action remain unsupported for clicks.
+  uncertain or offline, Kbot offers local selection. For unmarked canvas artwork try “Visually click Dot” or “Show mouse grid”.
 - “Navigate to NC Triangle” tries a visible link or button first. Otherwise
   Kbot offers a Google search with the exact recognized words for review.
   “Navigate to NC Triangle on Facebook” offers a Facebook search instead.
@@ -279,14 +277,46 @@ to send the displayed image and target label to Groq. Confirm the final
 click separately. Manual review buttons remain available.
 Ask “What am I looking at?”, “Read this page” or “Where is Settings?” in
 PC Control. Kbot can send one approved active-window preview with the
-question to Groq, then read the answer using the Windows voice. No ongoing
-screen recording or Chat history is involved. The answer cannot run actions.
+question to Groq, then read the answer using the Windows voice. This one-time question does not start a watch or send Chat history. The answer cannot run actions.
 Protected or minimized windows may not support capture.
 
 For Chat only and Review only, the Windows wake model now includes alternate
 pronunciations such as “Kai Rex”, “Key Rex”, “Kay Rex”, “Ky Ricks” and
 “Hey Kyrex”. Wait for the tone. Similar-sounding phrases can still trigger it.
 PC Control skips this wake detector entirely.
+
+### Hands-free desktop navigation
+
+| Say | What Kbot does |
+| --- | --- |
+| “Open Paint” or “Switch to Paint” | Reviews one installed Start menu app or one matching window. Checks the foreground after the request. |
+| “Show mouse grid” | Shows 48 numbered squares locally. Say a number to point, then “Click that”. |
+| “Move the mouse right 25 pixels” or “Click at 400, 200” | Nudges the pointer or targets pixels measured from the top left of the active window. |
+| “Right click here”, “Double click Downloads”, “Drag grid 9 to grid 21” | Shows the proposed gesture. Moving the pointer can interrupt it. A partially completed drag may still drop. |
+| “Wheel down”, “Press Shift Tab”, “New tab”, “Go back”, “Press Control F” | Scrolls under the pointer or reviews a supported shortcut. Browser shortcuts require a browser. |
+| “Type here: red bicycle” | Appends reviewed text to a focused, writable Windows value field. Password and address fields are excluded. Enter is separate. |
+
+“Open example.org and find the shipping policy” opens the site, verifies its
+address and requests a visual task. “Find the return policy on this page”
+starts in place. “Visually point to the Dot icon” can use pixels when Windows
+has no label. Review the highlighted location carefully. The model can be wrong.
+Say “Yes, approve” or “Cancel” when prompted. See **Voice approvals** above.
+
+A task review lets Kbot send the goal, recent moves and up to 12 successive
+window views to the configured Groq Vision Bot over at most three minutes.
+Later views include any newly visible private details, including browser chrome.
+A new host needs new approval. Kbot can point and scroll, then inspect the
+next view. Each click and each insertion of a search term from the request
+gets its own review. A visible change indicates progress, not proof that an
+external operation succeeded. Kbot stops on uncertainty or repeated proposals.
+Use the tray Stop control while the mic is busy.
+
+“Watch this window” enables a separate local change detector. Kbot keeps
+two recent distinct views in RAM and samples about once per second while
+that window stays in front. Tabs in the same window are included. The green
+Watching label turns gold on a change. “What changed?” offers to send just
+the displayed pair to Groq once. No timer uploads images. “Stop watching”,
+switching away, losing the voice connection or ending PC Control clears the watch.
 
 ### Checking visible Facebook group posts
 
@@ -302,6 +332,15 @@ These are possible offers in the current feed order. Kbot cannot guarantee
 recency, availability or complete coverage of collapsed or image-only posts.
 “Keep looking” and “What about bikes?” refer to that group for two minutes
 and require the same window and group. The worker never messages a seller.
+
+For a deeper pass say “Research bikes on Facebook”, “Research bikes in this
+group” or “Research bikes in my NC Triangle Facebook group”. The first uses
+Facebook post search. Each pass checks up to 15 views or 55 seconds, skipping
+repeated text. Kbot reads excerpts and price clues via Windows speech.
+“Read more matches” reads another three. “Keep looking” continues the search.
+If Windows exposes no posts, a separate approval allows up to six window
+views to Groq for visual estimates. This can expose private group content.
+Cancel to keep those views local. No seller contact or purchase is performed.
 
 ### Optional Groq planning
 

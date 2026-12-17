@@ -61,15 +61,25 @@ export function render(root, { mode, invoke, listen }) {
       <span class="mascot-mouth"></span>
       <span class="sleep-marks">z<span>z</span></span>
       <span class="bonk-stars">✦ <span>✧</span> ✦</span>
-    </span><span class="badge" hidden></span></button>`;
+    </span><span class="watch-light" role="status" hidden></span><span class="badge" hidden></span></button>`;
     const orb = root.querySelector('.orb');
     const title = orb.title;
+    const light = orb.querySelector('.watch-light');
+    function watch(state) {
+      light.hidden = state !== 'on' && state !== 'changed';
+      light.dataset.state = light.hidden ? 'off' : state;
+      light.textContent = light.hidden ? '' : state === 'on' ? 'Watching' : 'Changed';
+    }
+    subscribe('watch-state', watch).catch(report);
     subscribe('native-mode', mode => {
       if (Object.hasOwn(modes, mode)) orb.dataset.mode = mode;
     }).catch(report);
     subscribe('native-voice', phase => {
       if (!Object.hasOwn(states, phase)) return;
-      if (ended(phase)) delete orb.dataset.mode;
+      if (ended(phase)) {
+        delete orb.dataset.mode;
+        watch('off');
+      }
       orb.dataset.voice = phase;
       orb.title = phase === 'off' ? title : (modes[orb.dataset.mode] ? modes[orb.dataset.mode] + ' · ' : '') + voiceStatus(orb.dataset.mode, phase) + ' · Right-click for settings';
     }).catch(report);

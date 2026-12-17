@@ -162,6 +162,12 @@ pub async fn background_voice(
                 break;
             }
             for phase in events.try_iter() {
+                if let Some(state) = phase.strip_prefix("watch:") {
+                    if control && ready && matches!(state, "on" | "off" | "changed") {
+                        let _ = app.emit_to("launcher", "watch-state", state);
+                    }
+                    continue;
+                }
                 if let Some(frame) = phase.strip_prefix("caption:") {
                     if !desktop || !ready || frame.len() > 32768 {
                         continue;

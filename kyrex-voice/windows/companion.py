@@ -257,7 +257,7 @@ class Controller:
                             import kbot_approval
                             kbot_approval.ask(self, details['review'], connection, stop_pc_session)
                     reply = desktop(text, client, stopped,
-                        lambda: connection.healthy.is_set() and connection.epoch == epoch, desktop_update)
+                        lambda lease=epoch: connection.healthy.is_set() and connection.epoch == lease, desktop_update)
                 # The active PC session owns every turn, including follow-ups.
                 # No unhandled command may enter either remote conversation path.
                 if reply is NotImplemented and getattr(self.account, 'controls', False) is True:
@@ -283,7 +283,7 @@ class Controller:
                 self.update('Preparing the reply…')
                 if getattr(self.account, 'desktop_mode', False):
                     self.update(None, spoken_reply=reply)
-                if settings['engine'] == 'openai' and not (hands_free and reply.startswith('From the preview, ')):
+                if settings['engine'] == 'openai' and not (hands_free and reply.startswith(('From the preview, ', 'From the feed, '))):
                     audio = client.speech(reply)
                     if stopped.is_set(): return
                     self.play(audio, stopped)
