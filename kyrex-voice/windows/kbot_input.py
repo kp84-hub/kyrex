@@ -1,0 +1,385 @@
+"""Foreground-only Windows pointer and keyboard actions with one-use spoken review."""
+import ctypes as c
+from ctypes import wintypes as w
+import re
+import time
+
+from desktop_actions import Action, wait_for
+import kbot_ui as ui
+from pointer_control import TargetError, locate, normalize
+
+KEYS = {
+    'tab': (9,), 'shift tab': (16, 9), 'escape': (27,), 'enter': (13,), 'space': (32,),
+    'home': (36,), 'end': (35,), 'page up': (33,), 'page down': (34,),
+    'left': (37,), 'right': (39,), 'up': (38,), 'down': (40,),
+    'control a': (17, 65), 'control c': (17, 67), 'control f': (17, 70),
+    'control l': (17, 76), 'control t': (17, 84), 'control w': (17, 87),
+    'control shift t': (17, 16, 84), 'control tab': (17, 9), 'control shift tab': (17, 16, 9),
+    'control z': (17, 90), 'control y': (17, 89), 'control s': (17, 83),
+    'control plus': (17, 187), 'control minus': (17, 189), 'control zero': (17, 48),
+    'alt left': (18, 37), 'alt right': (18, 39), 'f5': (116,),
+}
+SHORTCUTS = {
+    'go back': 'alt left', 'go forward': 'alt right', 'refresh the page': 'f5',
+    'reload the page': 'f5', 'new tab': 'control t', 'open a new tab': 'control t',
+    'close this tab': 'control w', 'reopen the last tab': 'control shift t',
+    'next tab': 'control tab', 'previous tab': 'control shift tab',
+    'focus the address bar': 'control l', 'zoom in': 'control plus',
+    'zoom out': 'control minus', 'reset zoom': 'control zero', 'select all': 'control a',
+    'copy the selection': 'control c', 'undo that': 'control z',
+}
+BLOCKED = {'cmd.exe', 'powershell.exe', 'pwsh.exe', 'windowsterminal.exe', 'conhost.exe',
+           'regedit.exe', 'consent.exe', 'credentialuibroker.exe', 'logonui.exe', 'taskmgr.exe'}
+BROWSER_KEYS = {'control t', 'control w', 'control shift t', 'control tab', 'control shift tab',
+                'control l', 'alt left', 'alt right', 'f5'}
+
+
+def intent(phrase):
+    wheel_command = re.fullmatch(r'(?:mouse wheel|wheel|scroll here) (up|down)', phrase)
+    if wheel_command:
+        return Action('wheel', wheel_command[1])
+    if phrase in SHORTCUTS:
+        return Action('keys', SHORTCUTS[phrase])
+    key = re.fullmatch(r'(?:press|hit|use) (?:the )?(.+?)(?: key)?', phrase)
+    if key:
+        name = ' '.join(key[1].replace('ctrl', 'control').replace('+', ' ').replace(' arrow', '').split())
+        name = name.replace(' plus ', ' ').removeprefix('arrow ')
+        if name in KEYS:
+            return Action('keys', name)
+    if phrase in ('show the mouse grid', 'show mouse grid', 'mouse grid'):
+        return Action('mouse', 'grid', 'move')
+    move = re.fullmatch(r'(?:move|nudge)(?: the)?(?: mouse| pointer| cursor)? (left|right|up|down) (\d{1,4})(?: pixels)?', phrase)
+    if move:
+        return Action('mouse', move[1] + ' ' + move[2], 'move')
+    drag = re.fullmatch(r'drag (.{1,90}?) (?:over )?to (.{1,90})', phrase)
+    if drag:
+        return Action('drag', drag[1], drag[2])
+    match = re.fullmatch(r'(right[ -]click|double[ -]click|click|point|move (?:the )?(?:mouse|pointer|cursor))'
+                         r'(?: (?:on |to |at )?(.+))?', phrase)
+    if not match:
+        return
+    verb, target = match[1].replace('-', ' '), match[2] or 'here'
+    verb = 'move' if verb == 'point' or verb.startswith('move ') else verb
+    if (verb in ('right click', 'double click') or
+            re.fullmatch(r'here|there|under the (?:mouse|pointer)|(?:the )?(?:center|middle|top left|top right|bottom left|bottom right)'
+                         r'|(?:grid|square) \d{1,2}|(?:x )?\d{1,5}[, ]+(?:y )?\d{1,5}', target)):
+        return Action('mouse', target, verb)
+
+
+class Mouse(c.Structure):
+    _fields_ = [('x', w.LONG), ('y', w.LONG), ('data', w.DWORD), ('flags', w.DWORD),
+                ('time', w.DWORD), ('info', c.c_size_t)]
+
+
+class Key(c.Structure):
+    _fields_ = [('vk', w.WORD), ('scan', w.WORD), ('flags', w.DWORD),
+                ('time', w.DWORD), ('info', c.c_size_t)]
+
+
+class Event(c.Union):
+    _fields_ = [('mouse', Mouse), ('key', Key)]
+
+
+class Input(c.Structure):
+    _fields_ = [('kind', w.DWORD), ('event', Event)]
+
+
+def mouse(flags, data=0):
+    return Input(0, Event(mouse=Mouse(0, 0, data, flags, 0, 0)))
+
+
+def key(code, up=False):
+    return Input(1, Event(key=Key(code, 0, (2 if up else 0) | (1 if 33 <= code <= 40 else 0), 0, 0)))
+
+
+def send(desktop, events):
+    packet = (Input * len(events))(*events)
+    if desktop.ui.SendInput(len(events), packet, c.sizeof(Input)) != len(events):
+        raise TargetError('Windows did not confirm all input. Check the app before repeating anything.')
+
+
+def cursor(desktop):
+    pos = w.POINT()
+    if not desktop.ui.GetPhysicalCursorPos(c.byref(pos)):
+        raise TargetError('I couldn’t locate the pointer.')
+    return pos.x, pos.y
+
+
+def guard(desktop, identity, turn, point=None):
+    ui.ensure(desktop, identity, turn)
+    proc = desktop.process(identity[1])
+    if not proc or proc in BLOCKED:
+        raise TargetError('I can’t safely send input to that window.')
+    if point is not None:
+        api = desktop.ui
+        api.WindowFromPhysicalPoint.argtypes = [w.POINT]
+        api.WindowFromPhysicalPoint.restype = w.HWND
+        api.GetAncestor.restype = w.HWND
+        hwnd = api.WindowFromPhysicalPoint(w.POINT(*point))
+        if not hwnd or api.GetAncestor(w.HWND(hwnd), 2) != identity[0]:
+            raise TargetError('Another window covers the target. I stopped.')
+
+
+def idle(desktop):
+    if any(desktop.ui.GetAsyncKeyState(k) & 0x8000 for k in (1, 2, 4, 16, 17, 18, 91, 92)):
+        raise TargetError('Release the mouse buttons and modifier keys first.')
+
+
+def glide(desktop, identity, turn, target):
+    start = prior = cursor(desktop)
+    for i in range(1, 19):
+        if cursor(desktop) != prior:
+            raise TargetError('You have the pointer.')
+        f = i / 18
+        f = f * f * (3 - 2*f)
+        prior = tuple(round(a + (b-a)*f) for a, b in zip(start, target))
+        ui.ensure(desktop, identity, turn)
+        if i == 18:
+            guard(desktop, identity, turn, target)
+        if not desktop.ui.SetPhysicalCursorPos(*prior):
+            raise TargetError('Windows declined the pointer move.')
+        time.sleep(.012)
+    if cursor(desktop) != target:
+        raise TargetError('I couldn’t verify the pointer position.')
+
+
+def point_for(target, crop, desktop, root, api, turn):
+    ox, oy = crop.origin
+    width, height = crop.image.size
+    target = target.removeprefix('the ')
+    if target in ('here', 'there', 'under the mouse', 'under the pointer'):
+        return cursor(desktop)
+    if target == 'grid':
+        cols = 8
+        boxes = [(i*width//cols, j*height//6, (i+1)*width//cols, (j+1)*height//6)
+                 for j in range(6) for i in range(cols)]
+        raw, display = ui.scene(crop, [(l+ox,t+oy,r+ox,b+oy) for l,t,r,b in boxes])
+        index = turn.pick('Say the square number to move there. This preview stays local.', raw, display, False)
+        if type(index) is not int or not 1 <= index <= 48:
+            raise TargetError('Choose a number between 1 and 48.')
+        target = 'grid ' + str(index)
+    square = re.fullmatch(r'(?:grid|square) (\d+)', target)
+    if square:
+        n = int(square[1])-1
+        if not 0 <= n < 48:
+            raise TargetError('Choose a number between 1 and 48.')
+        return ox + int((n%8+.5)*width/8), oy + int((n//8+.5)*height/6)
+    pos = re.fullmatch(r'(?:x )?(\d{1,5})[, ]+(?:y )?(\d{1,5})', target)
+    if pos:
+        return ox + int(pos[1]), oy + int(pos[2])
+    relative = re.fullmatch(r'(left|right|up|down) (\d{1,4})', target)
+    if relative:
+        x, y = cursor(desktop)
+        dx, dy = {'left':(-1,0), 'right':(1,0), 'up':(0,-1), 'down':(0,1)}[relative[1]]
+        return x + dx*int(relative[2]), y + dy*int(relative[2])
+    if target in ('center', 'middle', 'top left', 'top right', 'bottom left', 'bottom right'):
+        return (ox + (10 if 'left' in target else width-11 if 'right' in target else width//2),
+                oy + (10 if 'top' in target else height-11 if 'bottom' in target else height//2))
+    found = locate(root, api, normalize(target), '', turn.live)
+    if not found:
+        raise TargetError('PC control stopped.')
+    ui.visible(desktop, desktop.identity(), found[1])
+    return found[0]
+
+
+def marked(crop, points):
+    from PIL import ImageDraw
+    picture = crop.image.copy()
+    picture.thumbnail((1260, 850))
+    pen = ImageDraw.Draw(picture)
+    local = []
+    for x, y in points:
+        x = round((x-crop.origin[0])*picture.width/crop.image.width)
+        y = round((y-crop.origin[1])*picture.height/crop.image.height)
+        local.append((x,y))
+        pen.ellipse((x-14,y-14,x+14,y+14), outline='#ff3080', width=3)
+        pen.ellipse((x-2,y-2,x+2,y+2), fill='#ff3080')
+    if len(local) == 2:
+        pen.line(local, fill='#ff3080', width=2)
+        pen.text(local[-1], ' DROP', fill='white', stroke_width=2, stroke_fill='black')
+    return ui.jpeg(picture)
+
+
+def fingerprint(crop, point):
+    x,y = point
+    return crop((x,y,x+1,y+1), 48).tobytes()
+
+
+def changed(before, desktop, identity, turn):
+    from PIL import ImageChops
+    def observed():
+        guard(desktop, identity, turn)
+        now = ui.snapshot(desktop, identity, turn)
+        if before.origin != now.origin or before.image.size != now.image.size:
+            return True
+        diff = ImageChops.difference(before.image, now.image).convert('L')
+        # A blinking caret or a few antialiased pixels are not useful evidence.
+        return sum(diff.histogram()[24:]) >= 100
+    if not wait_for(observed, turn.live, 2):
+        raise TargetError('I sent the input once but couldn’t verify a visible change. I stopped.')
+
+
+def gesture(action, points, crop, desktop, identity, root, turn):
+    title = root.CurrentName or ''
+    for p in points:
+        guard(desktop, identity, turn, p)
+        fingerprint(crop, p)
+    idle(desktop)
+    if action == 'move':
+        glide(desktop, identity, turn, points[0])
+        # Remember the hover state, which can differ from the initial rendering.
+        after = ui.snapshot(desktop, identity, turn)
+        if after.origin != crop.origin or after.image.size != crop.image.size or (root.CurrentName or '') != title:
+            raise TargetError('The window moved while pointing. Please point again.')
+        turn.point = points[0], fingerprint(after, points[0])
+        return 'I moved the pointer there.'
+    turn.confirm(f'{action.capitalize()} at the marked position in {title[:100]}? Check the highlighted target and any consequences.',
+                 'Use mouse once', marked(crop, points))
+    ui.refocus(desktop, identity, turn)
+    fresh = ui.snapshot(desktop, identity, turn)
+    if ((root.CurrentName or '') != title or fresh.origin != crop.origin or fresh.image.size != crop.image.size
+            or any(fingerprint(fresh, p) != fingerprint(crop, p) for p in points)):
+        raise TargetError('The marked target changed. Nothing was clicked.')
+    idle(desktop)
+    glide(desktop, identity, turn, points[0])
+    guard(desktop, identity, turn, points[0])
+    idle(desktop)
+    before = ui.snapshot(desktop, identity, turn)
+    if (before.origin != crop.origin or before.image.size != crop.image.size
+            or cursor(desktop) != points[0] or (root.CurrentName or '') != title):
+        raise TargetError('The pointer or window changed.')
+    guard(desktop, identity, turn, points[0])
+    if getattr(turn, 'check_scope', None):
+        turn.check_scope()
+    idle(desktop)
+    if cursor(desktop) != points[0]:
+        raise TargetError('You have the pointer.')
+    if action == 'drag':
+        guard(desktop, identity, turn, points[1])
+        try:
+            send(desktop, [mouse(2)])
+            glide(desktop, identity, turn, points[1])
+            guard(desktop, identity, turn, points[1])
+        except Exception:
+            if desktop.foreground() == identity[0]:
+                send(desktop, [key(27), key(27, True)])
+            raise
+        finally:
+            send(desktop, [mouse(4)])
+    else:
+        down, up = (8, 16) if action == 'right click' else (2,4)
+        try:
+            send(desktop, [mouse(down), mouse(up)] * (2 if action == 'double click' else 1))
+        except TargetError:
+            send(desktop, [mouse(up)])
+            raise
+    changed(before, desktop, identity, turn)
+    return 'I used the mouse and the window changed.'
+
+
+def focus_key(api):
+    item = api.GetFocusedElement()
+    if not item or item.CurrentIsPassword or item.CurrentIsOffscreen or not item.CurrentIsEnabled:
+        raise TargetError('Focus an available, non-password control first.')
+    return item, ui.binding(item)
+
+
+def keyboard(step, crop, desktop, identity, root, module, api, turn, search=False):
+    item, key_id = focus_key(api)
+    title = root.CurrentName or ''
+    typing = step.kind == 'write'
+    if typing:
+        if item.CurrentControlType not in (50004, 50030) or 'address' in key_id[3].split():
+            raise TargetError('Focus an editable text field, outside the address bar.')
+        try:
+            value = item.GetCurrentPattern(10002).QueryInterface(module.IUIAutomationValuePattern)
+            if value.CurrentIsReadOnly:
+                raise ValueError
+            previous = value.CurrentValue or ''
+            if len(previous) > 10000:
+                raise ValueError
+        except Exception:
+            raise TargetError('Windows does not expose a writable value for this field.') from None
+        if search and (previous or item.CurrentControlType != 50004 or 'search' not in key_id[3].split()):
+            raise TargetError('I need an empty, focused search box.')
+        prompt = 'Append this exact text to the focused field? It will not press Enter.\n' + step.value
+    else:
+        if step.value in BROWSER_KEYS and desktop.process(identity[1]) not in ui.pointer.BROWSERS:
+            raise TargetError('Bring a browser to the front for that shortcut.')
+        prompt = 'Press ' + step.value + ' once? Check the focused control and any consequences.'
+    turn.confirm(prompt + '\nWindow: ' + title[:100] + '\nField: ' + key_id[3][:80],
+                 'Type once' if typing else 'Press keys once', marked(crop, []))
+    ui.refocus(desktop, identity, turn)
+    same, now = focus_key(api)
+    if not api.CompareElements(item, same) or now != key_id or (root.CurrentName or '') != title:
+        raise TargetError('The focused control changed.')
+    guard(desktop, identity, turn)
+    idle(desktop)
+    if getattr(turn, 'check_scope', None):
+        turn.check_scope()
+    if typing:
+        if value.CurrentIsReadOnly or value.CurrentValue != previous:
+            raise TargetError('The text changed before insertion.')
+        guard(desktop, identity, turn)
+        value.SetValue(previous + step.value)
+        if not wait_for(lambda: value.CurrentValue == previous + step.value, turn.live, 1):
+            raise TargetError('I couldn’t verify the text. Check the field before repeating.')
+        return 'I verified the inserted text.'
+    keys = KEYS[step.value]
+    if step.value == 'control c':
+        sequence = desktop.ui.GetClipboardSequenceNumber()
+    guard(desktop, identity, turn)
+    try:
+        send(desktop, [key(k) for k in keys] + [key(k, True) for k in reversed(keys)])
+    except TargetError:
+        send(desktop, [key(k, True) for k in reversed(keys)])
+        raise
+    if step.value == 'control c':
+        if not wait_for(lambda: desktop.ui.GetClipboardSequenceNumber() != sequence, turn.live, 1):
+            raise TargetError('The clipboard did not change. Check the selection.')
+        return 'The clipboard changed after copying.'
+    changed(crop, desktop, identity, turn)
+    return 'I pressed the shortcut and the window changed.'
+
+
+def execute(step, turn):
+    with ui.connection() as (desktop, module, api):
+        identity = desktop.identity()
+        if turn.expected_window and turn.expected_window != identity:
+            raise TargetError('The active window changed between steps.')
+        guard(desktop, identity, turn)
+        root = api.ElementFromHandle(identity[0])
+        crop = ui.snapshot(desktop, identity, turn)
+        if step.kind == 'wheel':
+            reply = wheel(step.value, cursor(desktop), crop, desktop, identity, turn)
+        elif step.kind == 'pixel':
+            (point, pixels) = turn.previous_point
+            if fingerprint(crop, point) != pixels:
+                raise TargetError('That target has changed. Point again.')
+            reply = gesture('click', [point], crop, desktop, identity, root, turn)
+        elif step.kind in ('write', 'keys'):
+            reply = keyboard(step, crop, desktop, identity, root, module, api, turn)
+        else:
+            targets = [step.value, step.app] if step.kind == 'drag' else [step.value]
+            points = [point_for(t, crop, desktop, root, api, turn) for t in targets]
+            if step.value == 'grid':
+                ui.refocus(desktop, identity, turn)
+            reply = gesture('drag' if step.kind == 'drag' else step.app, points, crop, desktop, identity, root, turn)
+        turn.expected_window = identity
+        return reply
+
+
+def wheel(direction, point, frame, desktop, identity, turn):
+    guard(desktop, identity, turn, point)
+    idle(desktop)
+    glide(desktop, identity, turn, point)
+    before = ui.snapshot(desktop, identity, turn)
+    guard(desktop, identity, turn, point)
+    idle(desktop)
+    if before.origin != frame.origin or before.image.size != frame.image.size or cursor(desktop) != point:
+        raise TargetError('The scroll area moved.')
+    if getattr(turn, 'check_scope', None):
+        turn.check_scope()
+    send(desktop, [mouse(0x0800, 360 if direction == 'up' else -360)])
+    changed(before, desktop, identity, turn)
+    return 'I scrolled ' + direction + ' and the view changed.'

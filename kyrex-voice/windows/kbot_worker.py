@@ -173,6 +173,8 @@ def main():
 
     def update(message=None, **extra):
         nonlocal pending_caption
+        if account.controls and extra.get('watch_state') in ('on', 'off', 'changed'):
+            print('watch:' + extra['watch_state'], flush=True)
         if account.desktop_mode and isinstance(extra.get('spoken_reply'), str):
             pending_caption = extra['spoken_reply'][:2400]
         if message == 'Speaking the reply' and pending_caption:

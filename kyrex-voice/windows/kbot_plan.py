@@ -10,6 +10,10 @@ import kbot_review
 import screen_review
 import kbot_navigation
 import kbot_feed
+import kbot_apps
+import kbot_input
+import kbot_goal
+import kbot_watch
 
 
 def request(text):
@@ -46,13 +50,16 @@ def parse_step(text):
         if scroll[2] and (not label or scroll[1] not in ('up', 'down')):
             return None
         return Action('scroll', scroll[1], label)
+    physical = kbot_input.intent(phrase)
+    if physical:
+        return physical
     click = re.fullmatch(r'(?:click|select|tap|activate)(?: on)? (.{1,100})', phrase)
     if click:
         item = pointer.intent('point to ' + click[1])
         if item and item[0] == 'point' and item[1] not in ('it', 'that', 'this'):
             return Action('click', item[1], item[2])
         return None
-    return desktop.parse(phrase) or kbot_navigation.intent(phrase)
+    return desktop.parse(phrase) or kbot_navigation.intent(phrase) or kbot_apps.intent(phrase)
 
 
 def local_plan(text):
@@ -64,10 +71,21 @@ def local_plan(text):
                          text.strip(), re.I)
     if draft and draft[1].isprintable() and draft[1].strip():
         return [Action('open', 'notepad'), Action('type', draft[1].strip())]
+    field = re.fullmatch(r'(?:(?:kyrex|kbot)[, ]+)?(?:(?:can|could|would) you )?(?:please )?'
+                         r'(?:type|write|enter)(?: this)?(?: here| (?:in|into) (?:the |this )?(?:field|box|search box))?[,: ]+(.{1,500})',
+                         text.strip(), re.I)
     original = desktop.parse(text)
     if original and original.kind == 'type':
         return [original]
+    if field and field[1].isprintable() and field[1].strip():
+        return [Action('write', field[1].strip())]
     phrase = request(text)
+    if phrase in ('watch this window', 'watch this page', 'keep watching', 'start watching', 'watch my screen', 'watch this screen'):
+        return [Action('watch', 'start')]
+    if phrase in ('stop watching', 'stop watching this window', 'stop watching my screen'):
+        return [Action('watch', 'stop')]
+    if phrase in ('what changed', 'what has changed', 'what just changed', 'compare the views'):
+        return [Action('watch', 'compare')]
     if (len(phrase) <= 500 and phrase.isprintable() and (screen_review.requested(phrase) or re.fullmatch(
             r"(?:look at|read|describe|explain|summarize|check) (?:this|the|my) (?:screen|window|page|image|picture|error|dialog|tab)(?: .{1,360})?"
             r"|what (?:can you|do you) see(?: .{1,320})?|what(?:'s| is) (?:this|on (?:this|the) (?:page|screen|window))(?: .{1,320})?"
@@ -79,16 +97,25 @@ def local_plan(text):
     chrome = kbot_navigation.chrome_intent(phrase)
     if chrome:
         return [chrome]
+    if not original or original.kind != 'site':
+        goal = kbot_goal.intent(phrase)
+        if goal:
+            return goal
     parts = re.split(r'(?:,?\s+(?:and then|then|and|followed by)\s+|[.;]\s+)', phrase, flags=re.I)
     if len(parts) > 5:
         return []
     steps = []
-    for part in parts:
+    for index, part in enumerate(parts):
+        if index and index == len(parts)-1 and steps[-1].kind in ('open', 'app', 'switch', 'chrome', 'site'):
+            outcome = kbot_goal.intent(part)
+            if len(outcome) == 1 and outcome[0].kind == 'goal':
+                steps.extend(outcome)
+                continue
         if steps and re.fullmatch(r'(?:maximize|minimize|restore) (?:it|that|that window)[.!?]?', part, re.I):
             prev = steps[-1]
-            if prev.kind != 'open':
+            if prev.kind not in ('open', 'app', 'switch', 'chrome'):
                 return []
-            steps.append(Action('window', part.split()[0].lower(), prev.value))
+            steps.append(Action('window', part.split()[0].lower(), prev.value if prev.kind == 'open' else ''))
             continue
         step = parse_step(part)
         if not step or (len(parts) > 1 and step.kind in ('close', 'type', 'button')):
@@ -190,7 +217,8 @@ def run(session, text, client, stopped, valid, update, fallback):
     steps = local_plan(text)
     if request(text) in ('help', 'what can you do', 'what can i say'):
         return ('You can speak without saying Kyrex. Ask me to open an app or site, scroll, '
-                'point to something, or check a Facebook group. Say stop listening to finish.')
+                'find something on the page, show the mouse grid, watch this window, '
+                'or research posts on Facebook. Say stop listening to finish.')
     if not client or stopped is None or not valid:
         return fallback
     turn = Turn(client, stopped, valid, update)
@@ -212,6 +240,23 @@ def run(session, text, client, stopped, valid, update, fallback):
         if follow in ('keep looking', 'check more posts', 'any more', 'keep checking', 'keep going') or another:
             steps = [Action('scan', another[1] if another else term, '' if another else 'more')]
             turn.group_key = scope
+        mode = getattr(session, 'feed_mode', 'brief')
+        if follow in ('read the matches', 'read me the matches', 'read more matches', 'read the results'):
+            session.feed_context = previous
+            excerpts = getattr(session, 'excerpts', [])
+            session.excerpts = excerpts[3:]
+            if not turn.live():
+                return None
+            return 'From the feed, ' + (' '.join(excerpts[:3]) or 'I have no more matching excerpts.')
+        if steps and steps[0].kind == 'scan' and (steps[0].app == 'more' or another):
+            if not another:
+                turn.seen = session.seen
+            if mode != 'brief':
+                steps = [Action('research', steps[0].value, mode)]
+                turn.more = not another
+                if another and mode == 'facebook':
+                    del turn.group_key
+    session.seen, session.excerpts = set(), []
     try:
         if not steps:
             if (len(text) > 500 or not text.isprintable()
@@ -237,10 +282,38 @@ def run(session, text, client, stopped, valid, update, fallback):
                 expected = 'point' if step.value == 'click' else 'scroll'
                 if not prior or time.monotonic() >= prior.expires or prior.action.kind != expected:
                     raise pointer.TargetError('Which control?' if expected == 'point' else 'Which direction?')
-                step = Action(step.value, prior.action.value, prior.action.app)
+                if prior.action.app == '@pixel':
+                    turn.expected_window, turn.previous_point = prior.identity, prior.binding
+                    step = Action('pixel', 'click')
+                else:
+                    step = Action(step.value, prior.action.value, prior.action.app)
             else:
                 prior = None
-            if step.kind == 'look':
+            if step.kind == 'watch':
+                turn.check()
+                return kbot_watch.execute(session, step.value, turn)
+            elif step.kind == 'goal':
+                turn.check()
+                reply = kbot_goal.advance(step.value, turn)
+                if reply is None:
+                    steps.append(step)
+                    continue
+                if hasattr(turn, 'point'):
+                    session.last_target = Memory(Action('point', '', '@pixel'), turn.expected_window,
+                                                 turn.point, time.monotonic() + 45)
+                return reply
+            elif step.kind in ('mouse', 'drag', 'keys', 'write', 'pixel', 'wheel'):
+                turn.check()
+                reply = kbot_input.execute(step, turn)
+                if step.kind == 'mouse' and step.app == 'move':
+                    old = Memory(Action('point', '', '@pixel'), turn.expected_window, turn.point, time.monotonic()+45)
+            elif step.kind in ('app', 'switch'):
+                turn.check()
+                reply = kbot_apps.execute(step, turn)
+            elif step.kind == 'domain':
+                turn.check()
+                reply = kbot_goal.open_domain(step.value, turn)
+            elif step.kind == 'look':
                 turn.check()
                 return kbot_ui.look(step.value, turn)
             elif step.kind == 'chrome':
@@ -248,16 +321,25 @@ def run(session, text, client, stopped, valid, update, fallback):
             elif step.kind == 'group':
                 turn.check()
                 reply = kbot_feed.open_group(step.value, turn)
-            elif step.kind == 'scan':
+            elif step.kind in ('scan', 'research'):
                 turn.check()
-                reply = kbot_feed.scan(step.value, turn, more=step.app == 'more')
+                mode = step.app if step.kind == 'research' else 'brief'
+                reply = kbot_feed.scan(step.value, turn, more=step.app == 'more' or getattr(turn, 'more', False), mode=mode)
+                session.feed_mode, session.seen = mode, turn.seen
+                session.excerpts = turn.excerpts[3:] if mode != 'brief' else turn.excerpts
                 session.feed_context = step.value, turn.group_key, time.monotonic() + 120
             elif step.kind in ('navigate', 'search'):
                 turn.check()
                 reply, _, turn.expected_window = kbot_navigation.execute(step, turn)
             elif step.kind in ('point', 'click', 'scroll'):
                 turn.check()
-                reply, binding, identity = kbot_ui.perform(step, prior, turn)
+                try:
+                    reply, binding, identity = kbot_ui.perform(step, prior, turn)
+                except kbot_ui.NoBoxes:
+                    if prior or not last or step.kind not in ('click', 'point'):
+                        raise
+                    steps.append(Action('goal', step.kind + ' ' + step.value))
+                    continue
                 turn.expected_window = identity
                 if step.kind in ('point', 'scroll'):
                     remembered = Action('point', step.app) if step.kind == 'scroll' and step.app else step
@@ -270,7 +352,9 @@ def run(session, text, client, stopped, valid, update, fallback):
                 elif not last and (not turn.expected_window or not reply):
                     raise pointer.TargetError(reply or 'I could not verify that step.')
             if last:
-                if turn.expected_window and step.kind in ('open', 'window', 'chrome', 'site'):
+                if reply and reply.startswith('From the feed, '):
+                    return reply
+                if turn.expected_window and step.kind in ('open', 'window', 'chrome', 'site', 'domain', 'app', 'switch'):
                     session.window_context = turn.expected_window, time.monotonic() + 90
                 session.last_target = old
                 return reply if not completed or not reply else ' '.join(completed + [reply])

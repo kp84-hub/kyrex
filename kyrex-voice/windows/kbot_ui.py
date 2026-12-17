@@ -78,9 +78,9 @@ def browser_location(root, module, api):
             return urlsplit(value if '://' in value else 'https://' + value)
 
 
-def wait_site(site, turn, expected_search=None, required_browser=None):
+def wait_site(site, turn, expected_search=None, required_browser=None, domain=None):
     # Confirm navigation using the browser address, not the launcher's return.
-    domain = urlsplit(pointer.SITES[site]).hostname.removeprefix('www.')
+    domain = (domain or urlsplit(pointer.SITES[site]).hostname).removeprefix('www.')
     with connection() as (desktop, module, api):
         def ready():
             try:
@@ -166,6 +166,10 @@ def scene(crop, choices):
     raise TargetError('This window is too large. Make it smaller and try again.')
 
 
+class NoBoxes(TargetError):
+    """No suitable accessibility overlay, before any click was attempted."""
+
+
 def visual_target(root, api, label, desktop, identity, turn):
     choices = {}
     crop = snapshot(desktop, identity, turn)
@@ -188,10 +192,10 @@ def visual_target(root, api, label, desktop, identity, turn):
         if center not in choices or item.CurrentControlType in (50000, 50005):
             choices[center] = item
     if not choices:
-        raise TargetError('I found no accessible controls here. Bring the app to the front and try again.')
+        raise NoBoxes('I found no accessible controls here. Bring the app to the front and try again.')
     nodes = sorted(choices.values(), key=lambda v: (rect(v)[1], rect(v)[0]))
     if len(nodes) > 120:
-        raise TargetError('More than 120 controls are visible. Zoom in or narrow the window.')
+        raise NoBoxes('More than 120 controls are visible. Zoom in or narrow the window.')
     keys = [binding(node) for node in nodes]
     # Retain only the last few local picks, scoped to the same session, view and pixels.
     scope = (identity, root.CurrentName, label)
@@ -237,6 +241,10 @@ def visual_target(root, api, label, desktop, identity, turn):
     return item
 
 
+class NoScrollArea(TargetError):
+    """No scroll event has been sent."""
+
+
 def scrollable(root, module, api):
     matches = []
     for item in [root, *elements(root, api.CreatePropertyCondition(30034, True), 60)]:
@@ -251,7 +259,7 @@ def scrollable(root, module, api):
             continue
     matches.sort(key=lambda match: -match[0])
     if not matches or (len(matches) > 1 and matches[1][0] >= matches[0][0]*.85):
-        raise TargetError('I couldn’t pick one scrollable area. Focus the page and try again.')
+        raise NoScrollArea('I couldn’t pick one scrollable area. Focus the page and try again.')
     return matches[0][1:]
 
 
@@ -431,7 +439,15 @@ def perform(step, prior, turn):
         ensure(desktop, identity, turn)
         x, y = visible(desktop, identity, item)
         if step.kind == 'click':
-            target = actionable(item, api, root, module)
+            try:
+                target = actionable(item, api, root, module)
+            except TargetError:
+                import kbot_input
+                if item.CurrentIsPassword or not item.CurrentIsEnabled or binding(item) != key:
+                    raise
+                frame = snapshot(desktop, identity, turn)
+                reply = kbot_input.gesture('click', [(x, y)], frame, desktop, identity, root, turn)
+                return reply, None, identity
             visible(desktop, identity, target)
             if binding(item) != key:
                 raise TargetError('The selected control changed. I stopped.')

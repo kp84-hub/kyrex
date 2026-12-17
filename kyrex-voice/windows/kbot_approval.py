@@ -15,6 +15,11 @@ def instruction(review):
             return ('Say a target number to choose locally, or say “share once” to send '
                     'this window to Groq for help. Say cancel to stop.')
         return 'Say the target number from the preview, or cancel.'
+    if review.button == 'Type once':
+        return 'Append the displayed text to the focused field without pressing Enter?'
+    if review.button in ('Press keys once', 'Use mouse once', 'Watch window', 'Guide this task',
+                         'Open website', 'Launch app', 'Switch window', 'Research posts', 'Compare once', 'Read feed visually'):
+        return review.text.splitlines()[0][:300]
     if review.button == 'Click once':
         parts = review.text.splitlines()
         name = parts[1] if len(parts) == 3 else ''
@@ -36,7 +41,10 @@ def decision(review, text):
         if review.button and phrase in ('share once', 'analyze once', 'analyse once'):
             return True, None
         words = 'zero one two three four five six seven eight nine ten eleven twelve'.split()
-        number = re.sub(r'^(?:number |choose |target )', '', phrase)
+        words += 'thirteen fourteen fifteen sixteen seventeen eighteen nineteen'.split()
+        for tens in ('twenty', 'thirty', 'forty'):
+            words.extend([tens] + [tens + ' ' + unit for unit in words[1:10]])
+        number = re.sub(r'^(?:number |choose |target )', '', phrase).replace('-', ' ')
         index = words.index(number) if number in words else int(number) if re.fullmatch('[0-9]{1,3}', number) else 0
         if 1 <= index <= len(review.boxes):
             return True, index
