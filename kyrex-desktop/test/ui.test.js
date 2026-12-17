@@ -320,3 +320,17 @@ test('PC control shows the live mic and the spoken stop command', async () => {
     f.dispose();
   }
 });
+
+test('approval mic has a separate state and clears on Stop', async () => {
+  const f = fixture('launcher');
+  await tick();
+  f.handlers.get('native-mode')({ payload: 'control' });
+  f.handlers.get('native-voice')({ payload: 'approval' });
+  const icon = f.root.querySelector('.orb');
+  assert.equal(icon.dataset.voice, 'approval');
+  assert.match(icon.title, /Approve or cancel/);
+  f.handlers.get('native-voice')({ payload: 'off' });
+  assert.equal(icon.dataset.mode, undefined);
+  assert.doesNotMatch(icon.title, /Approve or cancel/);
+  f.dispose();
+});

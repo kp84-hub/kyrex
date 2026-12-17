@@ -91,6 +91,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid #75cfff; outline-
 .orb[data-voice="looking"] { box-shadow: inset 0 0 14px #45ffd0; }
 .orb[data-voice="review"], .orb[data-voice="error"] { box-shadow: inset 0 0 14px #ffb34a; }
 .orb[data-voice="speaking"] .mascot-mouth { opacity: 1; animation: mascot-talk .18s infinite alternate; }
+.orb[data-mode="control"][data-voice="approval"]::after { content: "Approve?"; background: #65390d; border-color: #ffcd82; color: white; }
 .orb[data-mode="control"][data-voice="listening"]::after { content: "Mic on"; background: #034937; border-color: #5decc4; color: #eafff9; }
 @media (prefers-reduced-motion: reduce) { .orb[data-voice] .mascot-mouth { animation: none; } }
 

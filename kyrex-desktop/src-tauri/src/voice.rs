@@ -17,6 +17,7 @@ const PHASES: &[&str] = &[
     "thinking",
     "looking",
     "review",
+    "approval",
     "speaking",
     "connecting",
     "error",

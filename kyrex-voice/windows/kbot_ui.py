@@ -443,3 +443,33 @@ def perform(step, prior, turn):
         if binding(item) != key:
             raise TargetError('The target changed during the move. Please point to it again.')
         return reply, (key, visual), identity
+
+
+def look(question, turn):
+    """One approved, read-only view. The description is never parsed as an action."""
+    with connection() as (desktop, _, _):
+        identity = desktop.identity()
+        if turn.expected_window and turn.expected_window != identity:
+            raise TargetError('The window changed before I could look.')
+        frame = snapshot(desktop, identity, turn).image.copy()
+        frame.thumbnail((1600, 1100))
+        if all(low == high for low, high in frame.getextrema()):
+            raise TargetError('Windows returned a blank picture. Bring the app to the front.')
+        for quality in (88, 72, 55, 35):
+            raw = jpeg(frame, quality)
+            if len(raw) <= 525000:
+                break
+        else:
+            raise TargetError('Please make the window smaller and ask again.')
+        turn.confirm('Send this window and question to Vision Bot (Groq) once? The answer '
+                     'will be spoken locally. Check for private details.\n' + question,
+                     'Share window once', raw)
+        refocus(desktop, identity, turn)
+        result = turn.advice({'task': 'look', 'text': question,
+                              'image': base64.b64encode(raw).decode('ascii')})
+        ensure(desktop, identity, turn)
+        answer = result.get('answer')
+        if (set(result) != {'answer'} or not isinstance(answer, str) or not answer.isprintable()
+                or not 1 <= len(answer.strip()) <= 800):
+            raise TargetError('I couldn’t verify a description of that window.')
+        return 'From the preview, ' + answer.strip()

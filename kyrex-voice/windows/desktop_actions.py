@@ -73,13 +73,14 @@ class Draft(Review):
             return
         win = tk.Toplevel(root)
         win.title('Kbot · Review dictation')
+        win.bind('<Map>', lambda event: self.shown.set() if event.widget == win else None)
         win.attributes('-topmost', True)
         ttk.Label(win, text='Insert at the cursor in the active Notepad tab?').pack(padx=20, pady=10)
         ttk.Label(win, text=self.raw, wraplength=420).pack(padx=20, pady=8)
-        ttk.Label(win, text='No saving or sending. Expires in 30 seconds.').pack()
+        ttk.Label(win, text='Say “yes, approve” or “cancel”. Expires in 30 seconds.').pack()
         def close(approved=False):
-            win.destroy()
             self.finish(approved)
+            win.destroy()
         ttk.Button(win, text='Cancel', command=close).pack(side='left', padx=20, pady=12)
         ttk.Button(win, text='Insert once', command=lambda: close(True)).pack(side='right', padx=20)
         win.protocol('WM_DELETE_WINDOW', close)

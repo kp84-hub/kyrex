@@ -206,7 +206,7 @@ follow-up timer is required, even after long pauses. Nearby voices may issue
 commands. The worker keeps a short rolling audio buffer on this PC, sends
 detected speech to the configured transcription service and closes the mic
 while acting or speaking. Say “Stop listening” while the mic is on to end the
-session. During a review or action use Stop on the companion. Chat only and
+session. In a voice review you can also say “Stop listening”. Use the tray Stop control at any time. Chat only and
 Review only retain their local wake word and normal follow-up timer.
 
 With PC control active, Kbot handles execution and follow-ups locally. Unknown commands stay out of regular Chat. Switch to Chat only for
@@ -264,6 +264,29 @@ these commands. Some apps and protected windows can block automation.
   “Navigate to NC Triangle on Facebook” offers a Facebook search instead.
   YouTube search is also supported. Kbot verifies the results address and
   does not choose a search result for you.
+
+### Voice approvals and looking at a window
+
+PC Control reads a review prompt locally and then opens the mic for one
+response. Wait for the amber “Approve?” indicator. Say “Yes, approve” or
+“Cancel”. A timeout, lost lease or unclear reply cancels the review.
+Anyone within earshot could approve. Use this mode in a trusted setting.
+Nearby voices and audio playback can be transcribed. A voice answer is
+only valid for that pending review. It never becomes the next command.
+
+For a numbered preview, say “number three” to select locally or “share once”
+to send the displayed image and target label to Groq. Confirm the final
+click separately. Manual review buttons remain available.
+Ask “What am I looking at?”, “Read this page” or “Where is Settings?” in
+PC Control. Kbot can send one approved active-window preview with the
+question to Groq, then read the answer using the Windows voice. No ongoing
+screen recording or Chat history is involved. The answer cannot run actions.
+Protected or minimized windows may not support capture.
+
+For Chat only and Review only, the Windows wake model now includes alternate
+pronunciations such as “Kai Rex”, “Key Rex”, “Kay Rex”, “Ky Ricks” and
+“Hey Kyrex”. Wait for the tone. Similar-sounding phrases can still trigger it.
+PC Control skips this wake detector entirely.
 
 ### Checking visible Facebook group posts
 

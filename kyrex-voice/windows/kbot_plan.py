@@ -7,6 +7,7 @@ import desktop_actions as desktop
 from desktop_actions import Action
 import pointer_control as pointer
 import kbot_review
+import screen_review
 import kbot_navigation
 import kbot_feed
 
@@ -67,6 +68,11 @@ def local_plan(text):
     if original and original.kind == 'type':
         return [original]
     phrase = request(text)
+    if (len(phrase) <= 500 and phrase.isprintable() and (screen_review.requested(phrase) or re.fullmatch(
+            r"(?:look at|read|describe|explain|summarize|check) (?:this|the|my) (?:screen|window|page|image|picture|error|dialog|tab)(?: .{1,360})?"
+            r"|what (?:can you|do you) see(?: .{1,320})?|what(?:'s| is) (?:this|on (?:this|the) (?:page|screen|window))(?: .{1,320})?"
+            r"|where (?:is|are|can i find|do i click) .{1,340}|look at (?:this|that)(?: .{1,360})?", phrase))):
+        return [Action('look', phrase)]
     feed = kbot_feed.intent(phrase)
     if feed:
         return feed
@@ -234,7 +240,10 @@ def run(session, text, client, stopped, valid, update, fallback):
                 step = Action(step.value, prior.action.value, prior.action.app)
             else:
                 prior = None
-            if step.kind == 'chrome':
+            if step.kind == 'look':
+                turn.check()
+                return kbot_ui.look(step.value, turn)
+            elif step.kind == 'chrome':
                 reply = kbot_navigation.open_chrome(step.value, turn)
             elif step.kind == 'group':
                 turn.check()

@@ -251,8 +251,13 @@ class Controller:
                 desktop = getattr(self.account, 'desktop', None)
                 reply = NotImplemented
                 if desktop:
+                    def desktop_update(message=None, **details):
+                        self.update(message, **details)
+                        if hands_free and 'review' in details:
+                            import kbot_approval
+                            kbot_approval.ask(self, details['review'], connection, stop_pc_session)
                     reply = desktop(text, client, stopped,
-                        lambda: connection.healthy.is_set() and connection.epoch == epoch, self.update)
+                        lambda: connection.healthy.is_set() and connection.epoch == epoch, desktop_update)
                 # The active PC session owns every turn, including follow-ups.
                 # No unhandled command may enter either remote conversation path.
                 if reply is NotImplemented and getattr(self.account, 'controls', False) is True:
@@ -278,7 +283,7 @@ class Controller:
                 self.update('Preparing the reply…')
                 if getattr(self.account, 'desktop_mode', False):
                     self.update(None, spoken_reply=reply)
-                if settings['engine'] == 'openai':
+                if settings['engine'] == 'openai' and not (hands_free and reply.startswith('From the preview, ')):
                     audio = client.speech(reply)
                     if stopped.is_set(): return
                     self.play(audio, stopped)
@@ -303,15 +308,17 @@ class Controller:
             self.client = None
 
 
-    def record_pc_speech(self, stopped, connection):
+    def record_pc_speech(self, stopped, connection, *, approval=False):
         """Block until one utterance. Keep only a short local lead-in during silence."""
         from collections import deque
         import numpy as np
         import sounddevice as sd
 
         epoch = connection.epoch
+        deadline = time.monotonic() + 10 if approval else None
         def available():
-            return not stopped.is_set() and connection.healthy.is_set() and connection.epoch == epoch
+            return (not stopped.is_set() and connection.healthy.is_set() and connection.epoch == epoch
+                    and (deadline is None or time.monotonic() < deadline))
 
         lead = deque(maxlen=5)
         frames = []
@@ -320,7 +327,7 @@ class Controller:
         with sd.RawInputStream(samplerate=16000, channels=1, dtype='int16', blocksize=1600) as mic:
             if not available():
                 return None
-            self.update('Listening for PC commands')
+            self.update('Awaiting voice approval' if approval else 'Listening for PC commands')
             while available():
                 data, overflow = mic.read(1600)
                 if not available():
@@ -401,14 +408,15 @@ class Controller:
             stopped.wait(duration + .1)
             winsound.PlaySound(None, 0)
 
-    def speak_device(self, text, stopped):
+    def speak_device(self, text, stopped, *, approval=False):
         import comtypes
         import comtypes.client
         comtypes.CoInitialize()
         try:
-            speaker = comtypes.client.CreateObject('SAPI.SpVoice'); self.update('Speaking the reply')
+            speaker = comtypes.client.CreateObject('SAPI.SpVoice')
+            self.update('Review the window on your PC.' if approval else 'Speaking the reply')
             if stopped.is_set(): return
-            speaker.Speak(text, 1)
+            speaker.Speak(text, 17)  # Async plain text. Never parse page content as SAPI XML.
             while not speaker.WaitUntilDone(100):
                 if stopped.is_set(): speaker.Speak('', 3); break
         finally:

@@ -31,7 +31,7 @@ export function render(root, { mode, invoke, listen }) {
     audio_error: 'Could not load audio libraries. Restart Kbot and try again.',
     off: 'Background voice off', connecting: 'Connecting…', listening: 'Listening for Kyrex',
     thinking: 'Thinking…', looking: 'Reading the shared window…', speaking: 'Speaking',
-    review: 'Review the window before sharing', error: 'The background voice worker stopped unexpectedly. Restart Kbot.',
+    review: 'Review the requested action', approval: 'Mic on · Approve or cancel by voice', error: 'The background voice worker stopped unexpectedly. Restart Kbot.',
     session_error: 'Your desktop sign-in changed. Start listening again.',
     settings_error: 'Kbot could not read voice settings. Check your connection and desktop sign-in.',
     setup_error: 'Voice setup is incomplete. Open Chat → Connections → Voice to check speech settings.',
@@ -144,7 +144,7 @@ export function render(root, { mode, invoke, listen }) {
         <p id="voice-state" aria-live="polite">Background voice off</p>
         <div class="actions"><button id="wake" class="primary">Chat only</button><button id="desktop">Kbot Control</button><button id="silence">Stop</button></div>
         <small>PC control sends voice commands to Kbot only. Choose Review only to share a window or Chat only for conversation. Stop to switch modes.</small>
-        <label class="option"><input id="desktop-actions" type="checkbox"><span>Allow PC actions for this session<small>The mic stays ready between commands without “Kyrex”. Nearby speech can reach your speech provider and control this PC. Say “Stop listening” or press Stop.</small></span></label>
+        <label class="option"><input id="desktop-actions" type="checkbox"><span>Allow PC actions for this session<small>The mic stays ready between commands without “Kyrex”. Nearby speech can reach your provider, issue commands and approve actions. Say “Stop listening” or press Stop.</small></span></label>
         <label class="option"><input id="plan-text" type="checkbox" disabled><span>Use Groq text planning for this session<small>Send unfamiliar PC commands to Vision Bot automatically. Images still require review.</small></span></label>
         <small>Chat only and Review only wait for “Kyrex”. Starting moves listening here. Commands go to your speech provider.</small>
       </section>

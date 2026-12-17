@@ -43,7 +43,7 @@ export function speech(root, { invoke, subscribe, states, modes, ended, voiceSta
     root.querySelector('strong').textContent = modes[mode] || 'Kbot Control';
     if (!words.length) status.textContent = notice || (muted ? 'Mic off. Choose a mode to resume.' :
       mode === 'chat' ? 'Stop Chat only before switching modes.' :
-      active ? voiceStatus(mode, phase) : 'PC actions send nearby speech for transcription. No wake word.');
+      active ? voiceStatus(mode, phase) : 'No wake word. Nearby voices can issue and approve commands.');
     show(true);
   }
   const on = (event, fn) => subscribe(event, fn).catch(() => {});

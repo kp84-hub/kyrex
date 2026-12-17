@@ -31,7 +31,7 @@ class DesktopSession:
             if not action:
                 return NotImplemented
             return 'To use desktop controls, stop listening, enable PC actions and select Kbot Control.'
-        if screen_review.requested(text):
+        if client is None and screen_review.requested(text):
             self.last_target = self.feed_context = self.window_context = None
             return 'For a shared window review, stop PC control and choose Review only.'
         if action and (action.kind in ('type', 'button', 'close') or client is None):
@@ -59,6 +59,8 @@ class DesktopSession:
 
 
 def phase(message):
+    if message == 'Awaiting voice approval':
+        return 'approval'
     if message == 'PC listening ended':
         return 'off'
     if message.startswith(('Listening for', 'Speak after')):
