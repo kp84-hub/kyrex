@@ -58,3 +58,61 @@ def execute(step, turn):
     os.startfile(url)
     ui.wait_site(site, turn, expected_search=url)
     return 'I opened the search results on ' + site.title() + '.', None, turn.expected_window
+
+
+def chrome_intent(phrase):
+    match = re.fullmatch(r'(?:open|start|launch|bring up)(?: up)? (?:google )?chrome'
+                         r'(?:,? (?:and then |then |and )?(?:go to|visit|open|navigate to|take me to) (.+))?', phrase)
+    if match:
+        if not match[1]:
+            return Action('chrome', '')
+        site = parse('open ' + match[1])
+    else:
+        match = re.fullmatch(r'(?:open|visit|go to|launch) (.+) in (?:google )?chrome', phrase)
+        if not match:
+            return None
+        site = parse('open ' + match[1])
+    if site and site.kind == 'site':
+        return Action('chrome', site.value)
+
+
+def chrome_path():
+    from pathlib import Path
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                            r'SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe') as key:
+            value, kind = winreg.QueryValueEx(key, '')
+        path = Path(value.strip('"'))
+        if (kind == winreg.REG_SZ and path.is_absolute() and not path.drive.startswith('\\')
+                and path.name.lower() == 'chrome.exe' and path.is_file()):
+            return str(path)
+    except (OSError, ValueError, AttributeError):
+        pass
+    raise pointer.TargetError('I couldn’t verify a system installation of Chrome. Try opening the site in your default browser.')
+
+
+def open_chrome(site, turn):
+    import subprocess
+    import kbot_ui as ui
+    from desktop_actions import Windows, wait_for
+    command = [chrome_path()]
+    if site:
+        command.append(pointer.SITES[site])
+    turn.check()
+    subprocess.Popen(command, shell=False)
+    if site:
+        ui.wait_site(site, turn, required_browser='chrome.exe')
+        return 'I verified the ' + site + ' address in Chrome.'
+    desktop = Windows()
+    def ready():
+        try:
+            identity = desktop.identity()
+            if desktop.process(identity[1]) == 'chrome.exe':
+                turn.expected_window = identity
+                return True
+        except Unavailable:
+            return False
+    if not wait_for(ready, turn.live, 8):
+        raise pointer.TargetError('I requested Chrome but couldn’t verify its window.')
+    return 'Chrome is in front.'

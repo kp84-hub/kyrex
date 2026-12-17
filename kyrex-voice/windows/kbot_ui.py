@@ -71,31 +71,37 @@ def browser_address(item, root, api):
     return False
 
 
-def wait_site(site, turn, expected_search=None):
+def browser_location(root, module, api):
+    for item in elements(root, api.CreatePropertyCondition(30003, 50004)):
+        if browser_address(item, root, api):
+            value = item.GetCurrentPattern(10002).QueryInterface(module.IUIAutomationValuePattern).CurrentValue
+            return urlsplit(value if '://' in value else 'https://' + value)
+
+
+def wait_site(site, turn, expected_search=None, required_browser=None):
     # Confirm navigation using the browser address, not the launcher's return.
     domain = urlsplit(pointer.SITES[site]).hostname.removeprefix('www.')
     with connection() as (desktop, module, api):
         def ready():
             try:
                 identity = desktop.identity()
-                if desktop.process(identity[1]) not in pointer.BROWSERS:
+                process = desktop.process(identity[1])
+                if process not in pointer.BROWSERS or (required_browser and process != required_browser):
                     return False
                 root = api.ElementFromHandle(identity[0])
-                for item in elements(root, api.CreatePropertyCondition(30003, 50004)):
-                    if not browser_address(item, root, api):
-                        continue
-                    value = item.GetCurrentPattern(10002).QueryInterface(module.IUIAutomationValuePattern).CurrentValue
-                    url = urlsplit(value if '://' in value else 'https://' + value)
-                    if expected_search:
-                        search = urlsplit(expected_search)
-                        query = parse_qs(url.query)
-                        if (url.path.rstrip('/') != search.path.rstrip('/') or
-                                any(query.get(k) != v for k, v in parse_qs(search.query).items())):
-                            continue
-                    if (url.scheme == 'https' and url.hostname in {domain, 'www.' + domain}
-                            and desktop.identity() == identity):
-                        turn.expected_window = identity
-                        return True
+                url = browser_location(root, module, api)
+                if not url:
+                    return False
+                if expected_search:
+                    search = urlsplit(expected_search)
+                    query = parse_qs(url.query)
+                    if (url.path.rstrip('/') != search.path.rstrip('/') or
+                            any(query.get(k) != v for k, v in parse_qs(search.query).items())):
+                        return False
+                if (url.scheme == 'https' and url.hostname in {domain, 'www.' + domain}
+                        and desktop.identity() == identity):
+                    turn.expected_window = identity
+                    return True
             except Exception:
                 return False
             return False
@@ -437,3 +443,33 @@ def perform(step, prior, turn):
         if binding(item) != key:
             raise TargetError('The target changed during the move. Please point to it again.')
         return reply, (key, visual), identity
+
+
+def look(question, turn):
+    """One approved, read-only view. The description is never parsed as an action."""
+    with connection() as (desktop, _, _):
+        identity = desktop.identity()
+        if turn.expected_window and turn.expected_window != identity:
+            raise TargetError('The window changed before I could look.')
+        frame = snapshot(desktop, identity, turn).image.copy()
+        frame.thumbnail((1600, 1100))
+        if all(low == high for low, high in frame.getextrema()):
+            raise TargetError('Windows returned a blank picture. Bring the app to the front.')
+        for quality in (88, 72, 55, 35):
+            raw = jpeg(frame, quality)
+            if len(raw) <= 525000:
+                break
+        else:
+            raise TargetError('Please make the window smaller and ask again.')
+        turn.confirm('Send this window and question to Vision Bot (Groq) once? The answer '
+                     'will be spoken locally. Check for private details.\n' + question,
+                     'Share window once', raw)
+        refocus(desktop, identity, turn)
+        result = turn.advice({'task': 'look', 'text': question,
+                              'image': base64.b64encode(raw).decode('ascii')})
+        ensure(desktop, identity, turn)
+        answer = result.get('answer')
+        if (set(result) != {'answer'} or not isinstance(answer, str) or not answer.isprintable()
+                or not 1 <= len(answer.strip()) <= 800):
+            raise TargetError('I couldn’t verify a description of that window.')
+        return 'From the preview, ' + answer.strip()

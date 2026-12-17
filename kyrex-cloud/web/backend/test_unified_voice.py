@@ -1049,3 +1049,15 @@ def test_window_advice_only_returns_visible_control_index():
     for change in ({'count':121}, {'task':'icon'}, {'task':'plan'}, {'image':'https://example.org/'}):
         with pytest.raises(ValueError):
             advice.validate({**data, **change})
+
+
+def test_kbot_window_question_is_read_only():
+    import kbot_advisor as advice
+    data = {'task':'look','text':'Where is Settings?', 'image':base64.b64encode(b'\xff\xd8test\xff\xd9').decode()}
+    assert advice.validate(data)[0] == advice.LOOK
+    assert advice.decode({'content':'{"answer":"Top right."}'}, data) == {'answer':'Top right.'}
+    for content in ('{"answer":"Display", "steps":["open Notepad"]}', '{"index":2}', '{"answer":""}'):
+        with pytest.raises(ValueError):
+            advice.decode({'content':content}, data)
+    with pytest.raises(ValueError):
+        advice.validate({**data, 'count':1})

@@ -13,9 +13,11 @@ const PHASES: &[&str] = &[
     "mic_start",
     "audio_error",
     "listening",
+    "off",
     "thinking",
     "looking",
     "review",
+    "approval",
     "speaking",
     "connecting",
     "error",
@@ -29,6 +31,10 @@ const PHASES: &[&str] = &[
     "request_error",
     "speech_error",
 ];
+
+fn terminal_phase(phase: &str) -> bool {
+    phase.ends_with("_error") || phase == "off"
+}
 
 #[derive(Default)]
 pub struct Listener(Mutex<Option<(u32, std::process::ChildStdin)>>);
@@ -147,7 +153,7 @@ pub async fn background_voice(
                 let _ = reader.join();
                 let mut reason = terminal;
                 for phase in events.try_iter() {
-                    if PHASES.contains(&phase.as_str()) && phase.ends_with("_error") {
+                    if PHASES.contains(&phase.as_str()) && terminal_phase(&phase) {
                         reason = phase;
                     }
                 }
@@ -166,7 +172,7 @@ pub async fn background_voice(
                     continue;
                 }
                 if PHASES.contains(&phase.as_str()) {
-                    if phase.ends_with("_error") {
+                    if terminal_phase(&phase) {
                         terminal = phase;
                     } else {
                         if !ready {

@@ -24,12 +24,14 @@ export function render(root, { mode, invoke, listen }) {
     mic_start: 'opening the microphone',
   };
   const modes = { chat: 'Chat only', review: 'Kbot Control · Review only', control: 'Kbot Control · PC control on' };
+  const voiceStatus = (mode, phase) => mode === 'control' && phase === 'listening'
+    ? 'Listening · Speak normally or say “Stop listening”' : states[phase];
   const ended = phase => ['off', 'error'].includes(phase) || phase.endsWith('_error');
   const states = {
     audio_error: 'Could not load audio libraries. Restart Kbot and try again.',
     off: 'Background voice off', connecting: 'Connecting…', listening: 'Listening for Kyrex',
     thinking: 'Thinking…', looking: 'Reading the shared window…', speaking: 'Speaking',
-    review: 'Review the window before sharing', error: 'The background voice worker stopped unexpectedly. Restart Kbot.',
+    review: 'Review the requested action', approval: 'Mic on · Approve or cancel by voice', error: 'The background voice worker stopped unexpectedly. Restart Kbot.',
     session_error: 'Your desktop sign-in changed. Start listening again.',
     settings_error: 'Kbot could not read voice settings. Check your connection and desktop sign-in.',
     setup_error: 'Voice setup is incomplete. Open Chat → Connections → Voice to check speech settings.',
@@ -46,7 +48,7 @@ export function render(root, { mode, invoke, listen }) {
     states[code + '_timeout_error'] = 'Voice timed out while ' + label + '. Choose a voice mode to retry.';
   }
   if (mode === 'speech') {
-    unlisten.push(speech(root, { invoke, subscribe, states, modes, ended }));
+    unlisten.push(speech(root, { invoke, subscribe, states, modes, ended, voiceStatus }));
   } else if (mode === 'launcher') {
     root.innerHTML = `<button class="orb" aria-label="Talk to Kbot" aria-description="Click to chat. Hold to read notifications. Drag to move. Press N for notifications." aria-keyshortcuts="N" title="Kbot · click to chat, hold for notifications, drag to move, right-click for settings"><span class="mascot" aria-hidden="true">
       <svg class="mascot-clips" width="0" height="0"><defs><clipPath id="mascot-body-clip" clipPathUnits="objectBoundingBox"><path clip-rule="evenodd" d="M0 0H1V1H0Z M.218 .652L.265 .667L.286 .743L.188 .866L.071 .858L.076 .745L.161 .667Z M.746 .652L.794 .639L.865 .671L.946 .765L.948 .864L.884 .865L.797 .812L.735 .721Z M.337 .829L.433 .842L.475 1L.270 1L.295 .867Z M.598 .850L.684 .840L.767 1L.535 1L.548 .906Z"/></clipPath></defs></svg>
@@ -69,7 +71,7 @@ export function render(root, { mode, invoke, listen }) {
       if (!Object.hasOwn(states, phase)) return;
       if (ended(phase)) delete orb.dataset.mode;
       orb.dataset.voice = phase;
-      orb.title = phase === 'off' ? title : (modes[orb.dataset.mode] ? modes[orb.dataset.mode] + ' · ' : '') + states[phase] + ' · Right-click for settings';
+      orb.title = phase === 'off' ? title : (modes[orb.dataset.mode] ? modes[orb.dataset.mode] + ' · ' : '') + voiceStatus(orb.dataset.mode, phase) + ' · Right-click for settings';
     }).catch(report);
     subscribe('companion-phase', phase => {
       if (['idle', 'listening', 'thinking', 'replying', 'speaking'].includes(phase)) orb.dataset.phase = phase;
@@ -142,9 +144,9 @@ export function render(root, { mode, invoke, listen }) {
         <p id="voice-state" aria-live="polite">Background voice off</p>
         <div class="actions"><button id="wake" class="primary">Chat only</button><button id="desktop">Kbot Control</button><button id="silence">Stop</button></div>
         <small>PC control sends voice commands to Kbot only. Choose Review only to share a window or Chat only for conversation. Stop to switch modes.</small>
-        <label class="option"><input id="desktop-actions" type="checkbox"><span>Allow PC actions for this session<small>Open apps and sites, scroll, or point to a control and say “Now click that.” Review each new target before clicking. You choose whether to share a window preview. Stop turns control off.</small></span></label>
+        <label class="option"><input id="desktop-actions" type="checkbox"><span>Allow PC actions for this session<small>The mic stays ready between commands without “Kyrex”. Nearby speech can reach your provider, issue commands and approve actions. Say “Stop listening” or press Stop.</small></span></label>
         <label class="option"><input id="plan-text" type="checkbox" disabled><span>Use Groq text planning for this session<small>Send unfamiliar PC commands to Vision Bot automatically. Images still require review.</small></span></label>
-        <small>Both modes listen for “Kyrex” while Chat is hidden. Starting moves listening here. Wake audio stays local. Commands go to your speech provider.</small>
+        <small>Chat only and Review only wait for “Kyrex”. Starting moves listening here. Commands go to your speech provider.</small>
       </section>
       <label class="option"><input type="checkbox" id="roaming"><span>Fly around<small>Flights, sleepy breaks and the occasional rocket mishap. He stays put during chats and while you hover. Windows reduced motion keeps him still.</small></span></label>
       <label class="option"><input type="checkbox" id="pinned"><span>Keep Chat on top<small>The floating icon always stays on top.</small></span></label>
@@ -155,6 +157,7 @@ export function render(root, { mode, invoke, listen }) {
       <p><small>Drag the icon to move it. Right-click the tray icon to hide it or quit. Closing Chat hides its panel; accepted tasks keep running. Background voice stays on until stopped or you quit.</small></p>
     </main>`;
     const status = root.querySelector('[role="status"]');
+    let activeMode = '';
     const modeLabel = root.querySelector('#voice-mode');
     const control = root.querySelector('#desktop-actions');
     const planning = root.querySelector('#plan-text');
@@ -169,6 +172,7 @@ export function render(root, { mode, invoke, listen }) {
     }).catch(report);
     subscribe('native-mode', mode => {
       if (!Object.hasOwn(modes, mode)) return;
+      activeMode = mode;
       modeLabel.textContent = modes[mode];
       control.checked = mode === 'control';
       planning.disabled = true;
@@ -180,9 +184,10 @@ export function render(root, { mode, invoke, listen }) {
       if (ended(phase)) {
         control.checked = planning.checked = false;
         planning.disabled = true;
+        activeMode = '';
         modeLabel.textContent = 'Background voice';
       }
-      root.querySelector('#voice-state').textContent = states[phase];
+      root.querySelector('#voice-state').textContent = voiceStatus(activeMode, phase);
     }).catch(report);
     for (const id of ['wake', 'desktop', 'silence']) {
       root.querySelector('#' + id).onclick = () => invoke('background_voice', {

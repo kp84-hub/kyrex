@@ -19,9 +19,10 @@ class Prompt(Review):
         win = tk.Toplevel(root)
         win.title('Kbot Control')
         win.attributes('-topmost', True)
-        def finish(allowed=False):
+        win.bind('<Map>', lambda event: self.shown.set() if event.widget == win else None)
+        def finish(allowed=False, choice=None):
+            self.finish(allowed, choice=choice)
             win.destroy()
-            self.finish(allowed)
         try:
             if self.raw:
                 from PIL import Image, ImageTk
@@ -37,13 +38,14 @@ class Prompt(Review):
                     def select(event):
                         index = hit(self.boxes, event.x*width/img.width, event.y*height/img.height)
                         if index:
-                            self.choice = index
-                            finish(True)
+                            finish(True, index)
                         else:
                             win.bell()
                     panel.configure(cursor='crosshair')
                     panel.bind('<ButtonRelease-1>', select)
             ttk.Label(win, text=self.text, wraplength=490).pack(padx=18, pady=14)
+            hint = ('Say a number or “cancel”' if not self.button else 'Say a number, “share once” or “cancel”') if self.boxes else 'Say “yes, approve” or “cancel”'
+            ttk.Label(win, text=hint).pack(pady=4)
             ttk.Button(win, text='Cancel', command=finish).pack(side='left', padx=12, pady=12)
             if self.button:
                 ttk.Button(win, text=self.button, command=lambda: finish(True)).pack(side='right', padx=12, pady=12)

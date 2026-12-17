@@ -50,15 +50,19 @@ class Review:
         self.valid = valid
         self.deadline = time.monotonic() + 30
         self.done = threading.Event()
+        self.shown = threading.Event()
+        self.decision_lock = threading.Lock()
         self.approved = False
 
     def active(self):
         return self.valid() and not self.stopped.is_set() and time.monotonic() < self.deadline
 
-    def finish(self, allow=False):
-        if not self.done.is_set():
-            self.approved = allow and self.active()
-            self.done.set()
+    def finish(self, allow=False, *, choice=None):
+        with self.decision_lock:
+            if not self.done.is_set():
+                self.approved = allow and self.active()
+                self.choice = choice if self.approved else None
+                self.done.set()
 
     def show(self, root):
         import tkinter as tk

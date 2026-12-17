@@ -302,3 +302,35 @@ test('text planning belongs only to the explicitly enabled PC session', async ()
     f.dispose();
   }
 });
+
+test('PC control shows the live mic and the spoken stop command', async () => {
+  for (const view of ['settings', 'launcher', 'speech']) {
+    const f = fixture(view);
+    await tick();
+    const show = mode => {
+      f.handlers.get('native-mode')({ payload: mode });
+      f.handlers.get('native-voice')({ payload: 'listening' });
+      if (view === 'speech') f.handlers.get('launcher-hover')({ payload: true });
+      return view === 'launcher' ? f.root.querySelector('.orb').title :
+        f.root.querySelector(view === 'settings' ? '#voice-state' : '[role=status]').textContent;
+    };
+    assert.match(show('control'), /Stop listening/);
+    f.handlers.get('native-voice')({ payload: 'off' });
+    assert.match(show('review'), /Listening for Kyrex/);
+    f.dispose();
+  }
+});
+
+test('approval mic has a separate state and clears on Stop', async () => {
+  const f = fixture('launcher');
+  await tick();
+  f.handlers.get('native-mode')({ payload: 'control' });
+  f.handlers.get('native-voice')({ payload: 'approval' });
+  const icon = f.root.querySelector('.orb');
+  assert.equal(icon.dataset.voice, 'approval');
+  assert.match(icon.title, /Approve or cancel/);
+  f.handlers.get('native-voice')({ payload: 'off' });
+  assert.equal(icon.dataset.mode, undefined);
+  assert.doesNotMatch(icon.title, /Approve or cancel/);
+  f.dispose();
+});
