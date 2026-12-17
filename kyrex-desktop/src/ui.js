@@ -142,7 +142,7 @@ export function render(root, { mode, invoke, listen }) {
         <p id="voice-state" aria-live="polite">Background voice off</p>
         <div class="actions"><button id="wake" class="primary">Chat only</button><button id="desktop">Kbot Control</button><button id="silence">Stop</button></div>
         <small>PC control sends voice commands to Kbot only. Choose Review only to share a window or Chat only for conversation. Stop to switch modes.</small>
-        <label class="option"><input id="desktop-actions" type="checkbox"><span>Allow PC actions for this session<small>Optional for this session. Open Calculator or Notepad, close the foreground Notepad window, press Calculator buttons, resize windows or review dictation. Stop turns control off.</small></span></label>
+        <label class="option"><input id="desktop-actions" type="checkbox"><span>Allow PC actions for this session<small>Open supported sites, move the pointer to labeled controls, resize windows, use Calculator or review Notepad dictation. Stop turns control off.</small></span></label>
         <small>Both modes listen for “Kyrex” while Chat is hidden. Starting moves listening here. Wake audio stays local. Commands go to your speech provider.</small>
       </section>
       <label class="option"><input type="checkbox" id="roaming"><span>Fly around<small>Flights, sleepy breaks and the occasional rocket mishap. He stays put during chats and while you hover. Windows reduced motion keeps him still.</small></span></label>

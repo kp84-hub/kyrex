@@ -202,7 +202,19 @@ within earshot can speak these commands during the session. Use **Stop** in
 settings or **Stop background listening** in the tray to turn it off.
 
 With an unlocked desktop, say “Kyrex”, wait for the tone, then try these
-commands individually. Each acts on the foreground window after transcription.
+commands individually. With PC control active, Kbot handles commands and
+follow-ups locally. Unknown commands stay in Kbot. Switch to Chat only for
+conversation or Review only for a reviewed screenshot. Transcription and
+speech playback still use configured voice services.
+
+- “Open Facebook” opens the fixed HTTPS homepage in the default browser.
+  Other supported destinations include ChatGPT, Gmail, Google, Google Maps,
+  YouTube, GitHub, LinkedIn, Instagram, Reddit, Outlook and Amazon.
+- “Move the mouse over to the Dot icon on the ChatGPT page” looks for a
+  visible named control on the front browser page. “Hover over Search”
+  searches the active window. Kbot uses local Windows accessibility labels
+  and tooltips. It cannot identify unlabeled artwork by appearance. Move
+  your mouse to interrupt. Moving the pointer does not click.
 
 - “Open Calculator” or “Open Notepad” launches the Windows app.
 - “Close Notepad” requests a normal close of the foreground Notepad window. Handle any save prompt yourself.
