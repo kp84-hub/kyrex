@@ -117,8 +117,8 @@ def test_unavailable_remote_jev_uses_deterministic_route(tmp_path, monkeypatch):
     assert result["reason"] == "jev_error"
 
 
-def test_remote_jev_client_sends_bounded_decision_payload(monkeypatch):
-    answer = {"model": "jev-test", "answers": {"route": {
+def test_remote_jev_client_sends_bounded_decision_payload(monkeypatch, capsys):
+    answer = {"requested_model": "jev-latest", "model": "jev-1.16.0", "answers": {"route": {
         "type": "choice", "choice": "engine", "probabilities": {"engine": 0.9},
         "confidence": 0.9}}, "usage": {}}
     seen = {}
@@ -145,6 +145,9 @@ def test_remote_jev_client_sends_bounded_decision_payload(monkeypatch):
         "https://jev.kyrex.dev/v1/decide", "t" * 40, timeout=2.5)
     result = client.decide({"request": "hello"}, {"route": {"type": "choice"}})
     assert result["answers"]["route"]["choice"] == "engine"
+    log = capsys.readouterr().err
+    assert "source=remote requested=jev-latest returned=jev-1.16.0 version=unknown" in log
+    assert "hello" not in log and "t" * 40 not in log
     assert seen == {
         "url": "https://jev.kyrex.dev/v1/decide",
         "token": "Bearer " + "t" * 40,

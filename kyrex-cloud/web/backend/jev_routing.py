@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -89,6 +90,7 @@ class RemoteJevClient:
         self._opener = urllib.request.build_opener(_NoRedirect())
 
     def decide(self, state, questions):
+        started = time.monotonic()
         payload = json.dumps({"state": state, "questions": questions}).encode("utf-8")
         if len(payload) > 65_536:
             raise JevError("Jev routing request exceeds the size limit")
@@ -111,8 +113,13 @@ class RemoteJevClient:
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
             # Do not expose URLs, tokens, or response bodies in routing logs.
             raise JevError(f"Remote Jev router unavailable ({type(exc).__name__})") from exc
-        from kyrex.decision import _parse_result
-        return _parse_result(body)
+        from kyrex.decision import _MODEL_ID, _parse_result, log_decision
+        result = _parse_result(body)
+        requested = body.get("requested_model")
+        if isinstance(requested, str) and _MODEL_ID.fullmatch(requested):
+            result["requested_model"] = requested
+        log_decision(result, started)
+        return result
 
 
 def _active_jev_client(timeout: float):
