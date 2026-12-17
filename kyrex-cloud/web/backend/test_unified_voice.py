@@ -975,3 +975,64 @@ def test_voice_dispatch_failure_releases_turn_without_replay(client, monkeypatch
     assert calls == ['2'*32]
     assert '2'*32 not in chat_api._active_streams
     claim(client, browser(identity='b'*32))
+
+
+def test_kbot_advice_requires_control_owner_and_lease(client, monkeypatch):
+    import kbot_advisor
+    calls = []
+    async def advise(owner, cid, data):
+        calls.append((owner, cid))
+        return {'steps': ['scroll down']}
+    monkeypatch.setattr(kbot_advisor, 'suggest', advise)
+    headers = claim(client, browser())
+    path = '/api/voice/kbot-advice'
+    data = {'task': 'plan', 'text': 'Move down the page'}
+    assert client.post(path, headers=headers, json=data).status_code == 403
+    headers.update({'origin':'http://testserver', 'X-Kbot-Mode':'control'})
+    for bad in ({'origin':'https://other.invalid'}, {'X-Kbot-Mode':'review'}, {'x-owner':'bob'},
+                {'X-Voice-Lease':'invalid'}):
+        assert client.post(path, headers={**headers, **bad}, json=data).status_code in (403, 409)
+    assert not calls
+    response = client.post(path, headers=headers, json=data)
+    assert response.json() == {'steps': ['scroll down']}
+    assert response.headers['cache-control'] == 'no-store'
+    assert calls == [('alice', 'voice-alice')]
+    assert not chat_api._active_streams
+
+
+def test_kbot_advice_has_no_tools_or_chat_dispatch(client, monkeypatch):
+    import kbot_advisor
+    import bots
+    import serve
+    import vision
+    import kyrex.providers
+    from unittest.mock import AsyncMock
+    target = {'id':'eye','owner':'alice'}
+    monkeypatch.setattr(chat_service, 'resolve_bot_for_user', lambda *_: {'owner':'alice', 'id':'overwatcher'})
+    monkeypatch.setattr(serve, 'coordinator_granted', lambda _: True)
+    monkeypatch.setattr(vision, 'select_target', lambda *_: target)
+    monkeypatch.setattr(vision, 'eligible', lambda bot: True)
+    monkeypatch.setattr(vision, 'provider_config', lambda *_: {
+        'model':vision.MODEL, 'provider':'groq', 'api_key':'fake', 'base_url':'unused','headers':{}})
+    monkeypatch.setattr(bots, 'load_bots', lambda: {'eye':target})
+    monkeypatch.setattr(bots, 'is_running', lambda bot: True)
+    provider = AsyncMock()
+    provider.chat.return_value = {'content':'{"index":1}'}
+    monkeypatch.setattr(kyrex.providers, 'get_provider', lambda *args, **kw: provider)
+    monkeypatch.setattr(chat_service, 'stream_chat', lambda *_: pytest.fail('must not enter Chat'))
+    data = {'task':'icon','text':'gear','image':base64.b64encode(b'\xff\xd8test\xff\xd9').decode(),'count':2}
+    assert asyncio.run(kbot_advisor.suggest('alice', 'voice-alice', data)) == {'index':1}
+    assert provider.chat.call_args.kwargs['tools'] is None
+    assert len(provider.chat.call_args.kwargs['messages']) == 2
+    for result in ({'content':'{"index":3}'}, {'content':'{"index":true}'},
+                   {'content':'{"index":1,"steps":["click"]}'},
+                   {'content':'{"index":1}', 'tool_calls':[{}]}):
+        with pytest.raises(ValueError):
+            kbot_advisor.decode(result, data)
+    with pytest.raises(ValueError):
+        kbot_advisor.validate({'task':'plan','image':'forbidden','text':'hi'})
+    assert kbot_advisor.decode({'content':'{"steps":["open Notepad","maximize Notepad"]}'},
+                               {'task':'plan'})['steps'][1] == 'maximize Notepad'
+    target['owner'] = 'bob'
+    with pytest.raises(HTTPException):
+        asyncio.run(kbot_advisor.suggest('alice', 'voice-alice', data))

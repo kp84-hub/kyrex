@@ -267,6 +267,20 @@ async def transcribe(request: Request):
     return JSONResponse(result, headers={'Cache-Control': 'no-store'})
 
 
+@router.post('/api/voice/kbot-advice')
+async def kbot_advice(request: Request):
+    import kbot_advisor
+    account = require_lease(request)
+    user, cid, client, _ = account
+    if (not client.startswith('browser:') or not request.headers.get('origin')
+            or request.headers.get('x-kbot-mode') != 'control'):
+        raise HTTPException(403, 'Start Kbot PC control first.')
+    result = await kbot_advisor.suggest(user, cid, await body(request, 710000))
+    if require_lease(request) != account:
+        raise HTTPException(409, 'Voice session changed.')
+    return JSONResponse(result, headers={'Cache-Control': 'no-store'})
+
+
 @router.post('/api/voice/speech')
 async def speech(request: Request):
     user, _, _, _ = require_lease(request)

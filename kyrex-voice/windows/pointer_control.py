@@ -75,7 +75,11 @@ def accessible_label(item):
     return normalize(item.CurrentName or item.CurrentHelpText)
 
 
-def locate(root, api, label, page, live):
+class Missing(TargetError):
+    pass
+
+
+def scope(root, api, page):
     # UI Automation control types: document, button, link, image, menu item,
     # tab item, edit, checkbox and list item. Never read values or passwords.
     if page:
@@ -89,6 +93,11 @@ def locate(root, api, label, page, live):
         if len(pages) != 1:
             raise TargetError('Bring the requested page to the front so I can identify it.')
         root = pages[0]
+    return root
+
+
+def locate(root, api, label, page, live):
+    root = scope(root, api, page)
     types = (50000, 50005, 50006, 50011, 50019, 50004, 50002, 50007)
     condition = api.CreatePropertyCondition(30003, types[0])
     for kind in types[1:]:
@@ -113,7 +122,7 @@ def locate(root, api, label, page, live):
         if center not in candidates or rank > candidates[center][0]:
             candidates[center] = rank, item
     if not candidates:
-        raise TargetError('I couldn’t find a visible control with that label. Try its tooltip or button name.')
+        raise Missing('I couldn’t find a visible control with that label. Try its tooltip or button name.')
     best = max(rank for rank, _ in candidates.values())
     matches = [(center, item) for center, (rank, item) in candidates.items() if rank == best]
     if len(matches) != 1:
@@ -130,37 +139,42 @@ def point(desktop, action, target, live, automation):
         if result is None:
             return None
         (x, y), item = result
-        ui = desktop.ui
-        ui.WindowFromPhysicalPoint.argtypes = [w.POINT]
-        ui.WindowFromPhysicalPoint.restype = w.HWND
-        ui.GetAncestor.restype = w.HWND
-
-        def visible():
-            hwnd = ui.WindowFromPhysicalPoint(w.POINT(x, y))
-            return hwnd and ui.GetAncestor(w.HWND(hwnd), 2) == target[0]
-
-        rect = item.CurrentBoundingRectangle
-        if (not visible() or item.CurrentIsOffscreen or item.CurrentIsPassword
-                or not score(action.value, accessible_label(item))
-                or not (rect.left <= x < rect.right and rect.top <= y < rect.bottom)):
-            raise TargetError('That control moved or is covered. I left the pointer alone.')
-        pos = w.POINT()
-        if not ui.GetPhysicalCursorPos(c.byref(pos)):
-            raise TargetError('Windows couldn’t read the pointer position.')
-        start = previous = (pos.x, pos.y)
-        for step in range(1, 17):
-            if not live() or desktop.identity() != target or not visible() or not live():
-                return 'I stopped moving the pointer.'
-            if not ui.GetPhysicalCursorPos(c.byref(pos)) or (pos.x, pos.y) != previous:
-                return 'You have the pointer.'
-            t = step / 16
-            t = t * t * (3 - 2 * t)
-            previous = (round(start[0] + t * (x - start[0])), round(start[1] + t * (y - start[1])))
-            if not ui.SetPhysicalCursorPos(*previous):
-                raise TargetError('Windows declined the pointer move.')
-            time.sleep(.012)
-        if ui.GetPhysicalCursorPos(c.byref(pos)) and (pos.x, pos.y) == (x, y):
-            return 'I moved the pointer there.'
-        return 'I couldn’t verify the pointer position.'
+        return glide(desktop, action, target, live, item, x, y)
     finally:
         comtypes.CoUninitialize()
+
+
+
+def glide(desktop, action, target, live, item, x, y, visual=False):
+    ui = desktop.ui
+    ui.WindowFromPhysicalPoint.argtypes = [w.POINT]
+    ui.WindowFromPhysicalPoint.restype = w.HWND
+    ui.GetAncestor.restype = w.HWND
+
+    def visible():
+        hwnd = ui.WindowFromPhysicalPoint(w.POINT(x, y))
+        return hwnd and ui.GetAncestor(w.HWND(hwnd), 2) == target[0]
+
+    rect = item.CurrentBoundingRectangle
+    if (not visible() or item.CurrentIsOffscreen or item.CurrentIsPassword
+            or (not visual and not score(action.value, accessible_label(item)))
+            or not (rect.left <= x < rect.right and rect.top <= y < rect.bottom)):
+        raise TargetError('That control moved or is covered. I left the pointer alone.')
+    pos = w.POINT()
+    if not ui.GetPhysicalCursorPos(c.byref(pos)):
+        raise TargetError('Windows couldn’t read the pointer position.')
+    start = previous = (pos.x, pos.y)
+    for step in range(1, 17):
+        if not live() or desktop.identity() != target or not visible() or not live():
+            return 'I stopped moving the pointer.'
+        if not ui.GetPhysicalCursorPos(c.byref(pos)) or (pos.x, pos.y) != previous:
+            return 'You have the pointer.'
+        t = step / 16
+        t = t * t * (3 - 2 * t)
+        previous = (round(start[0] + t * (x - start[0])), round(start[1] + t * (y - start[1])))
+        if not ui.SetPhysicalCursorPos(*previous):
+            raise TargetError('Windows declined the pointer move.')
+        time.sleep(.012)
+    if ui.GetPhysicalCursorPos(c.byref(pos)) and (pos.x, pos.y) == (x, y):
+        return 'I moved the pointer there.'
+    return 'I couldn’t verify the pointer position.'
