@@ -101,7 +101,11 @@ def wait_for(test, valid, seconds=2):
     return False
 
 
-def run(action, client, stopped, valid, update, factory=None):
+def run(action, client, stopped, valid, update, factory=None, *, plan=None):
+    expected = getattr(plan, 'expected_window', None)
+    if plan is not None:
+        plan.expected_window = None
+
     def live():
         return not stopped.is_set() and valid()
     if not live():
@@ -109,6 +113,8 @@ def run(action, client, stopped, valid, update, factory=None):
     try:
         desktop = (factory or Windows)()
         target = desktop.target(action)
+        if expected and target and (target[:3] != expected or desktop.identity() != expected):
+            raise Unavailable('The active window changed between steps. I stopped.')
         if action.kind == 'type':
             draft = Draft(action.value, '', stopped, valid)
             update('Review the window for Notepad dictation.', review=draft)
@@ -123,12 +129,15 @@ def run(action, client, stopped, valid, update, factory=None):
         client.json('heartbeat')
         if not live() or (action.kind == 'type' and not draft.active()):
             return 'Desktop action cancelled.'
-        if target != desktop.target(action):
+        if target != desktop.target(action) or (expected and target and desktop.identity() != expected):
             return 'The target changed. I cancelled the action.'
         if not live():
             return None
         update('Kyrex is working…')
-        return desktop.perform(action, target, live)
+        reply = desktop.perform(action, target, live)
+        if plan is not None:
+            plan.expected_window = desktop.verified_window
+        return reply
     except (Unavailable, pointer.TargetError) as exc:
         return str(exc)
     except Exception:
@@ -154,6 +163,8 @@ def automation():
 
 
 class Windows:
+    verified_window = None
+
     def __init__(self):
         self.ui = c.WinDLL('user32')
         self.kernel = c.WinDLL('kernel32')
@@ -331,9 +342,11 @@ class Windows:
                     identity = self.identity()
                 except Unavailable:
                     return False  # The shell can own focus during activation.
-                if action.value == 'notepad':
-                    return self.process(identity[1]) == 'notepad.exe'
-                return self.calculator_in_front(identity)
+                match = (self.process(identity[1]) == 'notepad.exe' if action.value == 'notepad'
+                         else self.calculator_in_front(identity))
+                if match:
+                    self.verified_window = identity
+                return match
             if wait_for(opened, live, 8):
                 return action.value.title() + ' is in front.'
             return 'I requested the app but could not verify its window.'
@@ -358,6 +371,7 @@ class Windows:
                     return False
                 return (bool(self.ui.IsZoomed(hwnd)), bool(self.ui.IsIconic(hwnd))) == (cmd == 3, cmd == 6)
             if wait_for(verified, live):
+                self.verified_window = target[:3]
                 return 'Window ' + action.value + 'd.'
             return 'I could not verify the window change.'
         if action.kind == 'type':

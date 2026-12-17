@@ -28,7 +28,12 @@ def pc():
 
 
 def test_open_and_maximize_and_stop_at_uncertain_step(pc, monkeypatch):
-    run = Mock(side_effect=['Notepad is in front.', 'Window maximized.', 'Unable to verify.'])
+    replies = iter(['Notepad is in front.', 'Window maximized.', 'Unable to verify.'])
+    def native(*args, plan):
+        reply = next(replies)
+        plan.expected_window = None if 'Unable' in reply else (1, 2, 3)
+        return reply
+    run = Mock(side_effect=native)
     monkeypatch.setattr(desktop, 'run', run)
     assert 'maximized' in pc.say('Open Notepad, then maximize it.')
     assert [c.args[0].value for c in run.call_args_list] == ['notepad', 'maximize']
@@ -193,3 +198,43 @@ def test_scroll_until_then_click_uses_found_control_and_verifies_menu(pc, monkey
     scroll.Scroll.assert_called_once()
     assert 'clicked once' in pc.say('Now click that.')
     menu.Invoke.assert_called_once()
+
+
+def test_verified_app_window_cannot_be_replaced_between_steps(pc, monkeypatch):
+    opened = (10, 20, 30)
+    replacement = (11, 20, 30)
+    first = Mock(verified_window=opened)
+    first.target.return_value = ()
+    first.perform.return_value = 'Notepad is in front.'
+    second = Mock()
+    second.identity.return_value = replacement
+    second.target.return_value = replacement
+    monkeypatch.setattr(desktop, 'Windows', Mock(side_effect=[first, second]))
+    assert 'window changed' in pc.say('Open Notepad and maximize it')
+    second.perform.assert_not_called()
+
+
+@pytest.mark.parametrize('inside_page,host,ok', [
+    (False, 'https://www.facebook.com/', True),
+    (True, 'https://www.facebook.com/', False),
+    (False, 'https://www.facebook.com.example.com', False),
+    (False, 'http://facebook.com/', False),
+])
+def test_browser_address_must_belong_to_browser(pc, monkeypatch, inside_page, host, ok):
+    field = node(name='Address and search bar')
+    field.GetCurrentPattern.return_value.QueryInterface.return_value.CurrentValue = host
+    win, root = context(monkeypatch, field)
+    win.process.return_value = 'chrome.exe'
+    root.CurrentControlType = 50032
+    api = Mock()
+    api.ElementFromHandle.return_value = root
+    api.ControlViewWalker.GetParentElement.return_value = NS(CurrentControlType=50030) if inside_page else root
+    api.CompareElements.side_effect = lambda a, b: a is b
+    monkeypatch.setattr(ui, 'connection', lambda: nullcontext((win, Mock(), api)))
+    monkeypatch.setattr(desktop, 'wait_for', lambda check, *_: check())
+    monkeypatch.setattr(desktop, 'run', Mock(return_value='I asked your browser to open facebook.'))
+    perform = Mock(return_value=('Scrolled down.', (), (1, 2, 3)))
+    monkeypatch.setattr(ui, 'perform', perform)
+    reply = pc.say('Open Facebook then scroll down')
+    assert ('verified the facebook address' in reply) == ok
+    assert perform.call_count == int(ok)

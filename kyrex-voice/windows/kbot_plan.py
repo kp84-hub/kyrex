@@ -101,6 +101,7 @@ class Memory:
 
 class Turn:
     def __init__(self, client, stopped, valid, update):
+        self.expected_window = None
         self.client, self.stopped, self.valid, self.update = client, stopped, valid, update
 
     def live(self):
@@ -174,14 +175,12 @@ def run(session, text, client, stopped, valid, update, fallback):
                     remembered = Action('point', step.app) if step.kind == 'scroll' and step.app else step
                     old = Memory(remembered, identity, binding, time.monotonic() + 45)
             else:
-                turn.expected_window = None
-                reply = desktop.run(step, client, stopped, valid, update)
-                if not last:
-                    if step.kind == 'site' and reply and reply.startswith('I asked your browser'):
-                        kbot_ui.wait_site(step.value, turn)
-                    elif not reply or reply not in ('Calculator is in front.', 'Notepad is in front.',
-                                                     'Window maximized.', 'Window minimized.', 'Window restored.'):
-                        raise pointer.TargetError(reply or 'I could not verify that step.')
+                reply = desktop.run(step, client, stopped, valid, update, plan=turn)
+                if step.kind == 'site' and reply and reply.startswith('I asked your browser'):
+                    kbot_ui.wait_site(step.value, turn)
+                    reply = 'I verified the ' + step.value + ' address in your browser.'
+                elif not last and (not turn.expected_window or not reply):
+                    raise pointer.TargetError(reply or 'I could not verify that step.')
             if last:
                 session.last_target = old
                 return reply if not completed or not reply else ' '.join(completed + [reply])

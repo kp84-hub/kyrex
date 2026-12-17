@@ -54,6 +54,22 @@ def refocus(desktop, identity, turn):
     ensure(desktop, identity, turn)
 
 
+def browser_address(item, root, api):
+    # Do not accept an editable field inside a page imitating the address bar.
+    if (item.CurrentIsOffscreen or item.CurrentIsPassword
+            or pointer.accessible_label(item) not in ('address and search bar', 'address bar',
+                                                     'search or enter address', 'search with google or enter address')):
+        return False
+    walker = api.ControlViewWalker
+    for _ in range(24):
+        item = walker.GetParentElement(item)
+        if not item or item.CurrentControlType == 50030:
+            return False
+        if api.CompareElements(item, root):
+            return True
+    return False
+
+
 def wait_site(site, turn):
     # Confirm navigation using the browser address, not the launcher's return.
     domain = urlsplit(pointer.SITES[site]).hostname.removeprefix('www.')
@@ -65,9 +81,7 @@ def wait_site(site, turn):
                     return False
                 root = api.ElementFromHandle(identity[0])
                 for item in elements(root, api.CreatePropertyCondition(30003, 50004)):
-                    if (item.CurrentIsOffscreen or item.CurrentIsPassword
-                            or pointer.accessible_label(item) not in ('address and search bar', 'address bar',
-                                                                     'search or enter address', 'search with google or enter address')):
+                    if not browser_address(item, root, api):
                         continue
                     value = item.GetCurrentPattern(10002).QueryInterface(module.IUIAutomationValuePattern).CurrentValue
                     url = urlsplit(value if '://' in value else 'https://' + value)
@@ -258,12 +272,12 @@ def click(item, key, root, desktop, identity, turn, module):
     crop = snapshot(desktop, identity, turn)
     preview = crop(key[2], 55)
     exact = crop(key[2])
-    title = (root.CurrentName or '')[:110]
-    turn.confirm('Click this control once in ' + title + '?\n' +
+    title = root.CurrentName or ''
+    turn.confirm('Click this control once in ' + title[:110] + '?\n' +
                  (key[3] or 'Unlabeled icon')[:120] + '\nCheck the target and any consequences.',
                  'Click once', jpeg(exact))
     refocus(desktop, identity, turn)
-    if (binding(item) != key or (root.CurrentName or '')[:110] != title
+    if (binding(item) != key or (root.CurrentName or '') != title
             or snapshot(desktop, identity, turn)(key[2], 55).tobytes() != preview.tobytes()):
         raise TargetError('The target changed. I cancelled the click.')
     visible(desktop, identity, item)
@@ -278,7 +292,7 @@ def click(item, key, root, desktop, identity, turn, module):
         try:
             if desktop.foreground() != identity[0]:
                 return False
-            return ((root.CurrentName or '')[:110] != title or item.CurrentIsOffscreen
+            return ((root.CurrentName or '') != title or item.CurrentIsOffscreen
                     or not item.CurrentIsEnabled or pointer.accessible_label(item) != key[3]
                     or any(int(getattr(pattern, prop)) != before for pattern, prop, before in observed))
         except Exception:
@@ -327,4 +341,7 @@ def perform(step, prior, turn):
         reply = pointer.glide(desktop, step, identity, turn.live, item, x, y, visual)
         if reply != 'I moved the pointer there.':
             raise TargetError(reply or 'I stopped moving the pointer.')
+        ensure(desktop, identity, turn)
+        if binding(item) != key:
+            raise TargetError('The target changed during the move. Please point to it again.')
         return reply, (key, visual), identity
