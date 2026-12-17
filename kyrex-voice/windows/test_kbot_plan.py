@@ -47,8 +47,11 @@ def test_suggestion_is_checked_and_reviewed_before_execution(pc, monkeypatch):
     run = Mock(return_value='Calculator is in front.')
     monkeypatch.setattr(desktop, 'run', run)
     pc.client.json.side_effect = lambda path, **kw: {'steps':['open Calculator']} if path == 'kbot-advice' else {}
+    assert 'enable Groq' in pc.say('Find me something to do quick arithmetic with')
+    pc.client.json.assert_not_called()
+    pc.session.planning = True
     pc.say('Find me something to do quick arithmetic with')
-    assert [call.args[1] for call in review.call_args_list] == ['Plan once', 'Run these steps']
+    assert [call.args[1] for call in review.call_args_list] == ['Run these steps']
     run.assert_called_once()
     review.return_value = False
     pc.say('Find me a place to do arithmetic')
@@ -81,6 +84,14 @@ def node(number=1, name='Settings'):
               GetRuntimeId=lambda: [42, number], GetCurrentPattern=Mock())
 
 
+def snapshot(color='blue'):
+    def crop(bounds, margin=0):
+        return crop.image.crop(bounds)
+    crop.image = Image.new('RGB', (640, 400), color)
+    crop.origin = (0, 0)
+    return crop
+
+
 def context(monkeypatch, item):
     win = Mock()
     win.identity.return_value = (1, 2, 3)
@@ -92,24 +103,27 @@ def context(monkeypatch, item):
     api = Mock()
     api.ElementFromHandle.return_value = root
     monkeypatch.setattr(ui, 'connection', lambda: nullcontext((win, Mock(), api)))
-    monkeypatch.setattr(ui, 'snapshot', lambda *_: lambda *args: Image.new('RGB',(40, 40),'blue'))
+    monkeypatch.setattr(ui, 'snapshot', lambda *_: snapshot())
     monkeypatch.setattr(pointer, 'glide', Mock(return_value='I moved the pointer there.'))
     return win, root
 
 
-def test_visual_match_requires_exact_crops_and_followup_click(pc, monkeypatch):
+def test_visual_match_requires_reviewed_scene_and_followup_click(pc, monkeypatch):
     item = node(name='')
     win, root = context(monkeypatch, item)
     review = Mock(return_value=True)
     monkeypatch.setattr(plan.kbot_review, 'confirm', review)
+    pick = Mock(return_value='analyze')
+    monkeypatch.setattr(plan.kbot_review, 'pick', pick)
     pc.client.json.side_effect = lambda path, **kw: {'index':1} if path == 'kbot-advice' else {}
     invoke = item.GetCurrentPattern.return_value.QueryInterface.return_value.Invoke
     invoke.side_effect = lambda: setattr(root, 'CurrentName', 'Settings panel')
     assert 'moved' in pc.say('Point to the gear icon')
-    assert review.call_args.args[1] == 'Share icons once'
+    assert pick.call_args.args[3] is True
     import base64
     advice = next(c for c in pc.client.json.call_args_list if c.args[0] == 'kbot-advice')
-    assert base64.b64decode(advice.kwargs['json']['image']) == review.call_args.args[2]
+    assert base64.b64decode(advice.kwargs['json']['image']) == pick.call_args.args[1]
+    assert advice.kwargs['json']['task'] == 'scene'
     assert 'clicked once' in pc.say('Now click that')
     assert review.call_args.args[1] == 'Click once'
     invoke.assert_called_once()
@@ -164,6 +178,7 @@ def test_multi_step_dictation_is_one_reviewed_payload():
 def test_unapproved_visual_request_never_sends_image(pc, monkeypatch):
     context(monkeypatch, node(name=''))
     monkeypatch.setattr(plan.kbot_review, 'confirm', lambda *_: False)
+    monkeypatch.setattr(plan.kbot_review, 'pick', lambda *_: None)
     assert 'Cancelled' in pc.say('Point at the star icon')
     assert all(call.args[0] == 'heartbeat' for call in pc.client.json.call_args_list)
     assert pc.session.last_target is None
@@ -175,8 +190,7 @@ def test_changed_preview_never_invokes(pc, monkeypatch):
     monkeypatch.setattr(plan.kbot_review, 'confirm', lambda *_: True)
     colors = iter(['red', 'blue'])
     def snap(*_):
-        image = Image.new('RGB', (40, 40), next(colors))
-        return lambda *args: image
+        return snapshot(next(colors))
     monkeypatch.setattr(ui, 'snapshot', snap)
     assert 'cancelled' in pc.say('Click Settings')
     item.GetCurrentPattern.return_value.QueryInterface.return_value.Invoke.assert_not_called()
@@ -238,3 +252,112 @@ def test_browser_address_must_belong_to_browser(pc, monkeypatch, inside_page, ho
     reply = pc.say('Open Facebook then scroll down')
     assert ('verified the facebook address' in reply) == ok
     assert perform.call_count == int(ok)
+
+
+@pytest.mark.parametrize('mode', ['local', 'uncertain', 'offline', 'wrong index'])
+def test_dot_click_stays_local_unless_window_sharing_approved(pc, monkeypatch, mode):
+    item = node(name='')
+    _, root = context(monkeypatch, item)
+    picker = Mock(side_effect=[1] if mode == 'local' else ['analyze', 1])
+    monkeypatch.setattr(plan.kbot_review, 'pick', picker)
+    review = Mock(return_value=True)
+    monkeypatch.setattr(plan.kbot_review, 'confirm', review)
+    def advice(path, **kw):
+        if path == 'kbot-advice':
+            assert kw['json']['task'] == 'scene' and kw['json']['text'] == 'dot'
+            if mode == 'offline':
+                raise ValueError
+            return {'index': 2 if mode == 'wrong index' else 0}
+        return {}
+    pc.client.json.side_effect = advice
+    invoke = item.GetCurrentPattern.return_value.QueryInterface.return_value.Invoke
+    invoke.side_effect = lambda: setattr(root, 'CurrentName', 'Dot opened')
+    reply = pc.say('Click on DOT.')
+    if mode == 'wrong index':
+        invoke.assert_not_called()
+        return
+    assert 'clicked once' in reply
+    assert review.call_args.args[1] == 'Click once'
+    if mode == 'local':
+        assert all(c.args[0] == 'heartbeat' for c in pc.client.json.call_args_list)
+    else:
+        assert picker.call_count == 2 and picker.call_args.args[3] is False
+    invoke.assert_called_once()
+
+
+def test_target_by_automation_id_and_nested_image(pc, monkeypatch):
+    item = node(name='My assistant')
+    item.CurrentAutomationId = 'sidebarDotButton'
+    _, root = context(monkeypatch, item)
+    api = Mock()
+    api.ElementFromHandle.return_value = root
+    win = ui.connection().__enter__()[0]
+    parent = node(2, 'Assistant')
+    api.CompareElements.return_value = False
+    api.ControlViewWalker.GetParentElement.return_value = parent
+    item.GetCurrentPattern.side_effect = ValueError
+    monkeypatch.setattr(ui, 'connection', lambda: nullcontext((win, Mock(), api)))
+    monkeypatch.setattr(plan.kbot_review, 'confirm', lambda *_: True)
+    monkeypatch.setattr(plan.kbot_review, 'pick', lambda *_: pytest.fail('unnecessary window sharing'))
+    invoke = parent.GetCurrentPattern.return_value.QueryInterface.return_value.Invoke
+    invoke.side_effect = lambda: setattr(root, 'CurrentName', 'New panel')
+    assert 'clicked once' in pc.say('Click on Dot')
+    invoke.assert_called_once()
+
+
+def test_scene_selection_honors_offsets_nested_targets_and_ambiguous_boxes():
+    crop = snapshot()
+    crop.origin = (-800, 100)
+    raw, boxes = ui.scene(crop, [(-790,110,-740,160), (-780,120,-750,150)])
+    assert boxes == [(10,10,60,60),(20,20,50,50)]
+    assert plan.kbot_review.hit(boxes, 23, 24) == 2
+    assert plan.kbot_review.hit(boxes*2, 23, 24) is None
+    assert plan.kbot_review.hit(boxes, 2, 3) is None
+
+
+def test_navigation_uses_visible_link_before_search(pc, monkeypatch):
+    item = node(name='NC Triangle')
+    _, root = context(monkeypatch, item)
+    monkeypatch.setattr(plan.kbot_review, 'confirm', lambda _, button, *args: button == 'Click once')
+    invoke = item.GetCurrentPattern.return_value.QueryInterface.return_value.Invoke
+    invoke.side_effect = lambda: setattr(root, 'CurrentName', 'NC Triangle')
+    assert 'clicked once' in pc.say('Can you navigate to NC Triangle?')
+    invoke.assert_called_once()
+
+
+def test_search_review_binds_query_and_does_not_follow_instructions(pc, monkeypatch):
+    import kbot_navigation
+    context(monkeypatch, node(name='Something else'))
+    launch = Mock()
+    monkeypatch.setattr(kbot_navigation.os, 'startfile', launch, raising=False)
+    review = Mock(return_value=False)
+    monkeypatch.setattr(plan.kbot_review, 'confirm', review)
+    wait = Mock()
+    monkeypatch.setattr(ui, 'wait_site', wait)
+    assert 'Cancelled' in pc.say('Can you navigate to NC Triangle NIDO BST Restux?')
+    launch.assert_not_called()
+    assert 'nc triangle nido bst restux' in review.call_args.args[0]
+    review.return_value = True
+    assert 'search results' in pc.say('Navigate to NC Triangle on Facebook')
+    launch.assert_called_once_with('https://www.facebook.com/search/top/?q=nc+triangle')
+    assert wait.call_args.kwargs['expected_search'] == launch.call_args.args[0]
+    assert not plan.suggested_steps({'steps':['navigate to arbitrary words']})
+    assert not plan.local_plan('do not navigate to Facebook')
+    assert plan.local_plan('Navigate to Notepad') == [desktop.Action('open', 'notepad')]
+
+
+def test_local_alias_reused_only_for_matching_window_control_and_pixels(pc, monkeypatch):
+    item = node(name='')
+    win, root = context(monkeypatch, item)
+    pick = Mock(return_value=1)
+    monkeypatch.setattr(plan.kbot_review, 'pick', pick)
+    for _ in range(2):
+        assert 'moved' in pc.say('Point to Dot')
+    pick.assert_called_once()
+    monkeypatch.setattr(ui, 'snapshot', lambda *_: snapshot('green'))
+    assert 'moved' in pc.say('Point to Dot')
+    assert pick.call_count == 2
+    root.CurrentName = 'Another page'
+    assert 'moved' in pc.say('Point to Dot')
+    assert pick.call_count == 3
+    assert all(c.args[0] == 'heartbeat' for c in pc.client.json.call_args_list)

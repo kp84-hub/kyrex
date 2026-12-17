@@ -7,6 +7,7 @@ import desktop_actions as desktop
 from desktop_actions import Action
 import pointer_control as pointer
 import kbot_review
+import kbot_navigation
 
 
 def parse_step(text):
@@ -31,7 +32,7 @@ def parse_step(text):
         if item and item[0] == 'point' and item[1] not in ('it', 'that', 'this'):
             return Action('click', item[1], item[2])
         return None
-    return desktop.parse(phrase)
+    return desktop.parse(phrase) or kbot_navigation.intent(phrase)
 
 
 def local_plan(text):
@@ -119,6 +120,15 @@ class Turn:
             raise pointer.TargetError('Cancelled.')
         self.check()
 
+    def pick(self, text, image, boxes, allow_share):
+        if not self.live():
+            raise pointer.TargetError('PC control stopped.')
+        result = kbot_review.pick(text, image, boxes, allow_share, self.stopped, self.valid, self.update)
+        if result is None:
+            raise pointer.TargetError('Cancelled.')
+        self.check()
+        return result
+
     def advice(self, data):
         self.check()
         self.update('Vision Bot is analyzing the request…')
@@ -138,6 +148,9 @@ def run(session, text, client, stopped, valid, update, fallback):
     if not client or stopped is None or not valid:
         return fallback
     turn = Turn(client, stopped, valid, update)
+    if not hasattr(session, 'aliases'):
+        session.aliases = {}
+    turn.aliases = session.aliases
     completed = []
     try:
         if not steps:
@@ -147,14 +160,14 @@ def run(session, text, client, stopped, valid, update, fallback):
                                      r'click|press|move|hover|scroll|page|select|take|switch|maximize|minimize|restore)\b', text, re.I)
                     or re.match(r'^(?:how|why|what|where|when|who)\b', text, re.I)):
                 return fallback
-            turn.confirm('Ask the configured Vision Bot (Groq) to plan this instruction? '
-                         'Only these words will be shared, without a screenshot or Chat history.\n\n' + text,
-                         'Plan once')
+            if not getattr(session, 'planning', False):
+                return 'For unfamiliar commands, enable Groq text planning when starting Kbot Control.'
             steps = suggested_steps(turn.advice({'task': 'plan', 'text': text}))
             if not steps:
                 return 'I couldn’t make a supported PC plan. No action was taken.'
-            turn.confirm('Review the proposed steps. Clicks require a separate review.\n\n' +
-                         '\n'.join(f'{i}. {describe(s)}' for i, s in enumerate(steps, 1)), 'Run these steps')
+            if any(s.kind not in ('point', 'scroll', 'click') for s in steps):
+                turn.confirm('Review the proposed steps. Clicks require a separate review.\n\n' +
+                             '\n'.join(f'{i}. {describe(s)}' for i, s in enumerate(steps, 1)), 'Run these steps')
         for index, step in enumerate(steps):
             if not turn.live():
                 return None
@@ -167,7 +180,10 @@ def run(session, text, client, stopped, valid, update, fallback):
                 step = Action(step.value, prior.action.value, prior.action.app)
             else:
                 prior = None
-            if step.kind in ('point', 'click', 'scroll'):
+            if step.kind in ('navigate', 'search'):
+                turn.check()
+                reply, _, turn.expected_window = kbot_navigation.execute(step, turn)
+            elif step.kind in ('point', 'click', 'scroll'):
                 turn.check()
                 reply, binding, identity = kbot_ui.perform(step, prior, turn)
                 turn.expected_window = identity

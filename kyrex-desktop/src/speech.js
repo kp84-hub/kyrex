@@ -3,6 +3,7 @@ export function speech(root, { invoke, subscribe, states, modes, ended }) {
   root.innerHTML = `<section>
     <strong>Kbot Control</strong>
     <div role="status"></div>
+    <label id="plan-label" hidden style="font-size:12px"><input style="vertical-align:middle" type="checkbox" id="plan-text"> Send unfamiliar PC commands to Groq</label>
     <div class="choices actions">
       <button id="grant">Allow PC actions</button><button id="review">Review only</button>
       <button id="mute">Mute</button><button id="return">Chat</button><button id="stop">Stop</button>
@@ -34,6 +35,7 @@ export function speech(root, { invoke, subscribe, states, modes, ended }) {
     }
     if (!active && !choosing && !muted && !notice) return show(false);
     controls.hidden = !menu;
+    el('plan-label').hidden = !!mode || !menu;
     el('grant').hidden = el('review').hidden = !!mode;
     el('mute').hidden = !active;
     el('stop').textContent = mode ? 'Stop' : 'Close';
@@ -59,6 +61,7 @@ export function speech(root, { invoke, subscribe, states, modes, ended }) {
     if (!Object.hasOwn(modes, value)) return;
     clear();
     mode = value;
+    el('plan-text').checked = false;
     muted = choosing = hover = false;
     notice = '';
     phase = 'connecting';
@@ -100,12 +103,15 @@ export function speech(root, { invoke, subscribe, states, modes, ended }) {
   });
   async function action(id) {
     const enabled = id === 'grant' || id === 'review';
+    const planning = id === 'grant' && el('plan-text').checked;
+    el('plan-text').checked = false;
     notice = '';
     try {
       if (enabled || mode) {
         muted = id === 'mute';
         choosing = mode === 'chat' && id === 'stop';
-        await invoke('background_voice', { enabled, desktop: enabled, control: id === 'grant' });
+        await invoke('background_voice', { enabled, desktop: enabled, control: id === 'grant',
+          ...(planning ? { planning: true } : {}) });
       } else muted = choosing = false;
       if (!enabled) {
         mode = '';

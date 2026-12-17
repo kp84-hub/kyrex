@@ -4,9 +4,10 @@ from contextlib import contextmanager
 import ctypes as c
 from ctypes import wintypes as w
 import io
+import hashlib
 import os
 import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import desktop_actions as native
 import pointer_control as pointer
@@ -70,7 +71,7 @@ def browser_address(item, root, api):
     return False
 
 
-def wait_site(site, turn):
+def wait_site(site, turn, expected_search=None):
     # Confirm navigation using the browser address, not the launcher's return.
     domain = urlsplit(pointer.SITES[site]).hostname.removeprefix('www.')
     with connection() as (desktop, module, api):
@@ -85,6 +86,12 @@ def wait_site(site, turn):
                         continue
                     value = item.GetCurrentPattern(10002).QueryInterface(module.IUIAutomationValuePattern).CurrentValue
                     url = urlsplit(value if '://' in value else 'https://' + value)
+                    if expected_search:
+                        search = urlsplit(expected_search)
+                        query = parse_qs(url.query)
+                        if (url.path.rstrip('/') != search.path.rstrip('/') or
+                                any(query.get(k) != v for k, v in parse_qs(search.query).items())):
+                            continue
                     if (url.scheme == 'https' and url.hostname in {domain, 'www.' + domain}
                             and desktop.identity() == identity):
                         turn.expected_window = identity
@@ -114,59 +121,113 @@ def snapshot(desktop, identity, turn):
             raise TargetError('The control is outside the window.')
         return image.crop((max(0, area[0]-margin), max(0, area[1]-margin),
                            min(image.width, area[2]+margin), min(image.height, area[3]+margin)))
+    crop.origin = box.left, box.top
+    crop.image = image
     return crop
 
 
-def jpeg(image):
+def jpeg(image, quality=90):
     out = io.BytesIO()
-    image.save(out, 'JPEG', quality=90)
+    image.save(out, 'JPEG', quality=quality)
     return out.getvalue()
 
 
-def sheet(tiles):
-    from PIL import Image, ImageDraw, ImageFont
-    cols = min(6, len(tiles))
-    image = Image.new('RGB', (cols*104, ((len(tiles)+cols-1)//cols)*124), 'white')
-    pen = ImageDraw.Draw(image)
-    font = ImageFont.load_default(size=19)
-    for i, tile in enumerate(tiles):
-        x, y = (i % cols)*104, (i // cols)*124
-        scaled = tile.copy()
-        scaled.thumbnail((96, 90))
-        image.paste(scaled, (x+(104-scaled.width)//2, y+(94-scaled.height)//2))
-        pen.text((x+38, y+95), str(i+1), fill='black', font=font)
-    return jpeg(image)
+def scene(crop, choices):
+    """Mark the actual Windows controls in place, retaining nearby text and layout."""
+    from PIL import ImageDraw, ImageFont
+    view = crop.image.copy()
+    view.thumbnail((1600, 1100))
+    sx, sy = view.width / crop.image.width, view.height / crop.image.height
+    ox, oy = crop.origin
+    pen = ImageDraw.Draw(view)
+    font = ImageFont.load_default(size=14)
+    boxes = []
+    for number, (l, t, r, b) in enumerate(choices, 1):
+        x, y, right, bottom = (round((l-ox)*sx), round((t-oy)*sy),
+                               round((r-ox)*sx), round((b-oy)*sy))
+        boxes.append((x, y, right, bottom))
+        pen.rectangle(boxes[-1], outline='#ff3a88', width=2)
+        tag = str(number)
+        w = round(pen.textlength(tag, font=font)) + 6
+        tx = min(view.width-w, x)
+        ty = y-18 if y >= 18 else bottom
+        pen.rectangle((tx, ty, tx+w, ty+17), fill='#a60046')
+        pen.text((tx+3, ty), tag, fill='white', font=font)
+    for quality in (90, 75, 55, 35):
+        raw = jpeg(view, quality)
+        if len(raw) <= 525000:
+            return raw, boxes
+    raise TargetError('This window is too large. Make it smaller and try again.')
 
 
 def visual_target(root, api, label, desktop, identity, turn):
     choices = {}
+    crop = snapshot(desktop, identity, turn)
     condition = api.CreatePropertyCondition(30003, 50000)
-    for kind in (50005, 50006, 50011, 50019):
+    for kind in (50005, 50006, 50011, 50019, 50007, 50025, 50002, 50031):
         condition = api.CreateOrCondition(condition, api.CreatePropertyCondition(30003, kind))
-    for item in elements(root, condition, 500):
+    condition = api.CreateAndCondition(condition, api.CreatePropertyCondition(30022, False))
+    ox, oy = crop.origin
+    for item in elements(root, condition, 800):
+        if not turn.live():
+            raise TargetError('PC control stopped.')
         if item.CurrentIsOffscreen or item.CurrentIsPassword or not item.CurrentIsEnabled:
             continue
         x, y, r, b = rect(item)
-        if 10 <= r-x <= 110 and 10 <= b-y <= 110:
-            choices.setdefault((x, y, r, b), item)
-    if not 1 <= len(choices) <= 36:
-        raise TargetError('I couldn’t isolate the icons. Narrow the view or try a button name.')
-    crop = snapshot(desktop, identity, turn)
-    tiles = [crop(area) for area in choices]
-    identities = [binding(node) for node in choices.values()]
-    raw = sheet(tiles)
-    turn.confirm(f'Share only these numbered crops and the label “{label}” once with Vision Bot (Groq)? '
-                 'Check for private details. No Chat message will be created.', 'Share icons once', raw)
+        if not (ox <= x < r <= ox+crop.image.width and oy <= y < b <= oy+crop.image.height
+                and 8 <= r-x <= 550 and 8 <= b-y <= 180):
+            continue
+        center = ((x+r)//2, (y+b)//2)
+        # A nested icon often covers a link or button. Prefer the actionable parent.
+        if center not in choices or item.CurrentControlType in (50000, 50005):
+            choices[center] = item
+    if not choices:
+        raise TargetError('I found no accessible controls here. Bring the app to the front and try again.')
+    nodes = sorted(choices.values(), key=lambda v: (rect(v)[1], rect(v)[0]))
+    if len(nodes) > 120:
+        raise TargetError('More than 120 controls are visible. Zoom in or narrow the window.')
+    keys = [binding(node) for node in nodes]
+    # Retain only the last few local picks, scoped to the same session, view and pixels.
+    scope = (identity, root.CurrentName, label)
+    previous = turn.aliases.pop(scope, None)
+    if previous:
+        key, fingerprint = previous
+        if keys.count(key) == 1 and hashlib.sha256(crop(key[2]).tobytes()).digest() == fingerprint:
+            turn.aliases[scope] = previous
+            return nodes[keys.index(key)]
+    raw, boxes = scene(crop, [key[2] for key in keys])
+    ensure(desktop, identity, turn)
+    number = turn.pick(f'Find “{label}”. Select a boxed control here to keep this local, or share '
+                       'this entire window preview and the label once with Vision Bot (Groq). '
+                       'Check for private details first.', raw, boxes, True)
     refocus(desktop, identity, turn)
-    result = turn.advice({'task': 'icon', 'text': label, 'count': len(tiles),
-                          'image': base64.b64encode(raw).decode('ascii')})
-    number = result.get('index')
-    if type(number) is not int or not 1 <= number <= len(tiles):
-        raise TargetError('I couldn’t identify one matching icon.')
-    item = list(choices.values())[number-1]
-    key = identities[number-1]
-    if binding(item) != key or snapshot(desktop, identity, turn)(key[2]).tobytes() != tiles[number-1].tobytes():
-        raise TargetError('The icon changed. Please point it out again.')
+    manual = number != 'analyze'
+    if number == 'analyze':
+        try:
+            result = turn.advice({'task': 'scene', 'text': label, 'count': len(nodes),
+                                  'image': base64.b64encode(raw).decode('ascii')})
+            number = result.get('index')
+            reason = 'I couldn’t identify a single match.'
+        except TargetError as exc:
+            if not turn.live():
+                raise
+            number, reason = 0, str(exc)
+        if type(number) is int and number == 0:
+            ensure(desktop, identity, turn)
+            manual = True
+            number = turn.pick(f'{reason} Select “{label}” in the preview to show Kbot. '
+                               'This selection stays on this PC.', raw, boxes, False)
+            refocus(desktop, identity, turn)
+    if type(number) is not int or not 1 <= number <= len(nodes):
+        raise TargetError('I couldn’t verify that selection.')
+    item, key = nodes[number-1], keys[number-1]
+    if (binding(item) != key or
+            snapshot(desktop, identity, turn)(key[2]).tobytes() != crop(key[2]).tobytes()):
+        raise TargetError('That control changed. Please point it out again.')
+    if manual:
+        if len(turn.aliases) >= 12:
+            del turn.aliases[next(iter(turn.aliases))]
+        turn.aliases[scope] = key, hashlib.sha256(crop(key[2]).tobytes()).digest()
     return item
 
 
@@ -271,11 +332,16 @@ def click(item, key, root, desktop, identity, turn, module):
         raise TargetError('This control doesn’t expose a safe click action.') from None
     crop = snapshot(desktop, identity, turn)
     preview = crop(key[2], 55)
-    exact = crop(key[2])
+    from PIL import ImageDraw
+    marked = preview.copy()
+    bounds = key[2]
+    left, top = min(55, bounds[0]-crop.origin[0]), min(55, bounds[1]-crop.origin[1])
+    ImageDraw.Draw(marked).rectangle((left, top, left+bounds[2]-bounds[0]-1,
+                                      top+bounds[3]-bounds[1]-1), outline='#ff3a88', width=2)
     title = root.CurrentName or ''
     turn.confirm('Click this control once in ' + title[:110] + '?\n' +
                  (key[3] or 'Unlabeled icon')[:120] + '\nCheck the target and any consequences.',
-                 'Click once', jpeg(exact))
+                 'Click once', jpeg(marked))
     refocus(desktop, identity, turn)
     if (binding(item) != key or (root.CurrentName or '') != title
             or snapshot(desktop, identity, turn)(key[2], 55).tobytes() != preview.tobytes()):
@@ -301,6 +367,27 @@ def click(item, key, root, desktop, identity, turn, module):
         raise TargetError('I requested one click but couldn’t verify the result. I stopped.')
     ensure(desktop, identity, turn)
     return 'I clicked once and the interface changed.', None, identity
+
+
+def actionable(item, api, root, module):
+    # DOM text and SVGs can expose their label on a child of the actual button.
+    for _ in range(5):
+        if item.CurrentIsPassword or item.CurrentIsOffscreen or not item.CurrentIsEnabled:
+            break
+        try:
+            pattern = item.GetCurrentPattern(10000).QueryInterface(module.IUIAutomationInvokePattern)
+            if pattern:
+                return item
+        except Exception:
+            pass
+        parent = api.ControlViewWalker.GetParentElement(item)
+        if not parent or api.CompareElements(parent, root) or parent.CurrentControlType == 50030:
+            break
+        x, y, r, b = rect(parent)
+        if r-x > 600 or b-y > 220:
+            break
+        item = parent
+    raise TargetError('I see that target, but Windows doesn’t offer a click action for it.')
 
 
 def perform(step, prior, turn):
@@ -330,14 +417,19 @@ def perform(step, prior, turn):
                 if not found:
                     raise TargetError('PC control stopped.')
                 _, item = found
-            except pointer.Missing:
+                visual = not pointer.score(step.value, pointer.accessible_label(item))
+            except (pointer.Missing, pointer.Ambiguous):
                 item = visual_target(root, api, step.value, desktop, identity, turn)
                 visual = True
             key = binding(item)
         ensure(desktop, identity, turn)
         x, y = visible(desktop, identity, item)
         if step.kind == 'click':
-            return click(item, key, root, desktop, identity, turn, module)
+            target = actionable(item, api, root, module)
+            visible(desktop, identity, target)
+            if binding(item) != key:
+                raise TargetError('The selected control changed. I stopped.')
+            return click(target, binding(target), root, desktop, identity, turn, module)
         reply = pointer.glide(desktop, step, identity, turn.live, item, x, y, visual)
         if reply != 'I moved the pointer there.':
             raise TargetError(reply or 'I stopped moving the pointer.')
