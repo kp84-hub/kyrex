@@ -9,6 +9,7 @@ import subprocess
 import time
 
 from screen_review import Review
+import pointer_control as pointer
 
 
 @dataclass(frozen=True)
@@ -28,6 +29,11 @@ KEYS.update(plus='plusButton', minus='minusButton', times='multiplyButton',
 def parse(text):
     phrase = re.sub(r'^(?:kyrex[, ]+)?(?:please |can you |could you )?', '', text.strip(), flags=re.I)
     short = ' '.join(phrase.casefold().rstrip('?.!').split())
+    # Recover joined speech tokens only for complete, supported commands.
+    # Keep dictation, questions, negations and close requests untouched.
+    short = re.sub(r'^(open|maximize|minimize|restore)(?=note ?pad|calculator)', r'\1 ', short)
+    if re.fullmatch(r'open ?noped(?: please)?', short):
+        return Action('open', 'notepad')
     match = re.fullmatch(r'(?:open(?: up)?|launch|start) (?:(?:the|my|windows) )?(notepad|note pad|calculator|calc)(?: app)?(?: please)?', short)
     if match:
         return Action('open', 'calculator' if match[1] in ('calc', 'calculator') else 'notepad')
@@ -54,7 +60,8 @@ def parse(text):
     match = re.fullmatch(r'(?:type|write) (?:this )?in(?:to)? notepad[,: ]+(.{1,500})', phrase, flags=re.I)
     if match and match[1].isprintable() and match[1].strip():
         return Action('type', match[1].strip())
-    return None
+    command = pointer.intent(short)
+    return Action(*command) if command else None
 
 
 class Draft(Review):
@@ -122,7 +129,7 @@ def run(action, client, stopped, valid, update, factory=None):
             return None
         update('Kyrex is working…')
         return desktop.perform(action, target, live)
-    except Unavailable as exc:
+    except (Unavailable, pointer.TargetError) as exc:
         return str(exc)
     except Exception:
         return 'I could not verify the desktop action. Check the window before trying again.'
@@ -243,11 +250,13 @@ class Windows:
         raise Unavailable('Open Notepad or bring its main window to the front first.')
 
     def target(self, action):
-        if action.kind == 'open':
+        if action.kind in ('open', 'site'):
             return ()
         if action.kind == 'window' and action.app == 'notepad':
             return self.notepad_window()
         identity = self.identity()
+        if action.kind == 'point' and action.app and self.process(identity[1]) not in pointer.BROWSERS:
+            raise Unavailable('Bring the browser page to the front first.')
         if action.kind == 'window' and action.app == 'calculator' and not self.calculator_in_front(identity):
             raise Unavailable('Bring Calculator to the front first.')
         if action.kind == 'close':
@@ -292,6 +301,16 @@ class Windows:
         return info.focus, start.value, self.message(info.focus, 0x000E)
 
     def perform(self, action, target, live):
+        if action.kind == 'site':
+            url = pointer.SITES[action.value]
+            if not live():
+                return None
+            os.startfile(url)
+            return 'I asked your browser to open ' + action.value + '.'
+        if action.kind == 'point':
+            if not live() or self.target(action) != target:
+                return 'Pointer move cancelled.'
+            return pointer.point(self, action, target, live, automation)
         if action.kind == 'open':
             executable = system_file(APPS[action.value])
             if not live():

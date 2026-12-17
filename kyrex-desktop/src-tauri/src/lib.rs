@@ -72,6 +72,7 @@ impl Default for FlightRuntime {
 
 #[derive(Clone, Serialize)]
 struct Status {
+    build: &'static str,
     account: String,
     unread: u64,
     pinned: bool,
@@ -732,7 +733,8 @@ pub fn run() {
             app.manage(AppState {
                 origin, client: reqwest::Client::builder().https_only(true)
                     .redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(20)).build()?,
-                status: Mutex::new(Status { account: "Sign in with your existing Kyrex account.".into(), unread: 0,
+                status: Mutex::new(Status { build: option_env!("GITHUB_SHA").unwrap_or("local"),
+                    account: "Sign in with your existing Kyrex account.".into(), unread: 0,
                     pinned: prefs.pinned, alerts: prefs.alerts, roaming: prefs.roaming, autostart: app.autolaunch().is_enabled().unwrap_or(false), shortcut_error: String::new() }),
                 preferences: Mutex::new(prefs), pending: Mutex::new(None), preferences_path: path, flight: Mutex::new(FlightRuntime::default()),
             });

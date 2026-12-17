@@ -35,6 +35,9 @@ def test_desktop_commands_are_off_by_default(monkeypatch):
     session.controls = True
     assert session.connect(session.load()).transport.headers['X-Kbot-Mode'] == 'control'
     assert session.desktop('open calculator', None, None, None, None) == 'executed'
+    assert 'Kbot Control' in session.desktop('what time is it?', None, None, None, None)
+    assert 'Review only' in session.desktop('What am I looking at now?', None, None, None, None)
+    session.controls = False
     assert session.desktop('what time is it?', None, None, None, None) is NotImplemented
 
 
@@ -148,5 +151,66 @@ def test_conversational_notepad_request_stays_local(monkeypatch):
     session.desktop_mode = session.controls = True
     assert session.desktop(text, None, None, None, None) == 'Window maximized.'
     assert run.call_args.args[0] == desktop_actions.Action('window', 'maximize', 'notepad')
-    assert session.desktop('How do I maximize Notepad?', None, None, None, None) is NotImplemented
+    assert 'Kbot Control' in session.desktop('How do I maximize Notepad?', None, None, None, None)
     run.assert_called_once()
+
+
+def test_notepad_transcript_pair_stays_local_with_pc_control(monkeypatch):
+    import desktop_actions
+    from unittest.mock import Mock
+    session = DesktopSession('https://example.org', 'test')
+    run = Mock(return_value='handled')
+    monkeypatch.setattr(desktop_actions, 'run', run)
+    session.desktop_mode = True
+    assert 'enable' in session.desktop('OpenNoped', None, None, None, None)
+    run.assert_not_called()
+    session.controls = True
+    for text in ('OpenNoped', 'Maximize Notepad.'):
+        assert session.desktop(text, None, None, None, None) == 'handled'
+    assert [call.args[0] for call in run.call_args_list] == [
+        desktop_actions.Action('open', 'notepad'),
+        desktop_actions.Action('window', 'maximize', 'notepad')]
+    for text in ('OpenNotepad', 'Open Noped.', 'Kyrex, OpenNoped!'):
+        assert desktop_actions.parse(text) == desktop_actions.Action('open', 'notepad')
+    for text in ('Do not OpenNoped', 'OpenNoped and type', 'Close Noped', 'How do I OpenNoped?'):
+        assert desktop_actions.parse(text) is None
+    assert desktop_actions.parse('Type in Notepad: OpenNoped').value == 'OpenNoped'
+
+
+def test_pc_control_never_routes_unknown_or_followup_to_chat(monkeypatch):
+    import companion
+    import threading
+    import sounddevice
+    from unittest.mock import Mock, MagicMock
+    session = DesktopSession('https://example.org', 'test')
+    session.desktop_mode = session.controls = True
+    client = Mock()
+    session.connect = lambda _: client
+    # Simulate a future desktop handler declining a turn. The dispatch
+    # boundary must still keep both Chat and shared screen review out.
+    session.desktop = Mock(return_value=NotImplemented)
+    settings = {'engine': 'device', 'follow_up_seconds': 8}
+    client.json.side_effect = [{'configured': True}, {'text': 'Tell me a story'}, settings,
+                               {'text': 'What am I looking at now?'}, settings]
+    review = Mock()
+    monkeypatch.setattr(companion.screen_review, 'describe', review)
+    mic = MagicMock()
+    mic.__enter__.return_value.read.return_value = (bytes(3200), False)
+    monkeypatch.setattr(sounddevice, 'RawInputStream', lambda **kw: mic)
+    monkeypatch.setattr(companion, 'spotter', lambda: Mock(is_ready=lambda _: False))
+    controller = companion.Controller(Mock(), session)
+    controller.heartbeat = lambda *_: None
+    controller.record_command = Mock(return_value=[bytes(3200)])
+    stopped = threading.Event()
+    replies = []
+    def speak(text, event):
+        replies.append(text)
+        if len(replies) == 2:
+            event.set()
+    controller.speak_device = speak
+    controller.run(True, stopped)
+    assert replies == [companion.CONTROL_HELP] * 2
+    assert session.desktop.call_count == 2
+    assert controller.record_command.call_args.args[1] == 8
+    client.ask.assert_not_called()
+    review.assert_not_called()

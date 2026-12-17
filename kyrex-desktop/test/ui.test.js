@@ -6,7 +6,7 @@ import { render } from '../src/ui.js';
 function fixture(mode) {
   const dom = new JSDOM('<div id="app"></div>');
   const root = dom.window.document.querySelector('#app'), calls = [], handlers = new Map();
-  let options = { account: 'Signed in', unread: 4, pinned: false, autostart: false, alerts: false, roaming: true };
+  let options = { build: '12345678' + 'a'.repeat(32), account: 'Signed in', unread: 4, pinned: false, autostart: false, alerts: false, roaming: true };
   const media = new dom.window.EventTarget(); media.matches = false;
   dom.window.matchMedia = () => media;
   const dispose = render(root, { mode,
@@ -272,5 +272,12 @@ test('floating captions ignore Chat only, stop and stale replies', async () => {
   emit('spoken-reply', 'stale');
   assert.match(f.root.textContent, /Mic off/);
   assert.doesNotMatch(f.root.textContent, /stale/);
+  f.dispose();
+});
+
+test('settings identify the installed companion commit', async () => {
+  const f = fixture('settings');
+  await tick();
+  assert.equal(f.root.querySelector('#build').textContent, 'Desktop build · 12345678');
   f.dispose();
 });
