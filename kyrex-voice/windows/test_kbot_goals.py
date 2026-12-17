@@ -115,7 +115,7 @@ def test_guide_checks_fresh_views_and_clicks_once(env, monkeypatch):
     responses(client, {'action':'scroll','direction':'down','x':500,'y':600},
               {'action':'click','x':250,'y':300}, {'action':'done','answer':'Shipping is free.'})
     monkeypatch.setattr(controls, 'glide', Mock())
-    monkeypatch.setattr(controls, 'cursor', Mock(side_effect=[(500,300),(250,150)]))
+    monkeypatch.setattr(controls, 'cursor', Mock(side_effect=[(500,300),(250,150),(250,150)]))
     monkeypatch.setattr(controls, 'changed', Mock())
     sent = Mock()
     monkeypatch.setattr(controls, 'send', sent)
@@ -263,3 +263,30 @@ def test_drag_releases_button_on_interruption(env, monkeypatch):
     assert 'interrupted' in say('Drag 200 200 to 400 400')
     assert send.call_args_list[0].args[1][0].event.mouse.flags == 2
     assert send.call_args_list[-1].args[1][0].event.mouse.flags == 4
+
+
+def test_visual_point_never_upgrades_to_a_click(env):
+    session, win, api, client, confirm, say = env
+    responses(client, {'action':'click','x':250,'y':300})
+    assert 'only asked me to point' in say('Visually point to Dot')
+    confirm.assert_called_once()
+    win.ui.SendInput.assert_not_called()
+
+
+def test_changed_host_during_mouse_review_blocks_input(env, monkeypatch):
+    session, win, api, client, confirm, say = env
+    responses(client, {'action':'click','x':250,'y':300})
+    monkeypatch.setattr(controls,'glide',Mock())
+    monkeypatch.setattr(controls,'cursor',Mock(return_value=(250,150)))
+    def approve(text, button, *_):
+        if button == 'Use mouse once':
+            monkeypatch.setattr(ui, 'browser_location', lambda *_: urlsplit('https://other.org/'))
+        return True
+    confirm.side_effect = approve
+    assert 'page changed' in say('Visually click Dot')
+    win.ui.SendInput.assert_not_called()
+
+
+def test_goal_after_app_switch():
+    assert plan.local_plan('Switch to Paint and find the crop tool') == [
+        Action('switch','paint'), Action('goal','find the crop tool')]

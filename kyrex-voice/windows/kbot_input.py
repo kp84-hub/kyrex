@@ -212,7 +212,9 @@ def changed(before, desktop, identity, turn):
         now = ui.snapshot(desktop, identity, turn)
         if before.origin != now.origin or before.image.size != now.image.size:
             return True
-        return ImageChops.difference(before.image, now.image).getbbox() is not None
+        diff = ImageChops.difference(before.image, now.image).convert('L')
+        # A blinking caret or a few antialiased pixels are not useful evidence.
+        return sum(diff.histogram()[24:]) >= 100
     if not wait_for(observed, turn.live, 2):
         raise TargetError('I sent the input once but couldn’t verify a visible change. I stopped.')
 
@@ -225,6 +227,11 @@ def gesture(action, points, crop, desktop, identity, root, turn):
     idle(desktop)
     if action == 'move':
         glide(desktop, identity, turn, points[0])
+        # Remember the hover state, which can differ from the initial rendering.
+        after = ui.snapshot(desktop, identity, turn)
+        if after.origin != crop.origin or after.image.size != crop.image.size or (root.CurrentName or '') != title:
+            raise TargetError('The window moved while pointing. Please point again.')
+        turn.point = points[0], fingerprint(after, points[0])
         return 'I moved the pointer there.'
     turn.confirm(f'{action.capitalize()} at the marked position in {title[:100]}? Check the highlighted target and any consequences.',
                  'Use mouse once', marked(crop, points))
@@ -238,9 +245,15 @@ def gesture(action, points, crop, desktop, identity, root, turn):
     guard(desktop, identity, turn, points[0])
     idle(desktop)
     before = ui.snapshot(desktop, identity, turn)
-    if cursor(desktop) != points[0] or (root.CurrentName or '') != title:
+    if (before.origin != crop.origin or before.image.size != crop.image.size
+            or cursor(desktop) != points[0] or (root.CurrentName or '') != title):
         raise TargetError('The pointer or window changed.')
     guard(desktop, identity, turn, points[0])
+    if getattr(turn, 'check_scope', None):
+        turn.check_scope()
+    idle(desktop)
+    if cursor(desktop) != points[0]:
+        raise TargetError('You have the pointer.')
     if action == 'drag':
         guard(desktop, identity, turn, points[1])
         try:
@@ -302,6 +315,8 @@ def keyboard(step, crop, desktop, identity, root, module, api, turn, search=Fals
         raise TargetError('The focused control changed.')
     guard(desktop, identity, turn)
     idle(desktop)
+    if getattr(turn, 'check_scope', None):
+        turn.check_scope()
     if typing:
         if value.CurrentIsReadOnly or value.CurrentValue != previous:
             raise TargetError('The text changed before insertion.')
@@ -311,11 +326,18 @@ def keyboard(step, crop, desktop, identity, root, module, api, turn, search=Fals
             raise TargetError('I couldn’t verify the text. Check the field before repeating.')
         return 'I verified the inserted text.'
     keys = KEYS[step.value]
+    if step.value == 'control c':
+        sequence = desktop.ui.GetClipboardSequenceNumber()
+    guard(desktop, identity, turn)
     try:
         send(desktop, [key(k) for k in keys] + [key(k, True) for k in reversed(keys)])
     except TargetError:
         send(desktop, [key(k, True) for k in reversed(keys)])
         raise
+    if step.value == 'control c':
+        if not wait_for(lambda: desktop.ui.GetClipboardSequenceNumber() != sequence, turn.live, 1):
+            raise TargetError('The clipboard did not change. Check the selection.')
+        return 'The clipboard changed after copying.'
     changed(crop, desktop, identity, turn)
     return 'I pressed the shortcut and the window changed.'
 
@@ -342,8 +364,6 @@ def execute(step, turn):
             points = [point_for(t, crop, desktop, root, api, turn) for t in targets]
             if step.value == 'grid':
                 ui.refocus(desktop, identity, turn)
-            if step.app == 'move':
-                turn.point = points[0], fingerprint(crop, points[0])
             reply = gesture('drag' if step.kind == 'drag' else step.app, points, crop, desktop, identity, root, turn)
         turn.expected_window = identity
         return reply
@@ -358,6 +378,8 @@ def wheel(direction, point, frame, desktop, identity, turn):
     idle(desktop)
     if before.origin != frame.origin or before.image.size != frame.image.size or cursor(desktop) != point:
         raise TargetError('The scroll area moved.')
+    if getattr(turn, 'check_scope', None):
+        turn.check_scope()
     send(desktop, [mouse(0x0800, 360 if direction == 'up' else -360)])
     changed(before, desktop, identity, turn)
     return 'I scrolled ' + direction + ' and the view changed.'

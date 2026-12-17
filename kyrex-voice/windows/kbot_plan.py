@@ -105,7 +105,12 @@ def local_plan(text):
     if len(parts) > 5:
         return []
     steps = []
-    for part in parts:
+    for index, part in enumerate(parts):
+        if index and index == len(parts)-1 and steps[-1].kind in ('open', 'app', 'switch', 'chrome', 'site'):
+            outcome = kbot_goal.intent(part)
+            if len(outcome) == 1 and outcome[0].kind == 'goal':
+                steps.extend(outcome)
+                continue
         if steps and re.fullmatch(r'(?:maximize|minimize|restore) (?:it|that|that window)[.!?]?', part, re.I):
             prev = steps[-1]
             if prev.kind not in ('open', 'app', 'switch', 'chrome'):
@@ -212,7 +217,8 @@ def run(session, text, client, stopped, valid, update, fallback):
     steps = local_plan(text)
     if request(text) in ('help', 'what can you do', 'what can i say'):
         return ('You can speak without saying Kyrex. Ask me to open an app or site, scroll, '
-                'point to something, or check a Facebook group. Say stop listening to finish.')
+                'find something on the page, show the mouse grid, watch this window, '
+                'or research posts on Facebook. Say stop listening to finish.')
     if not client or stopped is None or not valid:
         return fallback
     turn = Turn(client, stopped, valid, update)

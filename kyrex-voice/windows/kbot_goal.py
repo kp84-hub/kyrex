@@ -19,7 +19,7 @@ def destination(name):
     if known and known.kind == 'site':
         return known
     if (len(name) <= 253 and re.fullmatch(DOMAIN, name)
-            and not name.endswith(('.local', '.internal', '.localhost', '.exe', '.bat', '.cmd', '.ps1', '.msi', '.com.com'))):
+            and not name.endswith(('.local', '.internal', '.localhost', '.exe', '.bat', '.cmd', '.ps1', '.msi'))):
         return Action('domain', name)
 
 
@@ -98,7 +98,12 @@ def advance(goal, turn):
                 return url.hostname
             return root.CurrentName or desktop.process(identity[1])
         current = scope()
+        def check_scope():
+            if scope() != current or time.monotonic() >= turn.deadline:
+                raise TargetError('The page changed or this task expired.')
+        turn.check_scope = check_scope
         frame = ui.snapshot(desktop, identity, turn)
+        check_scope()
         if max(ImageStat.Stat(frame.image).stddev) < 1:
             raise TargetError('The window looks blank.')
         raw, _ = ui.scene(frame, [])
@@ -108,13 +113,14 @@ def advance(goal, turn):
                          'Guide this task', raw)
             ui.refocus(desktop, identity, turn)
             turn.scope = current
-        if current != scope():
-            raise TargetError('The page changed before sharing.')
+        check_scope()
         result = turn.advice({'task':'guide', 'text':goal + ' | Prior moves: ' + ', '.join(turn.history)[-96:],
                               'image':base64.b64encode(raw).decode('ascii')})
         action, value = decision(result, goal)
-        if current != scope() or time.monotonic() >= turn.deadline:
-            raise TargetError('The page changed or this task expired.')
+        check_scope()
+        if (action in ('click', 'search') and re.search(r'\b(?:point|hover|move (?:the )?(?:mouse|pointer))\b', goal)
+                and not re.search(r'\bclick\b', goal)):
+            raise TargetError('I stopped because you only asked me to point.')
         if action in ('done', 'blocked'):
             return 'From the preview, ' + ('I stopped here. ' if action == 'blocked' else '') + value
         if action == 'search':
@@ -140,7 +146,6 @@ def advance(goal, turn):
             controls.gesture('move' if action == 'point' else 'click', [point], frame,
                              desktop, identity, root, turn)
             if action == 'point':
-                turn.point = point, controls.fingerprint(frame, point)
                 return 'I moved the pointer to the proposed target. Say “click that” to review it.'
         turn.stopped.wait(.55)
         return None
