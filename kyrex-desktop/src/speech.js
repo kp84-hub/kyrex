@@ -1,5 +1,5 @@
 // A bundled local window. Never render speech as HTML or save it to disk.
-export function speech(root, { invoke, subscribe, states, modes, ended }) {
+export function speech(root, { invoke, subscribe, states, modes, ended, voiceStatus }) {
   root.innerHTML = `<section>
     <strong>Kbot Control</strong>
     <div role="status"></div>
@@ -43,7 +43,7 @@ export function speech(root, { invoke, subscribe, states, modes, ended }) {
     root.querySelector('strong').textContent = modes[mode] || 'Kbot Control';
     if (!words.length) status.textContent = notice || (muted ? 'Mic off. Choose a mode to resume.' :
       mode === 'chat' ? 'Stop Chat only before switching modes.' :
-      active ? states[phase] : 'Start listening on this PC. Anyone nearby can give voice commands.');
+      active ? voiceStatus(mode, phase) : 'PC actions send nearby speech for transcription. No wake word.');
     show(true);
   }
   const on = (event, fn) => subscribe(event, fn).catch(() => {});

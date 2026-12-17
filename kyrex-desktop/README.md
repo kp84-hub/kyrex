@@ -74,7 +74,7 @@ in Chat's Voice settings first. Closing the bubble keeps background voice
 running while Windows is awake. Stop from settings or the tray. Signing out
 or quitting ends listening. Start with Windows does not activate the mic.
 
-Say “Kyrex”, wait for the tone and ask “What am I looking at?” with a harmless
+In Review only, say “Kyrex”, wait for the tone and ask “What am I looking at?” with a harmless
 Notepad window in front. Review the preview and cancel once, then repeat and
 choose Share once. A shared capture is saved in Chat and analyzed by the
 configured Vision Bot. Verify the spoken description, then stop and verify
@@ -201,12 +201,20 @@ select **Kbot Control**. If the mic is already active, stop first. Anyone
 within earshot can speak these commands during the session. Use **Stop** in
 settings or **Stop background listening** in the tray to turn it off.
 
-With an unlocked desktop, say “Kyrex”, wait for the tone, then try these
-commands. With PC control active, Kbot handles execution and follow-ups
-locally. Unknown commands stay out of regular Chat. Switch to Chat only for
+In PC Control, wait for **Mic on** and speak normally. No wake word or
+follow-up timer is required, even after long pauses. Nearby voices may issue
+commands. The worker keeps a short rolling audio buffer on this PC, sends
+detected speech to the configured transcription service and closes the mic
+while acting or speaking. Say “Stop listening” while the mic is on to end the
+session. During a review or action use Stop on the companion. Chat only and
+Review only retain their local wake word and normal follow-up timer.
+
+With PC control active, Kbot handles execution and follow-ups locally. Unknown commands stay out of regular Chat. Switch to Chat only for
 conversation or Review only for a reviewed screenshot. Transcription and
 speech playback still use configured voice services.
 
+- “Open Chrome and go to Facebook” uses Chrome registered for the system.
+  “Make it bigger” refers to the verified window for up to 90 seconds.
 - “Open Facebook” opens the fixed HTTPS homepage in the default browser.
   Other supported destinations include ChatGPT, Gmail, Google, Google Maps,
   YouTube, GitHub, LinkedIn, Instagram, Reddit, Outlook and Amazon.
@@ -256,6 +264,21 @@ these commands. Some apps and protected windows can block automation.
   “Navigate to NC Triangle on Facebook” offers a Facebook search instead.
   YouTube search is also supported. Kbot verifies the results address and
   does not choose a search result for you.
+
+### Checking visible Facebook group posts
+
+Try “Find my cycling group on Facebook and see if anyone is selling helmets.”
+Kbot opens the group search after review, checks for one matching link, and
+verifies the group title and browser address after the reviewed click. If
+necessary open the group yourself and ask “Is anyone selling helmets?”
+
+After review Kbot checks accessible text in up to three visible feed views.
+It uses local keyword and price signals and counts distinct excerpts, without
+sending post text to a model. Only the summary goes to speech playback.
+These are possible offers in the current feed order. Kbot cannot guarantee
+recency, availability or complete coverage of collapsed or image-only posts.
+“Keep looking” and “What about bikes?” refer to that group for two minutes
+and require the same window and group. The worker never messages a seller.
 
 ### Optional Groq planning
 

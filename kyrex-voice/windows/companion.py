@@ -9,6 +9,7 @@ import os
 os.environ["ORT_DISABLE_TELEMETRY"] = "1"
 from pathlib import Path
 import queue
+import re
 import sys
 import tempfile
 import threading
@@ -89,10 +90,22 @@ class ListeningConnection:
         self.healthy.clear(); self.epoch += 1
 
 
+def stop_pc_session(text):
+    return bool(re.fullmatch(
+        r'(?:kyrex[, ]+|kbot[, ]+)?(?:please )?(?:stop(?: listening| pc control| kbot control)?|'
+        r'end (?:the |this )?(?:voice session|pc control|session)|turn off (?:the )?(?:mic|microphone|pc control)|'
+        r'mute yourself|go to sleep)(?:,? please)?[.!?]*', ' '.join(text.lower().split())))
+
+
 class Controller:
     def __init__(self, update, account):
         self.update = update; self.account = account; self.stopped = threading.Event(); self.thread = None
         self.client = None
+
+    @property
+    def hands_free(self):
+        return (getattr(self.account, 'desktop_mode', False) is True
+                and getattr(self.account, 'controls', False) is True)
 
     def stop(self):
         self.stopped.set()
@@ -163,7 +176,8 @@ class Controller:
             failure = 'wake_error'
             progress('wake_start')
             threading.Thread(target=self.heartbeat, args=(client, stopped, connection), daemon=True).start()
-            kws = spotter() if wake else None
+            hands_free = self.hands_free
+            kws = spotter() if wake and not hands_free else None
             first_open = True
             following_up = 0
             while not stopped.is_set():
@@ -173,7 +187,10 @@ class Controller:
                     if stopped.is_set(): return
                     following_up = 0
                 epoch = connection.epoch
-                if wake and not following_up:
+                if hands_free and first_open:
+                    progress('mic_start')
+                    first_open = False
+                if wake and not hands_free and not following_up:
                     failure = 'wake_error'
                     stream = kws.create_stream()
                     failure = 'mic_error'
@@ -202,6 +219,8 @@ class Controller:
                     raise VoiceError('Connection interrupted. The recording was discarded. Try Talk again when connected.')
                 if not frames:
                     if stopped.is_set(): return
+                    if hands_free:
+                        continue
                     if following_up:
                         following_up = 0
                         if wake: continue
@@ -210,10 +229,23 @@ class Controller:
                 if stopped.is_set(): return
                 failure = 'transcription_error'
                 self.update('Recognizing your request…')
-                text = client.json('transcribe', data=command_wav(frames), headers={'Content-Type': 'audio/wav'})['text']
+                try:
+                    text = client.json('transcribe', data=command_wav(frames), headers={'Content-Type': 'audio/wav'})['text']
+                except VoiceError as exc:
+                    if hands_free and str(exc).startswith(('No speech was heard.', 'No usable command was recognized.',
+                                                            'The speech provider returned no audio or transcript.')):
+                        continue
+                    raise
                 if stopped.is_set(): return
                 if not connection.healthy.is_set() or connection.epoch != epoch:
                     raise VoiceError('Connection interrupted before submission. Your recording was discarded; no command was sent.')
+                if hands_free:
+                    if not text.strip():
+                        continue
+                    if stop_pc_session(text):
+                        stopped.set()
+                        self.update('PC listening ended')
+                        return
                 failure = 'request_error'
                 self.update('Kyrex is working…', transcript=text)
                 desktop = getattr(self.account, 'desktop', None)
@@ -252,6 +284,8 @@ class Controller:
                     self.play(audio, stopped)
                 else:
                     self.speak_device(reply, stopped)
+                if hands_free and stopped.wait(.3):
+                    return
                 following_up = 0 if failed_turn else settings.get('follow_up_seconds', 8)
                 if type(following_up) is not int or following_up not in (8, 15): following_up = 0
                 if not wake and not following_up: break
@@ -269,7 +303,62 @@ class Controller:
             self.client = None
 
 
+    def record_pc_speech(self, stopped, connection):
+        """Block until one utterance. Keep only a short local lead-in during silence."""
+        from collections import deque
+        import numpy as np
+        import sounddevice as sd
+
+        epoch = connection.epoch
+        def available():
+            return not stopped.is_set() and connection.healthy.is_set() and connection.epoch == epoch
+
+        lead = deque(maxlen=5)
+        frames = []
+        attack = quiet = 0
+        noise = .002
+        with sd.RawInputStream(samplerate=16000, channels=1, dtype='int16', blocksize=1600) as mic:
+            if not available():
+                return None
+            self.update('Listening for PC commands')
+            while available():
+                data, overflow = mic.read(1600)
+                if not available():
+                    return None
+                if overflow:
+                    raise VoiceError('Command recording was interrupted. Try again.')
+                block = bytes(data)
+                samples = np.frombuffer(block, dtype=np.int16).astype(np.float32) / 32768
+                rms = float(np.sqrt(np.mean(samples * samples)))
+                voiced = rms >= max(.008, noise * 2.8)
+                if not frames:
+                    lead.append(block)
+                    if not voiced:
+                        noise = .95 * noise + .05 * rms
+                    attack = attack + 1 if voiced else 0
+                    if attack >= 2:
+                        frames = list(lead)
+                        lead.clear()
+                    continue
+                frames.append(block)
+                quiet = 0 if voiced else quiet + 1
+                if quiet >= 9:
+                    return frames
+                if len(frames) >= 300:
+                    # Never dispatch a truncated instruction or its trailing fragment.
+                    frames.clear()
+                    attack = quiet = 0
+                    while available() and quiet < 10:
+                        data, overflow = mic.read(1600)
+                        if overflow:
+                            raise VoiceError('Command recording was interrupted. Try again.')
+                        samples = np.frombuffer(data, dtype=np.int16).astype(np.float32) / 32768
+                        quiet = quiet + 1 if np.mean(samples * samples) < .008 ** 2 else 0
+                    quiet = 0
+
     def record_command(self, stopped, follow_up_seconds=0, connection=None):
+        if self.hands_free:
+            return self.record_pc_speech(stopped, connection)
         import numpy as np
         import sounddevice as sd
         import winsound
