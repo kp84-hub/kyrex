@@ -290,3 +290,88 @@ def test_changed_host_during_mouse_review_blocks_input(env, monkeypatch):
 def test_goal_after_app_switch():
     assert plan.local_plan('Switch to Paint and find the crop tool') == [
         Action('switch','paint'), Action('goal','find the crop tool')]
+
+
+def test_smart_session_routes_per_command_and_revokes_on_focus(env, monkeypatch):
+    session, win, api, client, confirm, say = env
+    monkeypatch.setattr(watch.threading, 'Thread', Mock())
+    calls = []
+    def server(path, **kwargs):
+        if path == 'kbot-budget':
+            return dict(opencode=True, budget_cents=500,used_nano=0,last_nano=0,last_calls=0)
+        if path == 'kbot-advice':
+            data = kwargs['json']
+            calls.append(data)
+            if data['task'] == 'look':
+                return {'answer':'Looked.'}
+            return {'action':'done','answer':'Found.'}
+        return {}
+    client.json.side_effect = server
+    assert 'Smart vision is on' in say('Start smart vision')
+    session.watch.record(frame('orange').image)
+    assert not calls
+    assert 'Found' in say('Find the pricing page')
+    assert 'Looked' in say('What am I looking at?')
+    assert [c['route'] for c in calls] == ['opencode','groq']
+    assert len({c['command'] for c in calls}) == 2
+    assert confirm.call_count == 1
+    win.identity.return_value = (7,8,9)
+    assert 'window changed' in say('Find the shipping policy')
+    assert session.watch.closed.is_set()
+    assert len(calls) == 2
+
+
+def test_smart_session_never_switches_provider_on_error(env, monkeypatch):
+    session, win, api, client, confirm, say = env
+    monkeypatch.setattr(watch.threading, 'Thread', Mock())
+    calls = []
+    def server(path, **kw):
+        if path == 'kbot-budget':
+            return dict(opencode=True, budget_cents=500,used_nano=0,last_nano=0,last_calls=0)
+        if path == 'kbot-advice':
+            calls.append(kw['json']['route'])
+            raise ValueError
+        return {}
+    client.json.side_effect = server
+    assert 'Smart vision is on' in say('Start smart vision with OpenCode')
+    assert 'without retrying' in say('What am I looking at?')
+    assert calls == ['opencode']
+    assert 'off' in say('Stop vision')
+    assert session.watch is None
+
+
+def test_missing_console_profile_and_spoken_budget_change(env, monkeypatch):
+    session, win, api, client, confirm, say = env
+    changes = []
+    def server(path, **kw):
+        if path == 'kbot-budget':
+            payload = kw['json']
+            if payload:
+                changes.append(payload)
+            return dict(opencode=False,budget_cents=payload.get('cents',500),used_nano=2500000,
+                        last_nano=1200000,last_calls=2)
+        return {}
+    client.json.side_effect = server
+    assert 'paid OpenCode' in say('Start smart vision using open code')
+    assert '2 calls' in say('How much did that cost?')
+    confirm.return_value = False
+    assert 'Cancelled' in say('Set vision budget to $2')
+    assert changes == []
+    confirm.return_value = True
+    assert '$2.00' in say('Set my monthly vision budget to two dollars')
+    assert changes == [{'cents':200}]
+
+
+def test_shared_approval_uses_configured_voice_without_sending_title():
+    import companion
+    prompt = plan.kbot_review.Prompt('Click once?\nPrivate label\nCheck', 'Click once', None,threading.Event(),lambda: True)
+    prompt.shown.set()
+    controller = Mock(shared_voice=True)
+    controller.client.speech.return_value = b'audio'
+    controller.record_pc_speech.return_value = [bytes(3200)]
+    controller.client.json.return_value = {'text':'yes approve'}
+    approval.ask(controller,prompt,Mock(),companion.stop_pc_session)
+    controller.speak_device.assert_not_called()
+    assert 'Private label' not in controller.client.speech.call_args.args[0]
+    assert controller.play.call_args.args[0] == b'audio'
+    assert prompt.approved

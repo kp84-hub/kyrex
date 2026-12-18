@@ -267,6 +267,24 @@ async def transcribe(request: Request):
     return JSONResponse(result, headers={'Cache-Control': 'no-store'})
 
 
+@router.post('/api/voice/kbot-budget')
+async def kbot_budget(request: Request):
+    import kbot_meter
+    same_origin(request)
+    account = require_lease(request)
+    user, _, client, _ = account
+    if (not client.startswith('browser:') or not request.headers.get('origin')
+            or request.headers.get('x-kbot-mode') != 'control'):
+        raise HTTPException(403, 'Start Kbot PC control first.')
+    data = await body(request, 128)
+    if set(data) not in (set(), {'cents'}) or ('cents' in data and type(data['cents']) is not int):
+        raise HTTPException(400, 'Invalid Kbot budget.')
+    if require_lease(request) != account:
+        raise HTTPException(409, 'Voice session changed.')
+    result = await run_in_threadpool(kbot_meter.status, user, data.get('cents'))
+    return JSONResponse(result, headers={'Cache-Control':'no-store'})
+
+
 @router.post('/api/voice/kbot-advice')
 async def kbot_advice(request: Request):
     import kbot_advisor

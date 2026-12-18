@@ -141,7 +141,7 @@ def test_movement_uses_negative_monitor_and_scaled_client(window, monkeypatch):
 def test_capture_error_restores_thread_context(window):
     ImageGrab.grab.side_effect = OSError('No image')
     with pytest.raises(OSError):
-        ui.snapshot(window, window.identity(), Mock())
+        ui._capture(window, window.identity(), Mock())
     assert window.ui.active == 0x100000002
 
 
@@ -167,3 +167,60 @@ def test_real_framed_window_matches_pillow_client_size():
             assert physical[1] < outer.bottom - outer.top
     finally:
         api.DestroyWindow(hwnd)
+
+
+@pytest.mark.parametrize('failure', ['black', 'white', 'exception'])
+def test_bad_capture_recovers_same_handle(window, monkeypatch, failure):
+    import kbot_capture
+    if failure == 'exception':
+        ImageGrab.grab.side_effect = OSError()
+    else:
+        ImageGrab.grab.side_effect = lambda **_: Image.new('RGB', (480,320), failure)
+    replacement = Image.new('RGB', (480,320))
+    replacement.paste('white', (10,10,150,150))
+    def capture(desktop, identity, turn, deliver, closed, *, once):
+        assert desktop is window and identity == window.identity() and once
+        deliver(window.ui.origin, replacement)
+    monkeypatch.setattr(kbot_capture, 'stream', capture)
+    view = ui.snapshot(window, window.identity(), Mock())
+    assert view.origin == window.ui.origin
+    assert view.image is replacement
+    ImageGrab.grab.assert_called_once_with(window=101)
+
+
+def test_blank_recovery_never_falls_back_to_whole_screen(window, monkeypatch):
+    import kbot_capture
+    black = Image.new('RGB', (480,320))
+    ImageGrab.grab.side_effect = lambda **_: black
+    monkeypatch.setattr(kbot_capture, 'stream',
+                        lambda d,i,t,deliver,*a,**kw: deliver((0,0),black))
+    turn = Mock()
+    with pytest.raises(TargetError, match='No picture'):
+        ui.snapshot(window, window.identity(), turn)
+    ImageGrab.grab.assert_called_once_with(window=101)
+    turn.advice.assert_not_called()
+
+
+def test_native_capture_only_binds_hwnd_and_crops_bgra(window, monkeypatch):
+    import kbot_capture
+    import numpy as np
+    module = Mock()
+    capture = module.WindowsCapture.return_value
+    monkeypatch.setitem(sys.modules, 'windows_capture', module)
+    handlers = {}
+    capture.event.side_effect = lambda fn: handlers.setdefault(fn.__name__, fn)
+    pixels = np.zeros((320,480,4), dtype=np.uint8)
+    pixels[20:100,20:100,2] = 255
+    def run():
+        handlers['on_frame_arrived'](Mock(width=480,height=320,frame_buffer=pixels),Mock())
+        return Mock()
+    capture.start_free_threaded.side_effect = run
+    result = []
+    import threading
+    kbot_capture.stream(window,window.identity(),Mock(),lambda o,i: result.append((o,i)),
+                        threading.Event(),once=True)
+    assert len(result) == 1
+    pixels[:,:,:] = 0
+    assert result[0][1].getpixel((50,50)) == (255,0,0)
+    assert module.WindowsCapture.call_args.kwargs == {
+        'window_hwnd':101,'cursor_capture':False,'minimum_update_interval':100}

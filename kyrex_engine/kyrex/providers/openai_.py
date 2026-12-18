@@ -207,6 +207,22 @@ class OpenAIProvider(BaseProvider):
             }
         return result
 
+    async def metered_chat(self, *, model, messages, max_tokens, tools=None):
+        """One bounded, non-streaming vision call per reservation. No SDK retries."""
+        if tools is not None or self._go_base:
+            raise ValueError("Unsupported metered request")
+        messages = self._privacy.messages(messages)
+        if self._is_opencode:
+            messages = self._normalize_messages_for_opencode(messages)
+        response = await self._client.with_options(max_retries=0).chat.completions.create(
+            model=model, messages=messages, max_tokens=max_tokens, stream=False, timeout=22)
+        choice = response.choices[0]
+        return {"content": choice.message.content, "tool_calls": choice.message.tool_calls,
+                "error": choice.finish_reason != "stop",
+                "usage": ({"prompt_tokens": response.usage.prompt_tokens,
+                           "completion_tokens": response.usage.completion_tokens}
+                          if response.usage else None)}
+
     @retry_with_backoff(
         max_retries=3,
         base_delay=1.0,

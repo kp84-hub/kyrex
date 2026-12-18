@@ -119,10 +119,11 @@ def test_visual_match_requires_reviewed_scene_and_followup_click(pc, monkeypatch
     invoke = item.GetCurrentPattern.return_value.QueryInterface.return_value.Invoke
     invoke.side_effect = lambda: setattr(root, 'CurrentName', 'Settings panel')
     assert 'moved' in pc.say('Point to the gear icon')
-    assert pick.call_args.args[3] is True
+    pick.assert_not_called()
+    assert review.call_args.args[1] == 'Find visually'
     import base64
     advice = next(c for c in pc.client.json.call_args_list if c.args[0] == 'kbot-advice')
-    assert base64.b64decode(advice.kwargs['json']['image']) == pick.call_args.args[1]
+    assert base64.b64decode(advice.kwargs['json']['image']).startswith(b'\xff\xd8')
     assert advice.kwargs['json']['task'] == 'scene'
     assert 'clicked once' in pc.say('Now click that')
     assert review.call_args.args[1] == 'Click once'
@@ -272,17 +273,18 @@ def test_dot_click_stays_local_unless_window_sharing_approved(pc, monkeypatch, m
     pc.client.json.side_effect = advice
     invoke = item.GetCurrentPattern.return_value.QueryInterface.return_value.Invoke
     invoke.side_effect = lambda: setattr(root, 'CurrentName', 'Dot opened')
-    reply = pc.say('Click on DOT.')
-    if mode == 'wrong index':
-        invoke.assert_not_called()
-        return
-    assert 'clicked once' in reply
-    assert review.call_args.args[1] == 'Click once'
     if mode == 'local':
+        assert 'moved' in pc.say('Show numbered controls for Dot')
         assert all(c.args[0] == 'heartbeat' for c in pc.client.json.call_args_list)
+        assert picker.call_count == 1 and picker.call_args.args[3] is False
+        assert 'clicked once' in pc.say('Now click that')
+        invoke.assert_called_once()
     else:
-        assert picker.call_count == 2 and picker.call_args.args[3] is False
-    invoke.assert_called_once()
+        reply = pc.say('Click on DOT.')
+        assert 'clicked once' not in reply
+        assert review.call_args.args[1] == 'Find visually'
+        picker.assert_not_called()
+        invoke.assert_not_called()
 
 
 def test_target_by_automation_id_and_nested_image(pc, monkeypatch):
@@ -352,12 +354,12 @@ def test_local_alias_reused_only_for_matching_window_control_and_pixels(pc, monk
     pick = Mock(return_value=1)
     monkeypatch.setattr(plan.kbot_review, 'pick', pick)
     for _ in range(2):
-        assert 'moved' in pc.say('Point to Dot')
+        assert 'moved' in pc.say('Show numbered controls for Dot')
     pick.assert_called_once()
     monkeypatch.setattr(ui, 'snapshot', lambda *_: snapshot('green'))
-    assert 'moved' in pc.say('Point to Dot')
+    assert 'moved' in pc.say('Show numbered controls for Dot')
     assert pick.call_count == 2
     root.CurrentName = 'Another page'
-    assert 'moved' in pc.say('Point to Dot')
+    assert 'moved' in pc.say('Show numbered controls for Dot')
     assert pick.call_count == 3
     assert all(c.args[0] == 'heartbeat' for c in pc.client.json.call_args_list)

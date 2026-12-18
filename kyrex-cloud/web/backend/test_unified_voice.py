@@ -1017,13 +1017,13 @@ def test_kbot_advice_has_no_tools_or_chat_dispatch(client, monkeypatch):
     monkeypatch.setattr(bots, 'load_bots', lambda: {'eye':target})
     monkeypatch.setattr(bots, 'is_running', lambda bot: True)
     provider = AsyncMock()
-    provider.chat.return_value = {'content':'{"index":1}'}
+    provider.metered_chat.return_value = {'content':'{"index":1}'}
     monkeypatch.setattr(kyrex.providers, 'get_provider', lambda *args, **kw: provider)
     monkeypatch.setattr(chat_service, 'stream_chat', lambda *_: pytest.fail('must not enter Chat'))
     data = {'task':'icon','text':'gear','image':base64.b64encode(b'\xff\xd8test\xff\xd9').decode(),'count':2}
     assert asyncio.run(kbot_advisor.suggest('alice', 'voice-alice', data)) == {'index':1}
-    assert provider.chat.call_args.kwargs['tools'] is None
-    assert len(provider.chat.call_args.kwargs['messages']) == 2
+    assert provider.metered_chat.call_args.kwargs['tools'] is None
+    assert len(provider.metered_chat.call_args.kwargs['messages']) == 2
     for result in ({'content':'{"index":3}'}, {'content':'{"index":true}'},
                    {'content':'{"index":1,"steps":["click"]}'},
                    {'content':'{"index":1}', 'tool_calls':[{}]}):
@@ -1082,3 +1082,113 @@ def test_kbot_guide_bounds_and_untrusted_actions():
                 {'action':'keys','value':'enter'}, {'action':'search','query':'invented'}):
         with pytest.raises(ValueError):
             decode(obj)
+
+
+def test_kbot_budget_requires_pc_lease_and_owner(client):
+    import kbot_meter as meter
+    headers = claim(client,browser())
+    path = '/api/voice/kbot-budget'
+    assert client.post(path,headers=headers,json={}).status_code == 403
+    headers.update({'origin':'http://testserver','X-Kbot-Mode':'control'})
+    for invalid in ({'origin':'https://other.invalid'}, {'X-Kbot-Mode':'review'},
+                    {'x-owner':'bob'}, {'X-Voice-Lease':'invalid'}):
+        assert client.post(path,headers={**headers,**invalid},json={'cents':100}).status_code in (403,409)
+    for invalid in (False, -1, '20', 5001):
+        assert client.post(path,headers=headers,json={'cents':invalid}).status_code == 400
+    assert client.post(path,headers=headers,json={'cents':0}).json()['budget_cents'] == 0
+    assert meter.status('bob')['budget_cents'] == 500
+    with pytest.raises(HTTPException) as error:
+        meter.reserve('alice','0'*32,'opencode','look')
+    assert error.value.status_code == 402
+
+
+def test_kbot_meter_is_atomic_and_reports_per_command(client):
+    import kbot_meter as m
+    m.status('alice', 1)
+    def run(_):
+        try:
+            return m.reserve('alice','a'*32,'groq','guide')
+        except HTTPException as e:
+            assert e.status_code == 402
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        tickets = list(filter(None,pool.map(run,range(6))))
+    assert len(tickets) == 1
+    held = m.status('alice')['used_nano']
+    m.settle('bob',tickets[0],'groq',{'prompt_tokens':1,'completion_tokens':1})
+    m.settle('alice',tickets[0],'groq',None)
+    assert m.status('alice')['used_nano'] == held
+    m.settle('alice',tickets[0],'groq',{'prompt_tokens':2500,'completion_tokens':100})
+    ticket = m.reserve('alice','a'*32,'opencode','guide')
+    m.settle('alice',ticket,'opencode',{'prompt_tokens':2500,'completion_tokens':100})
+    status = m.status('alice')
+    assert status['used_nano'] == status['last_nano'] == 2720700
+    assert status['last_calls'] == 2
+    assert m.status('bob')['used_nano'] == 0
+
+
+def test_kbot_opencode_uses_single_paid_profile_only(client, monkeypatch):
+    import kbot_meter as meter
+    import provider_profiles
+    from unittest.mock import Mock
+    cfg = dict(id='oc',provider='openai',has_api_key=True,base_url=meter.BASE)
+    listing = Mock(return_value=[cfg])
+    getter = Mock(return_value={**cfg,'api_key':'placeholder'})
+    monkeypatch.setattr(provider_profiles,'list_profiles',listing)
+    monkeypatch.setattr(provider_profiles,'get_profile',getter)
+    assert meter.connection('alice')['model'] == 'qwen3.8-omni-flash'
+    getter.assert_called_once_with('alice','oc')
+    assert 'placeholder' not in str(meter.status('alice'))
+    for profiles in ([],[cfg,cfg],[{**cfg,'base_url':'https://opencode.ai/zen/go/v1'}],
+                     [{**cfg,'base_url':meter.BASE+'.invalid'}]):
+        listing.return_value = profiles
+        assert meter.connection('alice') is None
+
+
+def test_kbot_metered_adapter_never_retries(client, monkeypatch):
+    from kyrex.providers.openai_ import OpenAIProvider
+    from unittest.mock import AsyncMock, Mock
+    monkeypatch.setattr('kyrex.providers.openai_.AsyncOpenAI', Mock())
+    provider = OpenAIProvider(api_key='placeholder',base_url='https://opencode.ai/inference/openai/v1')
+    create = AsyncMock(side_effect=TimeoutError)
+    provider._client.with_options.return_value.chat.completions.create = create
+    with pytest.raises(TimeoutError):
+        asyncio.run(provider.metered_chat(model='qwen3.8-omni-flash',messages=[],max_tokens=768))
+    provider._client.with_options.assert_called_once_with(max_retries=0)
+    assert create.await_count == 1
+    assert create.call_args.kwargs['max_tokens'] == 768 and not create.call_args.kwargs['stream']
+
+
+def test_smart_vision_bills_reported_usage_and_keeps_bot_grants(client, monkeypatch):
+    import kbot_meter as meter
+    import bots
+    import vision
+    import serve
+    import kyrex.providers
+    from unittest.mock import Mock, AsyncMock
+    target = dict(owner='alice',id='eye')
+    monkeypatch.setattr(chat_service,'resolve_bot_for_user',lambda *_: dict(owner='alice',id='main'))
+    monkeypatch.setattr(serve,'coordinator_granted',lambda _: True)
+    monkeypatch.setattr(vision,'select_target',lambda *_:target)
+    monkeypatch.setattr(vision,'eligible',lambda _:True)
+    monkeypatch.setattr(vision,'provider_config',lambda *_:{'provider':'groq'})
+    monkeypatch.setattr(bots,'load_bots',lambda:{'eye':target})
+    monkeypatch.setattr(bots,'is_running',lambda _:True)
+    monkeypatch.setattr(meter,'connection',lambda owner: {
+        'provider':'opencode','model':meter.MODEL,'base_url':meter.BASE,'headers':{},'api_key':'placeholder'})
+    provider = AsyncMock()
+    provider.metered_chat.return_value = dict(content='{"index":2}',usage={'prompt_tokens':2500,'completion_tokens':100})
+    factory = Mock(return_value=provider)
+    monkeypatch.setattr(kyrex.providers,'get_provider',factory)
+    h = claim(client,browser())
+    h.update({'origin':'http://testserver','X-Kbot-Mode':'control'})
+    data = dict(task='scene',route='opencode',command='c'*32,text='Dot',count=3,
+                image=base64.b64encode(b'\xff\xd8mock\xff\xd9').decode())
+    path = '/api/voice/kbot-advice'
+    assert client.post(path,headers=h,json=data).json() == {'index':2}
+    assert factory.call_args.args[0] == 'opencode'
+    assert provider.metered_chat.call_args.kwargs['model'] == meter.MODEL
+    assert meter.status('alice')['last_nano'] == 320700
+    assert client.post(path,headers=h,json={**data,'route':'unknown'}).status_code == 400
+    target['owner'] = 'bob'
+    assert client.post(path,headers=h,json=data).status_code == 403
+    assert provider.metered_chat.await_count == 1

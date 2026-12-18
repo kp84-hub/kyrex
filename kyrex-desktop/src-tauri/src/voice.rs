@@ -163,7 +163,7 @@ pub async fn background_voice(
             }
             for phase in events.try_iter() {
                 if let Some(state) = phase.strip_prefix("watch:") {
-                    if control && ready && matches!(state, "on" | "off" | "changed") {
+                    if control && ready && matches!(state, "on" | "off" | "changed" | "cloud") {
                         let _ = app.emit_to("launcher", "watch-state", state);
                     }
                     continue;

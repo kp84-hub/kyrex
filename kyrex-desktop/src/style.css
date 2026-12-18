@@ -139,3 +139,4 @@ body.speech { background: transparent; overflow: hidden; }
   pointer-events: none;
 }
 .orb .watch-light[data-state="changed"] { color: #ffda74; }
+.orb .watch-light[data-state="cloud"] { background: #402770; color: #fff; }

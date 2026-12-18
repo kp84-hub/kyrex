@@ -10,6 +10,8 @@ import time
 from urllib.parse import parse_qs, urlsplit
 
 import desktop_actions as native
+import kbot_cloud
+import kbot_capture
 import pointer_control as pointer
 from pointer_control import TargetError
 
@@ -174,7 +176,12 @@ def _capture(desktop, identity, turn):
 
 
 def snapshot(desktop, identity, turn):
-    (left, top), image = _capture(desktop, identity, turn)
+    try:
+        (left, top), image = _capture(desktop, identity, turn)
+    except OSError:
+        (left, top), image = kbot_capture.recover(desktop, identity, turn)
+    if kbot_capture.blank(image):
+        (left, top), image = kbot_capture.recover(desktop, identity, turn)
 
     def crop(bounds, margin=0):
         x, y, right, bottom = bounds
@@ -263,27 +270,22 @@ def visual_target(root, api, label, desktop, identity, turn):
             return nodes[keys.index(key)]
     raw, boxes = scene(crop, [key[2] for key in keys])
     ensure(desktop, identity, turn)
-    number = turn.pick(f'Find “{label}”. Select a boxed control here to keep this local, or share '
-                       'this entire window preview and the label once with Vision Bot (Groq). '
-                       'Check for private details first.', raw, boxes, True)
-    refocus(desktop, identity, turn)
-    manual = number != 'analyze'
-    if number == 'analyze':
-        try:
-            result = turn.advice({'task': 'scene', 'text': label, 'count': len(nodes),
-                                  'image': base64.b64encode(raw).decode('ascii')})
-            number = result.get('index')
-            reason = 'I couldn’t identify a single match.'
-        except TargetError as exc:
-            if not turn.live():
-                raise
-            number, reason = 0, str(exc)
-        if type(number) is int and number == 0:
-            ensure(desktop, identity, turn)
-            manual = True
-            number = turn.pick(f'{reason} Select “{label}” in the preview to show Kbot. '
-                               'This selection stays on this PC.', raw, boxes, False)
+    manual = turn.manual
+    if manual:
+        number = turn.pick(f'Choose “{label}” by number. This preview stays on your PC.', raw, boxes, False)
+        refocus(desktop, identity, turn)
+    else:
+        if not kbot_cloud.approved(turn, desktop, identity):
+            preview, _ = scene(crop, [])
+            turn.confirm(f'Find “{label}” by sending this view with control markers to Groq once? '
+                         'Say start smart vision to approve a window for this session.',
+                         'Find visually', preview)
             refocus(desktop, identity, turn)
+        result = turn.advice({'task': 'scene', 'text': label, 'count':len(nodes),
+                              'image':base64.b64encode(raw).decode('ascii')})
+        number = result.get('index')
+        if type(number) is int and number == 0:
+            raise TargetError('Which one did you mean? Try its location or say “visually point to” and its name.')
     if type(number) is not int or not 1 <= number <= len(nodes):
         raise TargetError('I couldn’t verify that selection.')
     item, key = nodes[number-1], keys[number-1]
@@ -533,10 +535,11 @@ def look(question, turn):
                 break
         else:
             raise TargetError('Please make the window smaller and ask again.')
-        turn.confirm('Send this window and question to Vision Bot (Groq) once? The answer '
-                     'will be spoken locally. Check for private details.\n' + question,
-                     'Share window once', raw)
-        refocus(desktop, identity, turn)
+        if not kbot_cloud.approved(turn, desktop, identity):
+            turn.confirm('Send this window and question to Vision Bot (Groq) once? '
+                         'Review the image for private details.\\n' + question,
+                         'Share window once', raw)
+            refocus(desktop, identity, turn)
         result = turn.advice({'task': 'look', 'text': question,
                               'image': base64.b64encode(raw).decode('ascii')})
         ensure(desktop, identity, turn)
