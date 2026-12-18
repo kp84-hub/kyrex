@@ -1,5 +1,7 @@
 """Stateless Kbot suggestions. No conversation writes, task dispatch or desktop access."""
 import asyncio
+import uuid
+import kbot_meter
 import base64
 import json
 import re
@@ -138,7 +140,12 @@ async def suggest(user, cid, data):
     import serve
     import vision
     from kyrex.providers import get_provider
-    from voice_speech import VoiceSpeech, SpeechError
+    data = dict(data)
+    provider_name = data.pop('route', 'groq')
+    command = data.pop('command', uuid.uuid4().hex)
+    if (provider_name not in ('groq', 'opencode') or not isinstance(command, str)
+            or not re.fullmatch('[0-9a-f]{32}', command)):
+        raise HTTPException(400, 'Invalid Kbot request.')
     try:
         system, content = validate(data)
     except ValueError:
@@ -154,16 +161,22 @@ async def suggest(user, cid, data):
         cfg = vision.provider_config(user, target)
     except Exception:
         raise HTTPException(403, 'Kbot needs one running Vision Bot for this account.') from None
-    try:
-        VoiceSpeech().quota(user)
-    except SpeechError:
-        raise HTTPException(429, 'Kbot is busy. Try again later.') from None
+    if provider_name == 'opencode':
+        try:
+            cfg = kbot_meter.connection(user)
+        except Exception:
+            cfg = None
+        if not cfg:
+            raise HTTPException(409, 'Save one paid OpenCode Console profile for Kbot.')
+    ticket = kbot_meter.reserve(user, command, provider_name, data['task'])
     try:
         provider = get_provider(cfg['provider'], cfg['api_key'], base_url=cfg['base_url'],
-                                extra_headers=cfg['headers'])
-        result = await asyncio.wait_for(provider.chat(
+                                extra_headers=cfg['headers'], session_id=command)
+        result = await asyncio.wait_for(provider.metered_chat(
             model=cfg['model'], messages=[{'role': 'system', 'content': system},
-                                          {'role': 'user', 'content': content}], tools=None), 25)
+                                          {'role': 'user', 'content': content}],
+            tools=None, max_tokens=kbot_meter.MAX_OUTPUT), 25)
+        kbot_meter.settle(user, ticket, provider_name, result.get('usage'))
         current = bots.load_bots().get(target['id']) or {}
         if current.get('owner') != user or not bots.is_running(current) or not vision.eligible(current):
             raise ValueError

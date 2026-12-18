@@ -66,9 +66,9 @@ export function render(root, { mode, invoke, listen }) {
     const title = orb.title;
     const light = orb.querySelector('.watch-light');
     function watch(state) {
-      light.hidden = state !== 'on' && state !== 'changed';
+      light.hidden = !['on', 'changed', 'cloud'].includes(state);
       light.dataset.state = light.hidden ? 'off' : state;
-      light.textContent = light.hidden ? '' : state === 'on' ? 'Watching' : 'Changed';
+      light.textContent = light.hidden ? '' : state === 'on' ? 'Watching' : state === 'cloud' ? 'Cloud' : 'Changed';
     }
     subscribe('watch-state', watch).catch(report);
     subscribe('native-mode', mode => {
@@ -154,7 +154,7 @@ export function render(root, { mode, invoke, listen }) {
         <p id="voice-state" aria-live="polite">Background voice off</p>
         <div class="actions"><button id="wake" class="primary">Chat only</button><button id="desktop">Kbot Control</button><button id="silence">Stop</button></div>
         <small>PC control sends voice commands to Kbot only. Choose Review only to share a window or Chat only for conversation. Stop to switch modes.</small>
-        <label class="option"><input id="desktop-actions" type="checkbox"><span>Allow PC actions for this session<small>The mic stays ready between commands without “Kyrex”. Nearby speech can reach your provider, issue commands and approve actions. Say “Stop listening” or press Stop.</small></span></label>
+        <label class="option"><input id="desktop-actions" type="checkbox"><span>Allow PC actions for this session<small>The mic stays ready between commands without “Kyrex”. Nearby speech can reach your provider, issue commands and approve actions. Say “Start smart vision” to share a window on request, “Vision budget” for costs, or “Stop listening” to finish.</small></span></label>
         <label class="option"><input id="plan-text" type="checkbox" disabled><span>Use Groq text planning for this session<small>Send unfamiliar PC commands to Vision Bot automatically. Images still require review.</small></span></label>
         <small>Chat only and Review only wait for “Kyrex”. Starting moves listening here. Commands go to your speech provider.</small>
       </section>

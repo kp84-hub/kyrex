@@ -2,6 +2,8 @@
 import base64
 import os
 import threading
+import kbot_cloud
+import kbot_capture
 from PIL import Image, ImageChops, ImageStat
 
 import kbot_ui as ui
@@ -10,12 +12,18 @@ from pointer_control import TargetError
 
 class Watch:
     def __init__(self, identity, turn, initial):
+        self.mode = None
         self.identity = identity
         self.turn = turn
         self.closed = threading.Event()
         self.lock = threading.Lock()
         self.previous = self.latest = None
         self.record(initial)
+
+    def ready_to_share(self, turn, desktop):
+        if (self.closed.is_set() or not self.turn.live() or not turn.live()
+                or desktop.identity() != self.identity):
+            raise TargetError('Window sharing ended.')
 
     def close(self):
         with self.lock:
@@ -25,8 +33,9 @@ class Watch:
                 self.turn.update(None, watch_state='off')
 
     def record(self, frame):
-        image = frame.copy()
-        image.thumbnail((1000, 720))
+        scale = min(1, 800/frame.width, 540/frame.height)
+        image = frame.resize((max(1, int(frame.width*scale)), max(1, int(frame.height*scale))),
+                             Image.Resampling.BILINEAR)
         with self.lock:
             if self.closed.is_set():
                 return
@@ -36,12 +45,19 @@ class Watch:
                     return
             self.previous, self.latest = self.latest, image
             if self.previous:
-                self.turn.update(None, watch_state='changed')
+                self.turn.update(None, watch_state='cloud' if self.mode else 'changed')
 
     def sample(self):
         try:
             desktop = ui.native.Windows()
-            while not self.closed.wait(.85) and self.turn.live():
+            try:
+                kbot_capture.stream(desktop, self.identity, self.turn,
+                                    lambda origin, image: self.record(image), self.closed)
+                return
+            except (ImportError, OSError, RuntimeError, TargetError):
+                # Older Windows releases may not support Graphics Capture.
+                ui.ensure(desktop, self.identity, self.turn)
+            while not self.closed.wait(1.25) and self.turn.live():
                 # A worker-owned Tk confirmation temporarily takes focus. Never
                 # capture it, and never follow focus to a different application.
                 if desktop.identity()[1] == os.getpid():
@@ -71,8 +87,9 @@ class Watch:
                 break
         else:
             raise TargetError('Make the window smaller before comparing.')
-        turn.confirm('Send these two views to Groq once to explain the change?', 'Compare once', raw)
-        ui.refocus(desktop, self.identity, turn)
+        if not kbot_cloud.approved(turn, desktop, self.identity):
+            turn.confirm('Send these two views to Groq once to explain the change?', 'Compare once', raw)
+            ui.refocus(desktop, self.identity, turn)
         if self.closed.is_set() or not self.turn.live():
             raise TargetError('Watching ended.')
         result = turn.advice({'task':'look','text':'Compare the earlier view on the left with the later view on the right. What changed?',
@@ -84,7 +101,7 @@ class Watch:
         with self.lock:
             if self.latest is right:
                 self.previous = None
-                self.turn.update(None, watch_state='on')
+                self.turn.update(None, watch_state='cloud' if self.mode else 'on')
         return 'From the preview, ' + answer
 
 
@@ -96,16 +113,29 @@ def execute(session, command, turn):
         return previous.compare(turn)
     if previous:
         previous.close()
+        turn.watch = None
+        session.watch = None
     if command == 'stop':
         return 'Watching is off. I cleared the pictures.'
     desktop = ui.native.Windows()
     identity = desktop.identity()
     frame = ui.snapshot(desktop, identity, turn)
     raw, _ = ui.scene(frame, [])
-    turn.confirm('Watch this window locally until you switch windows or say stop watching? '
-                 'I keep two recent views in memory, including new tabs within this window.', 'Watch window', raw)
+    mode = None
+    if command in ('auto','groq','opencode'):
+        mode, label = kbot_cloud.choice(turn, command)
+        ui.ensure(desktop, identity, turn)
+        turn.confirm(label + ' for this window, including new tabs? On your requests I share relevant views. '
+                     'Replies may go to your speech service. Say stop vision or switch windows to end.',
+                     'Start smart vision', raw)
+    else:
+        turn.confirm('Watch this window locally until you switch windows or say stop watching? '
+                     'I keep two recent views in memory, including new tabs within this window.', 'Watch window', raw)
     ui.refocus(desktop, identity, turn)
     session.watch = Watch(identity, turn, ui.snapshot(desktop, identity, turn).image)
-    turn.update(None, watch_state='on')
+    session.watch.mode = mode
+    turn.update(None, watch_state='cloud' if mode else 'on')
     threading.Thread(target=session.watch.sample, daemon=True).start()
+    if mode:
+        return 'Smart vision is on for this window. Say stop vision to end sharing.'
     return 'Watching locally. My green indicator changes to gold when the view changes. Ask what changed.'

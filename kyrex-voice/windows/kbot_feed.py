@@ -8,6 +8,7 @@ from urllib.parse import quote_plus, parse_qs
 
 from desktop_actions import Action, wait_for
 import kbot_ui as ui
+import kbot_cloud
 import pointer_control as pointer
 from pointer_control import TargetError
 
@@ -194,13 +195,12 @@ def read_picture(term, turn, desktop, identity, current):
     current()
     raw, _ = ui.scene(ui.snapshot(desktop, identity, turn), [])
     current()
-    if not getattr(turn, 'feed_images', 0):
+    if not getattr(turn, 'feed_images', 0) and not kbot_cloud.approved(turn, desktop, identity):
         turn.confirm('Windows isn’t exposing posts. Share up to six window views and the search topic '
                      'with Groq for this feed? Later views may contain private posts.', 'Read feed visually', raw)
         ui.refocus(desktop, identity, turn)
         current()
-        turn.feed_images = 0
-    turn.feed_images += 1
+    turn.feed_images = getattr(turn, 'feed_images', 0) + 1
     result = turn.advice({'task':'look', 'text':f'Find posts about “{term}”. Return one short exact visible matching excerpt with any price, or just NONE. No contact details.',
                           'image':base64.b64encode(raw).decode('ascii')})
     current()

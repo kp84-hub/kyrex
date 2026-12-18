@@ -152,6 +152,8 @@ def wait_for_parent_close():
 def main():
     if sys.argv[1:] == ['--self-test']:
         import sounddevice, comtypes
+        from windows_capture import WindowsCapture
+        assert callable(WindowsCapture)
         assert spotter().create_stream() is not None
         startup_check()
         check_pipe()
@@ -173,7 +175,7 @@ def main():
 
     def update(message=None, **extra):
         nonlocal pending_caption
-        if account.controls and extra.get('watch_state') in ('on', 'off', 'changed'):
+        if account.controls and extra.get('watch_state') in ('on', 'off', 'changed', 'cloud'):
             print('watch:' + extra['watch_state'], flush=True)
         if account.desktop_mode and isinstance(extra.get('spoken_reply'), str):
             pending_caption = extra['spoken_reply'][:2400]

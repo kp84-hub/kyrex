@@ -14,6 +14,8 @@ import kbot_apps
 import kbot_input
 import kbot_goal
 import kbot_watch
+import kbot_cloud
+import uuid
 
 
 def request(text):
@@ -80,6 +82,9 @@ def local_plan(text):
     if field and field[1].isprintable() and field[1].strip():
         return [Action('write', field[1].strip())]
     phrase = request(text)
+    cloud = kbot_cloud.intent(phrase)
+    if cloud:
+        return [cloud]
     if phrase in ('watch this window', 'watch this page', 'keep watching', 'start watching', 'watch my screen', 'watch this screen'):
         return [Action('watch', 'start')]
     if phrase in ('stop watching', 'stop watching this window', 'stop watching my screen'):
@@ -168,6 +173,9 @@ class Memory:
 
 class Turn:
     def __init__(self, client, stopped, valid, update):
+        self.command = uuid.uuid4().hex
+        self.watch = self.sharing = None
+        self.manual = False
         self.expected_window = None
         self.client, self.stopped, self.valid, self.update = client, stopped, valid, update
 
@@ -198,9 +206,22 @@ class Turn:
     def advice(self, data):
         self.check()
         self.update('Vision Bot is analyzing the request…')
+        route = 'groq'
+        if self.sharing and 'image' in data:
+            watch, desktop, identity = self.sharing
+            if not kbot_cloud.approved(self, desktop, identity):
+                raise pointer.TargetError('Window sharing ended.')
+            route = kbot_cloud.route(watch.mode, data['task'], data['text'])
+            watch.ready_to_share(self, desktop)
         try:
-            answer = self.client.json('kbot-advice', json=data)
-        except Exception:
+            answer = self.client.json('kbot-advice', json={**data, 'route':route, 'command':self.command})
+        except Exception as exc:
+            if str(exc) == 'Kbot vision budget reached.':
+                raise pointer.TargetError('The monthly vision budget is too low for another request.') from None
+            if str(exc) == 'Kbot vision is busy.':
+                raise pointer.TargetError('Vision is busy. Wait a minute before trying again.') from None
+            if route == 'opencode':
+                raise pointer.TargetError('OpenCode could not answer. I stopped without retrying elsewhere.') from None
             raise pointer.TargetError('Kbot advice is unavailable. Check that one Vision Bot is running.') from None
         self.check()
         return answer
@@ -225,8 +246,12 @@ def run(session, text, client, stopped, valid, update, fallback):
     if not hasattr(session, 'aliases'):
         session.aliases = {}
     turn.aliases = session.aliases
+    turn.watch = getattr(session, 'watch', None)
     completed = []
     follow = request(text)
+    if follow.startswith('show numbered controls for '):
+        turn.manual = True
+        steps = local_plan('point to ' + follow.removeprefix('show numbered controls for '))
     resize = re.fullmatch(r'(maximize|minimize|restore) (?:it|that|that one)|make it (bigger|smaller)', follow)
     if resize:
         if not window or time.monotonic() >= window[1]:
@@ -289,6 +314,8 @@ def run(session, text, client, stopped, valid, update, fallback):
                     step = Action(step.value, prior.action.value, prior.action.app)
             else:
                 prior = None
+            if step.kind == 'budget':
+                return kbot_cloud.budget(turn, step.value)
             if step.kind == 'watch':
                 turn.check()
                 return kbot_watch.execute(session, step.value, turn)

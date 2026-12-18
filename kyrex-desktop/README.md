@@ -248,15 +248,59 @@ these commands. Some apps and protected windows can block automation.
 
 - “Click on Dot” checks visible controls, accessibility labels, help text,
   automation IDs and ARIA labels first. A nested icon can use its parent button.
-- If no single label matches, Kbot can show the active window with selectable
-  controls marked in pink. Select inside a rectangle to identify the target
-  locally. Kbot remembers up to 12 picks in memory for this session only.
-  Reuse requires the same window, title, control identity, position and pixels.
-  A click still requires a fresh preview. Stop clears the session.
-- **Analyze window once** sends the pictured window and requested label to
-  the account’s Vision Bot through Kyrex. Check for private details before
-  sharing. The model can only choose a marked control or decline. When
-  uncertain or offline, Kbot offers local selection. For unmarked canvas artwork try “Visually click Dot” or “Show mouse grid”.
+- When a control is unclear, Kbot can send a window view with control
+  markers to a cloud model. Outside Smart vision, approve one view first.
+  If unsure Kbot asks for clarification. “Show numbered controls for Dot”
+  explicitly opens the local picker. “Show mouse grid” works without AI.
+- Kbot can remember up to 12 manual picks in memory. Reuse requires the same
+  window, title, control identity, position and pixels. Each click still gets
+  its own review. For unmarked artwork try “Visually point to Dot”.
+
+### Smart vision for a low-power Windows PC
+
+In **Kbot Control** with PC actions enabled, bring a window forward and say
+**“Start smart vision”**. Review the window and named providers, then say
+**“Yes, approve”**. A purple **Cloud** label shows the active permission.
+It covers that foreground window including later tabs, pages and private
+details. Say **“Stop vision”**, switch windows or end PC Control to clear it.
+Kbot’s confirmation dialogs pause capture without changing the target.
+
+The worker uses Windows Graphics Capture for a reduced view about once per
+second. It keeps two distinct views in memory. A blank ordinary capture gets
+a second attempt on the same window using Graphics Capture. If both fail,
+Kbot stops. No entire-monitor fallback or local vision, OCR or language model
+runs in PC Control. The capture dependency includes OpenCV for its image API.
+Idle watching makes no model calls. Ask a question or start a task to share
+the relevant view. A task can share additional views as it progresses.
+Approvals for clicks, input and other consequential actions remain separate.
+
+| Command | Behavior |
+| --- | --- |
+| “Start smart vision” | Use OpenCode for target identification and routine navigation, Groq for window questions and detailed analysis. If Console is unavailable, the prompt offers Groq alone. |
+| “Start smart vision with OpenCode” | Use only OpenCode for shared images. If unavailable, stop without sending them elsewhere. |
+| “Start smart vision with Groq” | Use the existing Groq Vision Bot for shared images. |
+| “Vision budget” or “How much did that cost?” | Read the month’s estimated Kbot advice charges and the last billed command. |
+| “Set vision budget to two dollars” | Confirm a new account limit. Choose whole dollars from 0 to 50. Zero blocks Kbot advice calls. |
+
+**Server setup.** Keep one running, read-only Groq Vision Bot and the
+existing coordinator grant. For the cheaper route, save exactly one paid
+OpenCode Console connection under your Kyrex provider profiles using the
+OpenAI-compatible endpoint `https://opencode.ai/inference/openai/v1`, the
+model `qwen3.8-omni-flash` and your Console key. Go subscriptions and free
+chat models do not supply this connection. Deploy the matching backend and
+install the rebuilt companion. No provider keys are sent to the desktop.
+
+**Cost estimates.** The server defaults to $5 per owner per UTC month for
+Kbot advice including optional text planning. It reserves estimated input
+and maximum output cost before each call, then applies reported usage at
+published list prices. It retains the reservation if usage is missing.
+The ledger stores identifiers, provider, time, task type and estimated cost.
+Voice, taxes, payment fees and other Kyrex services are separate. Set limits
+with the provider for a hard billing ceiling. Price changes, tokenization
+and provider reporting can affect actual charges.
+
+### Other navigation commands
+
 - “Navigate to NC Triangle” tries a visible link or button first. Otherwise
   Kbot offers a Google search with the exact recognized words for review.
   “Navigate to NC Triangle on Facebook” offers a Facebook search instead.
@@ -265,16 +309,18 @@ these commands. Some apps and protected windows can block automation.
 
 ### Voice approvals and looking at a window
 
-PC Control reads a review prompt locally and then opens the mic for one
+PC Control reads the review prompt with the selected voice and opens the mic for one
 response. Wait for the amber “Approve?” indicator. Say “Yes, approve” or
 “Cancel”. A timeout, lost lease or unclear reply cancels the review.
 Anyone within earshot could approve. Use this mode in a trusted setting.
 Nearby voices and audio playback can be transcribed. A voice answer is
 only valid for that pending review. It never becomes the next command.
 
-For a numbered preview, say “number three” to select locally or “share once”
-to send the displayed image and target label to Groq. Confirm the final
-click separately. Manual review buttons remain available.
+For an explicitly requested numbered preview, say “number three” to select
+locally. Confirm the final click separately. Cloud speech uses generic cues
+in place of private titles, labels and drafts. Smart vision allows the
+configured speech service to read visual answers aloud. Outside Smart vision,
+screen and feed answers use device speech.
 Ask “What am I looking at?”, “Read this page” or “Where is Settings?” in
 PC Control. Kbot can send one approved active-window preview with the
 question to Groq, then read the answer using the Windows voice. This one-time question does not start a watch or send Chat history. The answer cannot run actions.
@@ -302,10 +348,10 @@ starts in place. “Visually point to the Dot icon” can use pixels when Window
 has no label. Review the highlighted location carefully. The model can be wrong.
 Say “Yes, approve” or “Cancel” when prompted. See **Voice approvals** above.
 
-A task review lets Kbot send the goal, recent moves and up to 12 successive
+Outside Smart vision, a task review lets Kbot send the goal, recent moves and up to 12 successive
 window views to the configured Groq Vision Bot over at most three minutes.
 Later views include any newly visible private details, including browser chrome.
-A new host needs new approval. Kbot can point and scroll, then inspect the
+Outside Smart vision a new host needs new approval. Kbot can point and scroll, then inspect the
 next view. Each click and each insertion of a search term from the request
 gets its own review. A visible change indicates progress, not proof that an
 external operation succeeded. Kbot stops on uncertainty or repeated proposals.
@@ -338,7 +384,7 @@ group” or “Research bikes in my NC Triangle Facebook group”. The first use
 Facebook post search. Each pass checks up to 15 views or 55 seconds, skipping
 repeated text. Kbot reads excerpts and price clues via Windows speech.
 “Read more matches” reads another three. “Keep looking” continues the search.
-If Windows exposes no posts, a separate approval allows up to six window
+Outside Smart vision, if Windows exposes no posts, a separate approval allows up to six window
 views to Groq for visual estimates. This can expose private group content.
 Cancel to keep those views local. No seller contact or purchase is performed.
 

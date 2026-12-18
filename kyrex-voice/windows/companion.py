@@ -166,6 +166,7 @@ class Controller:
                 settings = self.account.voice_settings(client)
             else:
                 settings = client.json('session', method='GET')['settings']
+            self.shared_voice = settings.get('engine') == 'openai'
             if not settings['configured']:
                 failure = 'setup_error'
                 raise VoiceError('Set up the speech key in Kyrex Chat → Connections → Voice once for all devices.')
@@ -283,7 +284,11 @@ class Controller:
                 self.update('Preparing the reply…')
                 if getattr(self.account, 'desktop_mode', False):
                     self.update(None, spoken_reply=reply)
-                if settings['engine'] == 'openai' and not (hands_free and reply.startswith(('From the preview, ', 'From the feed, '))):
+                self.shared_voice = settings['engine'] == 'openai'
+                watch = getattr(self.account, 'watch', None)
+                smart = hands_free and watch and watch.mode and not watch.closed.is_set() and watch.turn.live()
+                private = hands_free and reply.startswith(('From the preview, ', 'From the feed, '))
+                if self.shared_voice and (not private or smart):
                     audio = client.speech(reply)
                     if stopped.is_set(): return
                     self.play(audio, stopped)
@@ -395,7 +400,7 @@ class Controller:
                 if voiced < 2400 and len(frames) >= wait_frames: return None
         return frames if available() and voiced >= 2400 else None
 
-    def play(self, audio, stopped):
+    def play(self, audio, stopped, *, approval=False):
         import winsound
         with wave.open(io.BytesIO(audio)) as wav:
             duration = wav.getnframes() / wav.getframerate()
@@ -403,7 +408,7 @@ class Controller:
         with tempfile.TemporaryDirectory(prefix='kyrex-voice-') as directory:
             path = Path(directory) / 'reply.wav'; path.write_bytes(audio)
             if stopped.is_set(): return
-            self.update('Speaking the reply')
+            self.update('Review the window on your PC.' if approval else 'Speaking the reply')
             winsound.PlaySound(str(path), winsound.SND_FILENAME | winsound.SND_ASYNC)
             stopped.wait(duration + .1)
             winsound.PlaySound(None, 0)

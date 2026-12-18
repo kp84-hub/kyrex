@@ -344,6 +344,8 @@ test('window watch status is visible and clears on session exit', async () => {
   assert.equal(status.textContent, 'Watching');
   f.handlers.get('watch-state')({ payload: 'changed' });
   assert.equal(status.textContent, 'Changed');
+  f.handlers.get('watch-state')({ payload: 'cloud' });
+  assert.equal(status.textContent, 'Cloud');
   f.handlers.get('native-voice')({ payload: 'off' });
   assert.equal(status.hidden, true);
   f.handlers.get('watch-state')({ payload: '<img>' });
