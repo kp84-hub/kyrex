@@ -27,6 +27,22 @@ def request(text):
     return phrase
 
 
+def video_request(phrase):
+    # Parse before splitting on "and". A title is data, never another step.
+    match = re.fullmatch(
+        r'(?:(?:on )?you ?tube[, ]+)?(click(?: on)?|play|open|select|watch|point to|hover over|move (?:the |my )?(?:mouse|it) to) '
+        r'(?:the |a )?(?:you ?tube )?video(?: on you ?tube)? (?:called |titled |named |about |for )?(.{1,180}?)(?: on you ?tube)?', phrase)
+    if not match:
+        match = re.fullmatch(r'(play|watch|click(?: on)?) (.{1,180}?) on you ?tube', phrase)
+    if match:
+        title = pointer.normalize(match[2])
+        if title.removeprefix('the ') in pointer.SEARCH:
+            return None
+        if title:
+            return Action('point' if match[1].startswith(('point', 'hover', 'move')) else 'click',
+                          title, '@youtube')
+
+
 def parse_step(text):
     phrase = request(text)
     if phrase in ('a bit further', 'go a little further', 'keep going', 'do that again'):
@@ -82,6 +98,9 @@ def local_plan(text):
     if field and field[1].isprintable() and field[1].strip():
         return [Action('write', field[1].strip())]
     phrase = request(text)
+    video = video_request(phrase)
+    if video:
+        return [video]
     cloud = kbot_cloud.intent(phrase)
     if cloud:
         return [cloud]
@@ -89,7 +108,7 @@ def local_plan(text):
         return [Action('watch', 'start')]
     if phrase in ('stop watching', 'stop watching this window', 'stop watching my screen'):
         return [Action('watch', 'stop')]
-    if phrase in ('what changed', 'what has changed', 'what just changed', 'compare the views'):
+    if phrase in ('what changed', 'what changed on my screen', 'what has changed', 'what just changed', 'compare the views'):
         return [Action('watch', 'compare')]
     if (len(phrase) <= 500 and phrase.isprintable() and (screen_review.requested(phrase) or re.fullmatch(
             r"(?:look at|read|describe|explain|summarize|check) (?:this|the|my) (?:screen|window|page|image|picture|error|dialog|tab)(?: .{1,360})?"
@@ -247,6 +266,7 @@ def run(session, text, client, stopped, valid, update, fallback):
         session.aliases = {}
     turn.aliases = session.aliases
     turn.watch = getattr(session, 'watch', None)
+    turn.direct = bool(steps)
     completed = []
     follow = request(text)
     if follow.startswith('show numbered controls for '):
@@ -363,7 +383,7 @@ def run(session, text, client, stopped, valid, update, fallback):
                 try:
                     reply, binding, identity = kbot_ui.perform(step, prior, turn)
                 except kbot_ui.NoBoxes:
-                    if prior or not last or step.kind not in ('click', 'point'):
+                    if prior or step.app == '@youtube' or not last or step.kind not in ('click', 'point'):
                         raise
                     steps.append(Action('goal', step.kind + ' ' + step.value))
                     continue

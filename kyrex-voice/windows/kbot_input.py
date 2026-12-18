@@ -6,6 +6,7 @@ import time
 
 from desktop_actions import Action, wait_for
 import kbot_ui as ui
+import kbot_cloud
 from pointer_control import TargetError, locate, normalize
 
 KEYS = {
@@ -219,7 +220,31 @@ def changed(before, desktop, identity, turn):
         raise TargetError('I sent the input once but couldn’t verify a visible change. I stopped.')
 
 
-def gesture(action, points, crop, desktop, identity, root, turn):
+def navigation_hit(point, desktop, identity, turn, module, api):
+    """Resolve visual coordinates to a live navigation control before using approval."""
+    if not getattr(turn, 'direct', False) or not kbot_cloud.approved(turn, desktop, identity):
+        return None
+    try:
+        item = api.ElementFromPoint(module.tagPOINT(*point))
+        for _ in range(5):
+            if not item or item.CurrentIsPassword or item.CurrentControlType == 50030:
+                break
+            l, t, r, b = ui.rect(item)
+            if not (l <= point[0] < r and t <= point[1] < b):
+                break
+            if kbot_cloud.navigation(turn, desktop, identity, item):
+                return item, ui.binding(item)
+            if item.CurrentControlType in (50000, 50004, 50005, 50011):
+                break
+            item = api.ControlViewWalker.GetParentElement(item)
+    except TargetError:
+        raise
+    except Exception:
+        pass
+    return None
+
+
+def gesture(action, points, crop, desktop, identity, root, turn, *, target=None):
     title = root.CurrentName or ''
     for p in points:
         guard(desktop, identity, turn, p)
@@ -233,9 +258,13 @@ def gesture(action, points, crop, desktop, identity, root, turn):
             raise TargetError('The window moved while pointing. Please point again.')
         turn.point = points[0], fingerprint(after, points[0])
         return 'I moved the pointer there.'
-    turn.confirm(f'{action.capitalize()} at the marked position in {title[:100]}? Check the highlighted target and any consequences.',
-                 'Use mouse once', marked(crop, points))
-    ui.refocus(desktop, identity, turn)
+    if action == 'click' and target is None and getattr(turn, 'hit_api', None):
+        target = navigation_hit(points[0], desktop, identity, turn, *turn.hit_api)
+    automatic = (action == 'click' and target and kbot_cloud.navigation(turn, desktop, identity, target[0]))
+    if not automatic:
+        turn.confirm(f'{action.capitalize()} at the marked position in {title[:100]}? Check the highlighted target and any consequences.',
+                     'Use mouse once', marked(crop, points))
+        ui.refocus(desktop, identity, turn)
     fresh = ui.snapshot(desktop, identity, turn)
     if ((root.CurrentName or '') != title or fresh.origin != crop.origin or fresh.image.size != crop.image.size
             or any(fingerprint(fresh, p) != fingerprint(crop, p) for p in points)):
@@ -254,6 +283,11 @@ def gesture(action, points, crop, desktop, identity, root, turn):
     idle(desktop)
     if cursor(desktop) != points[0]:
         raise TargetError('You have the pointer.')
+    if automatic and (not kbot_cloud.navigation(turn, desktop, identity, target[0])
+                      or ui.binding(target[0]) != target[1]
+                      or (getattr(turn, 'hit_api', None) and
+                          (navigation_hit(points[0], desktop, identity, turn, *turn.hit_api) or (None, None))[1] != target[1])):
+        raise TargetError('The target changed before the click.')
     if action == 'drag':
         guard(desktop, identity, turn, points[1])
         try:
@@ -307,9 +341,12 @@ def keyboard(step, crop, desktop, identity, root, module, api, turn, search=Fals
         if step.value in BROWSER_KEYS and desktop.process(identity[1]) not in ui.pointer.BROWSERS:
             raise TargetError('Bring a browser to the front for that shortcut.')
         prompt = 'Press ' + step.value + ' once? Check the focused control and any consequences.'
-    turn.confirm(prompt + '\nWindow: ' + title[:100] + '\nField: ' + key_id[3][:80],
-                 'Type once' if typing else 'Press keys once', marked(crop, []))
-    ui.refocus(desktop, identity, turn)
+    automatic = ((typing or step.value == 'enter') and kbot_cloud.navigation(turn, desktop, identity, item)
+                 and ui.pointer.search_field(item))
+    if not automatic:
+        turn.confirm(prompt + '\nWindow: ' + title[:100] + '\nField: ' + key_id[3][:80],
+                     'Type once' if typing else 'Press keys once', marked(crop, []))
+        ui.refocus(desktop, identity, turn)
     same, now = focus_key(api)
     if not api.CompareElements(item, same) or now != key_id or (root.CurrentName or '') != title:
         raise TargetError('The focused control changed.')
@@ -317,6 +354,8 @@ def keyboard(step, crop, desktop, identity, root, module, api, turn, search=Fals
     idle(desktop)
     if getattr(turn, 'check_scope', None):
         turn.check_scope()
+    if automatic and not kbot_cloud.navigation(turn, desktop, identity, same):
+        raise TargetError('Search permission ended.')
     if typing:
         if value.CurrentIsReadOnly or value.CurrentValue != previous:
             raise TargetError('The text changed before insertion.')
@@ -356,6 +395,7 @@ def execute(step, turn):
             (point, pixels) = turn.previous_point
             if fingerprint(crop, point) != pixels:
                 raise TargetError('That target has changed. Point again.')
+            turn.hit_api = module, api
             reply = gesture('click', [point], crop, desktop, identity, root, turn)
         elif step.kind in ('write', 'keys'):
             reply = keyboard(step, crop, desktop, identity, root, module, api, turn)

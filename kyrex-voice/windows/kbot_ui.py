@@ -233,22 +233,30 @@ class NoBoxes(TargetError):
     """No suitable accessibility overlay, before any click was attempted."""
 
 
-def visual_target(root, api, label, desktop, identity, turn):
+def visual_target(root, api, label, desktop, identity, turn, *, video=False):
     choices = {}
     crop = snapshot(desktop, identity, turn)
     condition = api.CreatePropertyCondition(30003, 50000)
-    for kind in (50005, 50006, 50011, 50019, 50007, 50025, 50002, 50031):
+    for kind in (50005, 50006, 50011, 50019, 50007, 50025, 50002, 50031, 50004, 50003):
         condition = api.CreateOrCondition(condition, api.CreatePropertyCondition(30003, kind))
     condition = api.CreateAndCondition(condition, api.CreatePropertyCondition(30022, False))
     ox, oy = crop.origin
+    if video:
+        condition = api.CreateAndCondition(api.CreatePropertyCondition(30003, 50005),
+                                           api.CreatePropertyCondition(30022, False))
     for item in elements(root, condition, 800):
         if not turn.live():
             raise TargetError('PC control stopped.')
         if item.CurrentIsOffscreen or item.CurrentIsPassword or not item.CurrentIsEnabled:
             continue
+        if video and item.CurrentControlType != 50005:
+            continue
+        if not video and label in pointer.SEARCH and (item.CurrentControlType not in (50004, 50003)
+                                        or 'address' in pointer.accessible_label(item).split()):
+            continue
         x, y, r, b = rect(item)
         if not (ox <= x < r <= ox+crop.image.width and oy <= y < b <= oy+crop.image.height
-                and 8 <= r-x <= 550 and 8 <= b-y <= 180):
+                and 8 <= r-x <= (crop.image.width if label in pointer.SEARCH else 550) and 8 <= b-y <= (440 if video else 180)):
             continue
         center = ((x+r)//2, (y+b)//2)
         # A nested icon often covers a link or button. Prefer the actionable parent.
@@ -261,6 +269,8 @@ def visual_target(root, api, label, desktop, identity, turn):
         raise NoBoxes('More than 120 controls are visible. Zoom in or narrow the window.')
     keys = [binding(node) for node in nodes]
     # Retain only the last few local picks, scoped to the same session, view and pixels.
+    if video:
+        label = 'YouTube video link with the visible title “' + label + '”. Read the titles. Return 0 if uncertain or ambiguous.'
     scope = (identity, root.CurrentName, label)
     previous = turn.aliases.pop(scope, None)
     if previous:
@@ -402,26 +412,35 @@ def click(item, key, root, desktop, identity, turn, module):
         invoke = item.GetCurrentPattern(10000).QueryInterface(module.IUIAutomationInvokePattern)
     except Exception:
         raise TargetError('This control doesn’t expose a safe click action.') from None
-    crop = snapshot(desktop, identity, turn)
-    preview = crop(key[2], 55)
-    from PIL import ImageDraw
-    marked = preview.copy()
-    bounds = key[2]
-    left, top = min(55, bounds[0]-crop.origin[0]), min(55, bounds[1]-crop.origin[1])
-    ImageDraw.Draw(marked).rectangle((left, top, left+bounds[2]-bounds[0]-1,
-                                      top+bounds[3]-bounds[1]-1), outline='#ff3a88', width=2)
-    title = root.CurrentName or ''
-    turn.confirm('Click this control once in ' + title[:110] + '?\n' +
-                 (key[3] or 'Unlabeled icon')[:120] + '\nCheck the target and any consequences.',
-                 'Click once', jpeg(marked))
-    refocus(desktop, identity, turn)
-    if (binding(item) != key or (root.CurrentName or '') != title
-            or snapshot(desktop, identity, turn)(key[2], 55).tobytes() != preview.tobytes()):
-        raise TargetError('The target changed. I cancelled the click.')
+    automatic = kbot_cloud.navigation(turn, desktop, identity, item)
+    if automatic:
+        import kbot_input
+        title = root.CurrentName or ''
+        kbot_input.guard(desktop, identity, turn, visible(desktop, identity, item))
+    else:
+        crop = snapshot(desktop, identity, turn)
+        preview = crop(key[2], 55)
+        from PIL import ImageDraw
+        marked = preview.copy()
+        bounds = key[2]
+        left, top = min(55, bounds[0]-crop.origin[0]), min(55, bounds[1]-crop.origin[1])
+        ImageDraw.Draw(marked).rectangle((left, top, left+bounds[2]-bounds[0]-1,
+                                          top+bounds[3]-bounds[1]-1), outline='#ff3a88', width=2)
+        title = root.CurrentName or ''
+        turn.confirm('Click this control once in ' + title[:110] + '?\n' +
+                     (key[3] or 'Unlabeled icon')[:120] + '\nCheck the target and any consequences.',
+                     'Click once', jpeg(marked))
+        refocus(desktop, identity, turn)
+        if (binding(item) != key or (root.CurrentName or '') != title
+                or snapshot(desktop, identity, turn)(key[2], 55).tobytes() != preview.tobytes()):
+            raise TargetError('The target changed. I cancelled the click.')
     visible(desktop, identity, item)
     ensure(desktop, identity, turn)
     observed = list(control_state(item, module))
     ensure(desktop, identity, turn)
+    if automatic and (not kbot_cloud.navigation(turn, desktop, identity, item)
+                      or binding(item) != key or (root.CurrentName or '') != title):
+        raise TargetError('The selected control changed. I stopped.')
     try:
         invoke.Invoke()
     except Exception:
@@ -462,6 +481,28 @@ def actionable(item, api, root, module):
     raise TargetError('I see that target, but Windows doesn’t offer a click action for it.')
 
 
+def aim(item, key, step, desktop, identity, turn):
+    # Hover may expand a card or reflow a page. Re-center only while the
+    # same element owns the target and the user has not taken the mouse.
+    import kbot_input
+    for _ in range(3):
+        ensure(desktop, identity, turn)
+        point = visible(desktop, identity, item)
+        reply = pointer.glide(desktop, step, identity, turn.live, item, *point, True)
+        if reply != 'I moved the pointer there.':
+            raise TargetError(reply or 'I stopped moving the pointer.')
+        time.sleep(.09)
+        ensure(desktop, identity, turn)
+        if kbot_input.cursor(desktop) != point:
+            raise TargetError('You have the pointer.')
+        current = binding(item)
+        if current[:2] != key[:2] or current[3] != key[3]:
+            raise TargetError('The target changed. I stopped.')
+        if visible(desktop, identity, item) == point:
+            return current
+    raise TargetError('The control is still moving. I stopped.')
+
+
 def perform(step, prior, turn):
     with connection() as (desktop, module, api):
         identity = desktop.identity()
@@ -474,29 +515,67 @@ def perform(step, prior, turn):
         root = api.ElementFromHandle(identity[0])
         if step.kind == 'scroll':
             return scroll(step, root, module, api, desktop, identity, turn, prior)
-        root = pointer.scope(root, api, step.app)
+        video = step.app == '@youtube'
+        window = root
+        if video:
+            url = browser_location(root, module, api)
+            if not url or url.scheme != 'https' or url.hostname not in ('www.youtube.com', 'youtube.com', 'm.youtube.com'):
+                raise TargetError('Bring YouTube to the front so I can match the video title.')
+        root = pointer.scope(root, api, 'youtube' if video else step.app)
         visual = False
         if prior:
             key, visual = prior.binding
-            matches = [item for item in elements(root, api.CreatePropertyCondition(30003, key[1]), 500)
-                       if not item.CurrentIsOffscreen and not item.CurrentIsPassword and binding(item) == key]
+            matches = []
+            for node in elements(root, api.CreatePropertyCondition(30003, key[1]), 500):
+                if node.CurrentIsOffscreen or node.CurrentIsPassword:
+                    continue
+                if tuple(node.GetRuntimeId() or ()) != key[0]:
+                    continue
+                current = binding(node)
+                if current == key or ((video or step.value in pointer.SEARCH)
+                                      and current[:2] == key[:2] and current[3] == key[3]):
+                    matches.append((node, current))
             if len(matches) != 1:
                 raise TargetError('I lost that target. Point to it again.')
-            item = matches[0]
+            item, key = matches[0]
         else:
             try:
-                found = pointer.locate(root, api, step.value, '', turn.live)
+                options = {'video': True} if video else {}
+                found = pointer.locate(root, api, step.value, '', turn.live, **options)
                 if not found:
                     raise TargetError('PC control stopped.')
                 _, item = found
                 visual = not pointer.score(step.value, pointer.accessible_label(item))
-            except (pointer.Missing, pointer.Ambiguous):
-                item = visual_target(root, api, step.value, desktop, identity, turn)
+            except (pointer.Missing, pointer.Ambiguous) as exc:
+                if video and isinstance(exc, pointer.Ambiguous):
+                    raise TargetError('Several videos match. Say more of the title.')
+                item = visual_target(root, api, step.value, desktop, identity, turn, **options)
                 visual = True
             key = binding(item)
         ensure(desktop, identity, turn)
         x, y = visible(desktop, identity, item)
+        field = step.value in pointer.SEARCH and not video
+        if field and not pointer.search_field(item):
+            raise TargetError('I couldn’t verify an editable search box.')
+        automatic = step.kind == 'click' and kbot_cloud.navigation(turn, desktop, identity, item)
+        if automatic or field or video:
+            key = aim(item, key, step, desktop, identity, turn)
+            x, y = visible(desktop, identity, item)
+            if step.kind == 'point':
+                return 'I moved the pointer there.', (key, True), identity
         if step.kind == 'click':
+            if video and browser_location(api.ElementFromHandle(identity[0]), module, api) != url:
+                raise TargetError('The YouTube page changed. I stopped.')
+            if automatic and field:
+                import kbot_input
+                kbot_input.guard(desktop, identity, turn, (x, y))
+                if not kbot_cloud.navigation(turn, desktop, identity, item) or binding(item) != key:
+                    raise TargetError('Search target changed.')
+                item.SetFocus()
+                if not native.wait_for(lambda: api.CompareElements(api.GetFocusedElement(), item), turn.live, 1):
+                    raise TargetError('I couldn’t verify focus in the search box.')
+                ensure(desktop, identity, turn)
+                return 'The search box is focused.', None, identity
             try:
                 target = actionable(item, api, root, module)
             except TargetError:
@@ -504,12 +583,13 @@ def perform(step, prior, turn):
                 if item.CurrentIsPassword or not item.CurrentIsEnabled or binding(item) != key:
                     raise
                 frame = snapshot(desktop, identity, turn)
-                reply = kbot_input.gesture('click', [(x, y)], frame, desktop, identity, root, turn)
+                reply = kbot_input.gesture('click', [(x, y)], frame, desktop, identity, root, turn,
+                                           target=(item, key) if automatic else None)
                 return reply, None, identity
             visible(desktop, identity, target)
             if binding(item) != key:
                 raise TargetError('The selected control changed. I stopped.')
-            return click(target, binding(target), root, desktop, identity, turn, module)
+            return click(target, binding(target), window if video else root, desktop, identity, turn, module)
         reply = pointer.glide(desktop, step, identity, turn.live, item, x, y, visual)
         if reply != 'I moved the pointer there.':
             raise TargetError(reply or 'I stopped moving the pointer.')

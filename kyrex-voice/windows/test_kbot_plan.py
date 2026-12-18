@@ -363,3 +363,133 @@ def test_local_alias_reused_only_for_matching_window_control_and_pixels(pc, monk
     assert 'moved' in pc.say('Show numbered controls for Dot')
     assert pick.call_count == 3
     assert all(c.args[0] == 'heartbeat' for c in pc.client.json.call_args_list)
+
+
+def smart_window(pc, monkeypatch, item):
+    win, root = context(monkeypatch, item)
+    win.process.return_value = 'chrome.exe'
+    win.ui.GetAsyncKeyState.return_value = 0
+    _, _, api = ui.connection().__enter__()
+    pc.session.watch = NS(identity=win.identity(), mode='groq', closed=threading.Event(),
+                          turn=NS(live=lambda: True), close=Mock(), ready_to_share=Mock())
+    review = Mock(return_value=False)
+    monkeypatch.setattr(plan.kbot_review, 'confirm', review)
+    monkeypatch.setattr(plan.kbot_input, 'cursor', lambda _: pointer.glide.call_args.args[5:7])
+    return win, root, api, review
+
+
+def test_search_field_tracks_reflow_and_focus_without_review(pc, monkeypatch):
+    edit = node(name='Search YouTube')
+    edit.CurrentControlType = 50004
+    edit.SetFocus = Mock()
+    _, root, api, review = smart_window(pc, monkeypatch, edit)
+    omnibox = node(2, 'Address and search bar')
+    omnibox.CurrentControlType = 50004
+    choices = [node(3, 'Search bar'), omnibox, edit]
+    root.FindAll.return_value = NS(Length=3, GetElement=choices.__getitem__)
+    api.GetFocusedElement.return_value = edit
+    api.CompareElements.side_effect = lambda a,b: a is b
+    def reflow(*args):
+        edit.CurrentBoundingRectangle.right = 300
+        return 'I moved the pointer there.'
+    pointer.glide.side_effect = reflow
+    assert 'moved' in pc.say('Move it to the search bar.')
+    assert pointer.glide.call_count == 2
+    assert pointer.glide.call_args.args[5:7] == (160, 45)
+    edit.CurrentBoundingRectangle.left = 80
+    assert 'focused' in pc.say('Now click it.')
+    assert pointer.glide.call_args.args[5:7] == (190, 45)
+    edit.SetFocus.assert_called_once()
+    review.assert_not_called()
+
+
+def test_smart_youtube_title_with_metadata_and_conjunction(pc, monkeypatch):
+    from urllib.parse import urlsplit
+    link = node(name='Cats and Dogs | Best moments by Pet Channel 123,456 views 12 minutes ago')
+    link.CurrentControlType = 50005
+    _, root, api, review = smart_window(pc, monkeypatch, link)
+    root.CurrentName = 'Home - YouTube'
+    root.CurrentIsOffscreen = False
+    all_links = root.FindAll.return_value
+    root.FindAll.side_effect = [NS(Length=1, GetElement=lambda i: root), all_links]
+    monkeypatch.setattr(ui, 'browser_location', lambda *_: urlsplit('https://www.youtube.com/'))
+    invoke = link.GetCurrentPattern.return_value.QueryInterface.return_value.Invoke
+    invoke.side_effect = lambda: setattr(root, 'CurrentName', 'Cats and Dogs - YouTube')
+    assert 'clicked once' in pc.say('Click on the YouTube video called Cats and Dogs.')
+    invoke.assert_called_once()
+    review.assert_not_called()
+
+
+def test_smart_rejects_ambiguous_titles(pc, monkeypatch):
+    from urllib.parse import urlsplit
+    links = [node(1, 'Cats and Dogs episode one'), node(2, 'Cats and Dogs episode two')]
+    for link in links:
+        link.CurrentControlType = 50005
+    links[1].CurrentBoundingRectangle.bottom = 160
+    _, root, _, review = smart_window(pc, monkeypatch, links[0])
+    root.CurrentName = 'YouTube'
+    root.CurrentIsOffscreen = False
+    root.FindAll.side_effect = [NS(Length=1, GetElement=lambda i: root), NS(Length=2, GetElement=links.__getitem__)]
+    monkeypatch.setattr(ui, 'browser_location', lambda *_: urlsplit('https://www.youtube.com/'))
+    assert 'Several videos' in pc.say('Play Cats and Dogs on YouTube')
+    pointer.glide.assert_not_called()
+    review.assert_not_called()
+
+
+@pytest.mark.parametrize('condition', ['closed', 'sensitive', 'wrong window', 'takeover'])
+def test_smart_stops_or_reviews(pc, monkeypatch, condition):
+    item = node(name='Delete' if condition == 'sensitive' else 'Settings')
+    win, _, _, review = smart_window(pc, monkeypatch, item)
+    if condition == 'closed':
+        pc.session.watch.closed.set()
+    elif condition == 'wrong window':
+        win.identity.return_value = (7,8,9)
+        win.ui.GetAncestor.return_value = 7
+    elif condition == 'takeover':
+        monkeypatch.setattr(plan.kbot_input, 'cursor', lambda _: (100,100))
+    reply = pc.say('Click ' + item.CurrentName)
+    item.GetCurrentPattern.return_value.QueryInterface.return_value.Invoke.assert_not_called()
+    if condition in ('closed','sensitive'):
+        review.assert_called_once()
+    else:
+        assert 'pointer' in reply or 'window changed' in reply
+        review.assert_not_called()
+
+
+def test_smart_search_text_and_enter_without_second_approval(pc, monkeypatch):
+    edit = node(name='Search')
+    edit.CurrentControlType = 50004
+    win, _, api, review = smart_window(pc, monkeypatch, edit)
+    api.GetFocusedElement.return_value = edit
+    value = edit.GetCurrentPattern.return_value.QueryInterface.return_value
+    value.CurrentIsReadOnly = False
+    value.CurrentValue = ''
+    value.SetValue.side_effect = lambda text: setattr(value, 'CurrentValue', text)
+    send = Mock()
+    monkeypatch.setattr(plan.kbot_input, 'send', send)
+    monkeypatch.setattr(plan.kbot_input, 'changed', Mock())
+    assert 'verified' in pc.say('Type here: Cats and Dogs')
+    assert value.CurrentValue == 'Cats and Dogs'
+    assert 'pressed' in pc.say('Press Enter')
+    send.assert_called_once()
+    review.assert_not_called()
+
+
+def test_smart_youtube_visual_title_fallback(pc, monkeypatch):
+    from urllib.parse import urlsplit
+    link = node(name='Watch video')
+    link.CurrentControlType = 50005
+    _, root, _, review = smart_window(pc, monkeypatch, link)
+    root.CurrentName = 'YouTube'
+    root.CurrentIsOffscreen = False
+    monkeypatch.setattr(ui, 'browser_location', lambda *_: urlsplit('https://www.youtube.com/'))
+    rows = root.FindAll.return_value
+    root.FindAll.side_effect = [NS(Length=1, GetElement=lambda i: root), rows, rows]
+    pc.client.json.side_effect = lambda path, **kw: {'index':1} if path == 'kbot-advice' else {}
+    invoke = link.GetCurrentPattern.return_value.QueryInterface.return_value.Invoke
+    invoke.side_effect = lambda: setattr(root, 'CurrentName', 'Puppies - YouTube')
+    assert 'clicked once' in pc.say('Click on the video titled Puppies')
+    data = [c.kwargs['json'] for c in pc.client.json.call_args_list if c.args[0] == 'kbot-advice']
+    assert len(data) == 1 and 'puppies' in data[0]['text'] and data[0]['route'] == 'groq'
+    invoke.assert_called_once()
+    review.assert_not_called()

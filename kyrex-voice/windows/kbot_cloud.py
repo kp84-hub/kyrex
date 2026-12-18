@@ -80,3 +80,23 @@ def approved(turn, desktop, identity):
         raise TargetError('The shared window changed. Start smart vision again.')
     turn.sharing = watch, desktop, identity
     return True
+
+
+def navigation(turn, desktop, identity, item):
+    """Only a spoken request in the live Smart window can use session approval."""
+    if not getattr(turn, 'direct', False) or not approved(turn, desktop, identity):
+        return False
+    import pointer_control as pointer
+    if item.CurrentIsPassword or item.CurrentIsOffscreen or not item.CurrentIsEnabled:
+        return False
+    if pointer.search_field(item):
+        return True
+    name = pointer.accessible_label(item)
+    if not name or re.search(r'\b(?:delete|remove|send|submit|post|share|pay|purchase|buy|order|checkout|'
+                             r'confirm|subscribe|join|download|install|allow|accept|sign|logout|transfer|save)\b', name):
+        return False
+    return item.CurrentControlType in (50005, 50019) or (
+        item.CurrentControlType in (50000, 50011) and name in {
+            'search', 'play', 'pause', 'next', 'previous', 'back', 'forward',
+            'home', 'menu', 'settings', 'more options', 'show more', 'show less',
+            'full screen', 'fullscreen', 'mute', 'unmute', 'library', 'videos', 'dot'})

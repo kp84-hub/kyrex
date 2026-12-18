@@ -231,10 +231,11 @@ def scan(term, turn, more=False, mode='brief'):
         if getattr(turn, 'group_key', scope) != scope:
             raise TargetError('The group changed. I stopped.')
         title = root.CurrentName
-        turn.confirm(f'Check up to {limit} views of “{title[:90]}” for “{term}”? '
-                     'Kbot scrolls and reads visible posts locally. Matching excerpts can be spoken on this PC.',
-                     'Research posts' if deep else 'Check posts')
-        ui.refocus(desktop, identity, turn)
+        if not kbot_cloud.approved(turn, desktop, identity):
+            turn.confirm(f'Check up to {limit} views of “{title[:90]}” for “{term}”? '
+                         'Kbot scrolls and reads visible posts locally. Matching excerpts can be spoken on this PC.',
+                         'Research posts' if deep else 'Check posts')
+            ui.refocus(desktop, identity, turn)
         def current():
             ui.ensure(desktop, identity, turn)
             if (identity, posts_scope(root, module, api, term, mode)) != scope or root.CurrentName != title:
