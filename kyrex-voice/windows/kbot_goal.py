@@ -102,16 +102,19 @@ def advance(goal, turn):
                 # Browser fullscreen can hide the URL. Only allow a final
                 # observation of the already shared window, never new input.
                 if not url and task.last_scope and kbot_cloud.approved(turn, desktop, identity):
-                    return None
+                    return None, None
                 if not url or not url.hostname or url.scheme != 'https' or url.username or url.port not in (443, None):
                     raise TargetError('I need a verifiable HTTPS page in the foreground.')
-                return url.hostname
-            return root.CurrentName or desktop.process(identity[1])
-        current = scope()
+                # Consent is per host outside Smart Vision, but any URL
+                # change invalidates the observation behind a pending action.
+                return url.hostname, url
+            return (root.CurrentName or desktop.process(identity[1])), None
+        observed = scope()
+        current = observed[0]
         def check_scope():
             if getattr(turn, 'smart_task', False) and not kbot_cloud.approved(turn, desktop, identity):
                 raise TargetError('Smart vision ended.')
-            if scope() != current or time.monotonic() >= task.expires:
+            if scope() != observed or time.monotonic() >= task.expires:
                 raise TargetError('The page changed or this task expired.')
         turn.check_scope = check_scope
         frame = ui.snapshot(desktop, identity, turn)
@@ -177,12 +180,14 @@ def advance(goal, turn):
         else:
             task.reserve((current, move, frame.image.resize((24,16)).convert('L').tobytes()))
         check_scope()
+        if before_pointer is not None and controls.cursor(desktop) != before_pointer:
+            raise TargetError('You have the pointer.')
         task.history.append(move + ' ' + str(value))
         try:
             if action == 'scroll':
                 controls.wheel(result['direction'], point, frame, desktop, identity, turn)
             else:
-                if smart and re.search(r'\b(?:click|open|visit|play|navigate|go to|take me to|select|search|choose|put|watch|expand)\b', goal):
+                if smart and target and re.search(r'\b(?:click|open|visit|play|navigate|go to|take me to|select|search|choose|put|watch|expand)\b', goal):
                     turn.hit_api = module, api
                 kwargs = {'target': target} if target and turn.hit_api else {}
                 controls.gesture('move' if action == 'point' else 'click', [point], frame,

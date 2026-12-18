@@ -475,3 +475,29 @@ def test_takeover_while_waiting_for_advice(env, monkeypatch):
     controls.cursor.side_effect = [(1,2),(3,4)]
     assert 'have the pointer' in env[-1]('Find and open the catalog')
     env[1].ui.SendInput.assert_not_called()
+
+
+def test_same_host_navigation_invalidates_pending_input(env, monkeypatch):
+    _, _, _, client, _, say = env
+    location = ['https://example.org/catalog']
+    monkeypatch.setattr(ui, 'browser_location', lambda *_: urlsplit(location[0]))
+    smart_task(env, monkeypatch)
+    def answer(path, **kwargs):
+        if path == 'kbot-advice':
+            location[0] = 'https://example.org/account'
+            return {'action':'click', 'x':100, 'y':200}
+        return {}
+    client.json.side_effect = answer
+    gesture = Mock()
+    monkeypatch.setattr(controls, 'gesture', gesture)
+    assert 'page changed' in say('Find and open the catalog')
+    gesture.assert_not_called()
+
+
+def test_takeover_during_target_resolution(env, monkeypatch):
+    smart_task(env, monkeypatch, {'action':'click','x':200,'y':300})
+    controls.cursor.side_effect = [(1,2),(1,2),(4,5)]
+    gesture = Mock()
+    monkeypatch.setattr(controls, 'gesture', gesture)
+    assert 'have the pointer' in env[-1]('Find and open the catalog')
+    gesture.assert_not_called()
