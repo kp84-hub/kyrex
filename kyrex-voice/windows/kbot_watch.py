@@ -125,7 +125,7 @@ def execute(session, command, turn):
     if command in ('auto','groq','opencode'):
         mode, label = kbot_cloud.choice(turn, command)
         ui.ensure(desktop, identity, turn)
-        turn.confirm(label + ' for this window, including new tabs? On your requests I share relevant views. '
+        turn.confirm(label + ' for this window, including new tabs? I can share views, read and scroll pages, follow links, use navigation controls and type and submit searches without asking again. '
                      'Replies may go to your speech service. Say stop vision or switch windows to end.',
                      'Start smart vision', raw)
     else:

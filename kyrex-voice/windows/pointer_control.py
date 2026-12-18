@@ -33,7 +33,7 @@ def intent(short):
                 return 'site', label, ''
     move = re.fullmatch(
         r'(?:(?:move|put|place|position|bring|take|slide) (?:my |the |your )?'
-        r'(?:mouse(?: pointer| cursor)?|cursor|pointer) (?:over )?(?:to|on|onto|over)|'
+        r'(?:mouse(?: pointer| cursor)?|cursor|pointer|it) (?:over )?(?:to|on|onto|over|into|inside|in)|'
         r'hover (?:the mouse |my mouse )?(?:on|over)|point (?:at|to)) '
         r'(?:the |that )?(.{1,100}?)(?: (?:on|in) (?:the )?([a-z0-9 .]{1,40}?)'
         r'(?: page| website| tab| window))?', request)
@@ -54,6 +54,28 @@ def normalize(value):
     value = ' '.join(re.findall(r'\w+', (value or '').casefold().replace('_', ' ')))
     value = re.sub(r' (?:icon|button|link|image|symbol|control)$', '', value)
     return ALIASES.get(value, value)
+
+
+SEARCH = {'search bar', 'search box', 'search field', 'search input', 'search textbox'}
+
+
+def search_field(item):
+    if item.CurrentControlType not in (50004, 50003):
+        return False
+    name = accessible_label(item)
+    if not name and getattr(item, 'CurrentAutomationId', '') in ('search', 'searchbox', 'search-input'):
+        name = 'search'
+    return ('search' in name.split() and not {'address', 'url', 'enter'} & set(name.split())
+            and not item.CurrentIsPassword and item.CurrentIsEnabled)
+
+
+def video_rank(label, name):
+    # YouTube appends channel, duration and view count to the accessible name.
+    if label and name == label:
+        return 6
+    if not label or (' ' + label + ' ') not in (' ' + name + ' '):
+        return 0
+    return 5 if name.startswith(label + ' ') else 4
 
 
 def score(label, name):
@@ -100,8 +122,13 @@ def scope(root, api, page):
     return root
 
 
-def locate(root, api, label, page, live, *, types=None):
+def locate(root, api, label, page, live, *, types=None, video=False):
     root = scope(root, api, page)
+    search = label in SEARCH and not types and not video
+    if search:
+        types = (50004, 50003)
+    if video:
+        types = (50005,)
     types = types or (50000, 50005, 50006, 50011, 50019, 50004, 50002, 50007, 50025, 50031)
     condition = api.CreatePropertyCondition(30003, types[0])
     for kind in types[1:]:
@@ -117,7 +144,16 @@ def locate(root, api, label, page, live, *, types=None):
         item = items.GetElement(i)
         if item.CurrentIsOffscreen or item.CurrentIsPassword:
             continue
-        rank = score(label, accessible_label(item))
+        if video:
+            rank = video_rank(label, accessible_label(item))
+            if not rank or item.CurrentControlType != 50005 or not item.CurrentIsEnabled:
+                continue
+        elif search:
+            if not search_field(item):
+                continue
+            rank = 5 if item.CurrentControlType == 50004 else 4
+        else:
+            rank = score(label, accessible_label(item))
         if not rank:
             for field in ('CurrentHelpText', 'CurrentAutomationId', 'CurrentAriaProperties'):
                 try:

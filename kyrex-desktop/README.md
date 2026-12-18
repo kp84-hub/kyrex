@@ -223,7 +223,7 @@ speech playback still use configured voice services.
   searches the active window. Kbot uses local Windows accessibility labels
   and tooltips. Move your mouse to interrupt. Moving the pointer does not click.
 - “Now click that” uses the last control found by pointing or scrolling for up to 45 seconds.
-  Review the exact target before choosing **Click once**. Kbot checks the
+  Outside Smart vision, review the exact target before choosing **Click once**. Kbot checks the
   foreground window, control identity and nearby pixels again. When Windows Invoke is unavailable Kbot can review a physical click instead. A click may submit a form or
   start another action. Cancel if the target or consequence is unclear.
 - “Scroll down”, “again”, “scroll to the top” and “scroll down until Settings”
@@ -253,8 +253,8 @@ these commands. Some apps and protected windows can block automation.
   If unsure Kbot asks for clarification. “Show numbered controls for Dot”
   explicitly opens the local picker. “Show mouse grid” works without AI.
 - Kbot can remember up to 12 manual picks in memory. Reuse requires the same
-  window, title, control identity, position and pixels. Each click still gets
-  its own review. For unmarked artwork try “Visually point to Dot”.
+  window, title, control identity, position and pixels. Outside Smart vision, clicks
+  still require review. For unmarked artwork try “Visually point to Dot”.
 
 ### Smart vision for a low-power Windows PC
 
@@ -272,7 +272,19 @@ Kbot stops. No entire-monitor fallback or local vision, OCR or language model
 runs in PC Control. The capture dependency includes OpenCV for its image API.
 Idle watching makes no model calls. Ask a question or start a task to share
 the relevant view. A task can share additional views as it progresses.
-Approvals for clicks, input and other consequential actions remain separate.
+Session approval covers spoken navigation requests in that window, including
+links, common navigation buttons, visible feed reading, and typing or pressing
+Enter in a verified search field. Audio from nearby people or playback can
+trigger actions. Stop vision before leaving the PC unattended. Unrecognized
+controls, sensitive actions, general dictation and unverified pixel clicks
+can still require a review. Window changes end approval.
+
+Try “Move it to the search bar”, then “Now click it”. Kbot aims inside the
+editable field, follows the same control through small layout shifts and
+verifies keyboard focus. Move the mouse yourself to interrupt. On YouTube,
+say “Click the video called Cats and Dogs” or “Play Cats and Dogs on YouTube”.
+Kbot matches visible link titles, asks for more detail on ties, and can ask
+the approved vision provider to read titles when labels are missing.
 
 | Command | Behavior |
 | --- | --- |
@@ -352,7 +364,7 @@ Outside Smart vision, a task review lets Kbot send the goal, recent moves and up
 window views to the configured Groq Vision Bot over at most three minutes.
 Later views include any newly visible private details, including browser chrome.
 Outside Smart vision a new host needs new approval. Kbot can point and scroll, then inspect the
-next view. Each click and each insertion of a search term from the request
+next view. Outside Smart vision, each click and each insertion of a search term from the request
 gets its own review. A visible change indicates progress, not proof that an
 external operation succeeded. Kbot stops on uncertainty or repeated proposals.
 Use the tray Stop control while the mic is busy.
@@ -399,4 +411,4 @@ eligible, running Groq Vision Bot on the account. Provider processing applies.
 
 Kbot checks each suggested step against the local vocabulary and rejects
 plans longer than five steps. Model-proposed launches and window operations
-require plan review. Generic clicks still require separate approval.
+require plan review. Unverified clicks still require separate approval.

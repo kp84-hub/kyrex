@@ -144,9 +144,11 @@ def advance(goal, turn):
         if action == 'scroll':
             controls.wheel(result['direction'], point, frame, desktop, identity, turn)
         else:
+            if re.search(r'\b(?:click|open|visit|play|navigate|go to|take me to|select|search)\b', goal):
+                turn.hit_api = module, api
             controls.gesture('move' if action == 'point' else 'click', [point], frame,
                              desktop, identity, root, turn)
             if action == 'point':
-                return 'I moved the pointer to the proposed target. Say “click that” to review it.'
+                return 'I moved the pointer to the proposed target. Say “click that” to select it.'
         turn.stopped.wait(.55)
         return None
