@@ -109,25 +109,81 @@ def wait_site(site, turn, expected_search=None, required_browser=None, domain=No
             raise TargetError('I requested the site but couldn’t verify the active browser address. I stopped.')
 
 
-def snapshot(desktop, identity, turn):
-    from PIL import ImageGrab
+@contextmanager
+def _dpi_context(api, context):
+    # DPI_AWARENESS_CONTEXT is pointer-sized, including predefined negative handles.
+    switch = api.SetThreadDpiAwarenessContext
+    switch.argtypes = [w.HANDLE]
+    switch.restype = w.HANDLE
+    previous = switch(context)
+    if not previous:
+        raise TargetError('I couldn’t check the window’s display scale.')
+    try:
+        yield
+    finally:
+        if not switch(previous):
+            raise TargetError('I couldn’t restore the display context.')
+
+
+def _client_size(api, hwnd):
+    rect = w.RECT()
+    if (api.IsIconic(hwnd) or not api.GetClientRect(hwnd, c.byref(rect))
+            or min(rect.right, rect.bottom) <= 0):
+        raise TargetError('Bring the window to the front and restore it first.')
+    return rect.right, rect.bottom
+
+
+def _geometry(api, hwnd):
+    # Pillow 12.3 uses GetDC(hwnd) and GetClientRect in the target's DPI
+    # context. Its bitmap excludes the frame, title bar and resize borders.
+    bitmap_size = _client_size(api, hwnd)
+    # UI Automation and physical cursor APIs use screen pixels.
+    with _dpi_context(api, -3):  # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE
+        physical_size = _client_size(api, hwnd)
+        origin = w.POINT(0, 0)
+        if not api.ClientToScreen(hwnd, c.byref(origin)):
+            raise TargetError('I couldn’t locate the window on screen.')
+    return (origin.x, origin.y), physical_size, bitmap_size
+
+
+def _capture(desktop, identity, turn):
+    from PIL import Image, ImageGrab
     ensure(desktop, identity, turn)
-    box = w.RECT()
-    if (identity[1] == os.getpid() or not desktop.ui.GetWindowRect(w.HWND(identity[0]), c.byref(box))
-            or desktop.ui.IsIconic(w.HWND(identity[0]))):
+    api, hwnd = desktop.ui, w.HWND(identity[0])
+    if identity[1] == os.getpid():
         raise TargetError('I couldn’t isolate the active window.')
-    image = ImageGrab.grab(window=identity[0]).convert('RGB')
+    api.GetWindowDpiAwarenessContext.restype = w.HANDLE
+    context = api.GetWindowDpiAwarenessContext(hwnd)
+    if not context:
+        raise TargetError('I couldn’t determine the window’s display scale.')
+    with _dpi_context(api, context):
+        before = _geometry(api, hwnd)
+        image = ImageGrab.grab(window=identity[0])
+        ensure(desktop, identity, turn)
+        if _geometry(api, hwnd) != before:
+            raise TargetError('The window moved or resized during capture. Try again once it settles.')
+    origin, physical_size, bitmap_size = before
+    if image.size != bitmap_size:
+        raise TargetError('The picture didn’t match the window content. I stopped to avoid a misplaced click.')
+    image = image.convert('RGB')
+    if bitmap_size != physical_size:
+        # Only map a verified target-DPI capture to independently measured pixels.
+        image = image.resize(physical_size, Image.Resampling.BILINEAR)
     ensure(desktop, identity, turn)
-    if image.size != (box.right - box.left, box.bottom - box.top):
-        raise TargetError('Window scaling changed. I stopped.')
+    return origin, image
+
+
+def snapshot(desktop, identity, turn):
+    (left, top), image = _capture(desktop, identity, turn)
+
     def crop(bounds, margin=0):
         x, y, right, bottom = bounds
-        area = (x-box.left, y-box.top, right-box.left, bottom-box.top)
+        area = (x-left, y-top, right-left, bottom-top)
         if not (0 <= area[0] < area[2] <= image.width and 0 <= area[1] < area[3] <= image.height):
             raise TargetError('The control is outside the window.')
         return image.crop((max(0, area[0]-margin), max(0, area[1]-margin),
                            min(image.width, area[2]+margin), min(image.height, area[3]+margin)))
-    crop.origin = box.left, box.top
+    crop.origin = left, top
     crop.image = image
     return crop
 
