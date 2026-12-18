@@ -206,6 +206,10 @@ def fingerprint(crop, point):
     return crop((x,y,x+1,y+1), 48).tobytes()
 
 
+class Unverified(TargetError):
+    """Input already dispatched. Never replay it."""
+
+
 def changed(before, desktop, identity, turn):
     from PIL import ImageChops
     def observed():
@@ -217,7 +221,7 @@ def changed(before, desktop, identity, turn):
         # A blinking caret or a few antialiased pixels are not useful evidence.
         return sum(diff.histogram()[24:]) >= 100
     if not wait_for(observed, turn.live, 2):
-        raise TargetError('I sent the input once but couldn’t verify a visible change. I stopped.')
+        raise Unverified('I sent the input once but couldn’t verify a visible change. I stopped.')
 
 
 def navigation_hit(point, desktop, identity, turn, module, api):
@@ -307,6 +311,10 @@ def gesture(action, points, crop, desktop, identity, root, turn, *, target=None)
         except TargetError:
             send(desktop, [mouse(up)])
             raise
+    if action == 'click' and not automatic and hasattr(turn, 'task'):
+        # A reviewed coordinate can have arbitrary effects. Only observe
+        # after dispatch, even if a repaint makes it look clickable again.
+        turn.task.reviewed = True
     changed(before, desktop, identity, turn)
     return 'I used the mouse and the window changed.'
 
