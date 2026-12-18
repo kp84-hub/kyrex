@@ -311,6 +311,24 @@ Voice, taxes, payment fees and other Kyrex services are separate. Set limits
 with the provider for a hard billing ceiling. Price changes, tokenization
 and provider reporting can affect actual charges.
 
+### Multi-step Smart vision tasks
+
+With the intended window in front, start Smart vision with Groq and approve
+that window. Try “Find a video about AI agents, play it and put it in full
+screen” or “Filter the list by newest”. Follow up with “Play it” or “Show
+me the second one”. A related request can refer to the previous spoken goal
+for two minutes in the same watch. Screen text and model replies never
+become stored instructions. Exact local commands still take priority.
+
+Each task allows up to 12 observations over three minutes, subject to the
+vision budget. A changing target can trigger two extra observations within
+that limit before input. Kbot checks the foreground, pointer and accessible
+control when available. Unrecognized clicks require a review and end the
+action sequence after one final observation. Unverified input is never
+retried. A visual report can be wrong, particularly on animated pages.
+If fullscreen hides the address bar only a final observation is permitted.
+No paid analysis runs between requests.
+
 ### Other navigation commands
 
 - “Navigate to NC Triangle” tries a visible link or button first. Otherwise

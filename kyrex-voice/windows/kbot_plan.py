@@ -13,6 +13,7 @@ import kbot_feed
 import kbot_apps
 import kbot_input
 import kbot_goal
+import kbot_task
 import kbot_watch
 import kbot_cloud
 import uuid
@@ -266,6 +267,9 @@ def run(session, text, client, stopped, valid, update, fallback):
         session.aliases = {}
     turn.aliases = session.aliases
     turn.watch = getattr(session, 'watch', None)
+    memory = getattr(session, 'goal_memory', None)
+    session.goal_memory = None
+    steps = kbot_task.route(request(text), steps, turn, memory)
     turn.direct = bool(steps)
     completed = []
     follow = request(text)
@@ -345,6 +349,8 @@ def run(session, text, client, stopped, valid, update, fallback):
                 if reply is None:
                     steps.append(step)
                     continue
+                if turn.watch and turn.watch.mode and not turn.watch.closed.is_set():
+                    session.goal_memory = turn.watch, step.value, time.monotonic() + 120
                 if hasattr(turn, 'point'):
                     session.last_target = Memory(Action('point', '', '@pixel'), turn.expected_window,
                                                  turn.point, time.monotonic() + 45)

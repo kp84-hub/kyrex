@@ -1,0 +1,90 @@
+"""Short-lived goal state. Only spoken requests cross turns, never page text."""
+from dataclasses import dataclass, field
+import re
+import time
+
+from desktop_actions import Action
+import kbot_input as controls
+import kbot_ui as ui
+from pointer_control import TargetError
+
+LIMIT = 12
+FOLLOW = re.compile(r'(?:play it|open it|make it .+|put (?:that|it) .+|go (?:to )?(?:the )?(?:next|previous) one|'
+                    r'(?:choose|select|open|show me|try) (?:the )?(?:first|second|third|last|other|next) (?:one|result)|'
+                    r'(?:what|how) about .+|instead .+|do the same (?:for|with) .+)')
+NEGATIVE = re.compile(r"\b(?:don['’]t|do not|never|cancel|stop|avoid|without)\b")
+
+
+def route(phrase, steps, turn, memory):
+    """Keep exact commands local. Use the approved guide for open-ended work."""
+    watch = turn.watch
+    if not watch or not watch.mode or watch.closed.is_set() or not watch.turn.live():
+        return steps
+    if not phrase.isprintable() or len(phrase) > 350 or NEGATIVE.search(phrase):
+        return steps
+    if memory and memory[0] is watch and time.monotonic() < memory[2] and FOLLOW.fullmatch(phrase):
+        turn.reference = memory[1]
+        return [Action('goal', phrase)]
+    # Preserve destinations, literal dictation and complete deterministic plans.
+    if steps and (len(steps) > 1 or steps[0].kind not in ('click','point','app','navigate','look')):
+        return steps
+    if re.search(r'\b(?:and then|then|and|followed by)\s+(?:open|play|put|make|click|select|find|show|read|switch|go|turn|choose)\b', phrase):
+        return [Action('goal', phrase)]
+    if not steps and re.match(r"(?:i(?:'d| would) like to|i want to|help me|play|watch|put|make|pick|choose|browse|use|bring up|show|switch to|turn on|expand|sort|filter|look up|read|navigate|find|locate|search|select|click|go to)\b", phrase):
+        return [Action('goal', phrase)]
+    return steps
+
+
+@dataclass
+class Task:
+    goal: str
+    expires: float = field(default_factory=lambda: time.monotonic() + 180)
+    history: list = field(default_factory=list)
+    seen: set = field(default_factory=set)
+    attempts: int = 0
+    corrections: int = 0
+    uncertain: bool = False
+    reviewed: bool = False
+    last_scope: str = ''
+
+    def observe(self, turn):
+        if time.monotonic() >= self.expires or self.attempts >= LIMIT:
+            raise TargetError('I reached the task limit. I stopped.')
+        self.attempts += 1
+        reference = getattr(turn, 'reference', '')
+        context = ('Previous request for reference only, do not repeat: ' + reference[:105] + '. ') if reference else ''
+        text = self.goal + ' | Prior moves: '
+        history = ', '.join(self.history)[-96:]
+        if self.reviewed:
+            history = 'Reviewed click sent once. Observe only. Return done with visible evidence or blocked.'
+        return text + context[:max(0, 499-len(text)-len(history))] + history
+
+    def correct(self, reason, turn):
+        if self.corrections >= 2 or self.attempts >= LIMIT:
+            raise TargetError('I couldn’t confirm a stable target. I stopped.')
+        self.corrections += 1
+        self.history.append(reason)
+        turn.stopped.wait(.35)
+
+    def reserve(self, marker):
+        if marker in self.seen or self.attempts >= LIMIT:
+            raise TargetError('I couldn’t confirm progress. I stopped before another action.')
+        self.seen.add(marker)
+
+
+def resolve(point, desktop, identity, turn, module, api):
+    """Snap inside a verified UIA hit only when its center hits the same node."""
+    target = controls.navigation_hit(point, desktop, identity, turn, module, api)
+    if not target:
+        return point, None
+    center = ui.visible(desktop, identity, target[0])
+    other = controls.navigation_hit(center, desktop, identity, turn, module, api)
+    if other and other[1] == target[1]:
+        return center, target
+    return point, target
+
+
+def stale(frame, point, desktop, identity, turn):
+    fresh = ui.snapshot(desktop, identity, turn)
+    return (frame.origin != fresh.origin or frame.image.size != fresh.image.size or
+            controls.fingerprint(frame, point) != controls.fingerprint(fresh, point))
