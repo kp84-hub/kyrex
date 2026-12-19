@@ -84,13 +84,14 @@ class WatchActivity : Activity() {
         page.setPadding(dp(20), dp(21), dp(20), dp(35))
     }
 
-    private fun header(title: String) {
+    private fun header(title: String, home: Boolean = false) {
         val row = LinearLayout(this).apply { gravity = Gravity.CENTER }
-        row.addView(ImageView(this).apply { setImageResource(R.drawable.kbot) }, dp(24), dp(24))
+        val edge = dp(if (home) 36 else 24)
+        row.addView(ImageView(this).apply { setImageResource(R.drawable.kyrex_mark) }, edge, edge)
         row.addView(TextView(this).apply {
             setPadding(dp(5), 0, 0, 0)
             text = title
-            textSize = 13f
+            textSize = if (home) 20f else 13f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(0xff78e7ff.toInt())
         })
@@ -226,7 +227,8 @@ class WatchActivity : Activity() {
             }
             return
         }
-        screen("Kyrex")
+        clear()
+        header("Kyrex", home = true)
         if (note.isNotBlank()) label(note, true)
         if (reply.isNotBlank()) label(reply)
         val talk = pill("Talk", primary = true) {
