@@ -7,11 +7,11 @@
         <intent><action android:name="android.speech.RecognitionService"/></intent>
         <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
     </queries>
-    <application android:label="Kyrex Chat" android:icon="@drawable/kbot"
+    <application android:label="Kyrex Chat" android:icon="@drawable/kyrex_mark"
         android:theme="@android:style/Theme.Material.NoActionBar"
         android:allowBackup="false" android:usesCleartextTraffic="false">
         <meta-data android:name="com.google.android.wearable.standalone" android:value="true"/>
-        <activity android:name=".WatchActivity" android:exported="true">
+        <activity android:name=".WatchActivity" android:taskAffinity="com.kyrex.watch" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
