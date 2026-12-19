@@ -9,6 +9,7 @@ import uuid
 from client import Client, checked_origin
 from companion import CONTROL_HELP, Controller, spotter
 import kbot_plan
+import kbot_actions
 import desktop_actions
 import screen_review
 
@@ -27,6 +28,7 @@ class DesktopSession:
             return 'Chat only is on. Stop listening and select Kbot Control to review your current window.'
         action = desktop_actions.parse(text)
         if not (self.desktop_mode and self.controls):
+            self.pending_action = self.created_folder = None
             self.last_target = self.feed_context = self.window_context = None
             if not action:
                 return NotImplemented
@@ -34,6 +36,10 @@ class DesktopSession:
         if client is None and screen_review.requested(text):
             self.last_target = self.feed_context = self.window_context = None
             return 'For a shared window review, stop PC control and choose Review only.'
+        if client is not None and stopped is not None and valid:
+            result = kbot_actions.handle(self, text, client, stopped, valid, update)
+            if result is not None:
+                return result
         if action and (action.kind in ('type', 'button', 'close') or client is None):
             self.last_target = self.feed_context = self.window_context = None
             return desktop_actions.run(action, client, stopped, valid, update)

@@ -258,7 +258,7 @@ def run(session, text, client, stopped, valid, update, fallback):
     steps = local_plan(text)
     if request(text) in ('help', 'what can you do', 'what can i say'):
         return ('You can speak without saying Kyrex. Ask me to open an app or site, scroll, '
-                'find something on the page, show the mouse grid, watch this window, '
+                'create a folder, send an email, watch this window, '
                 'or research posts on Facebook. Say stop listening to finish.')
     if not client or stopped is None or not valid:
         return fallback

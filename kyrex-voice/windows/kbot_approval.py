@@ -17,6 +17,10 @@ def instruction(review):
         return 'Say the target number from the preview, or cancel.'
     if review.button in ('Start smart vision', 'Set vision budget'):
         return review.text
+    if review.button == 'Send email':
+        return 'Send the exact displayed email once? Check sender, recipient, subject and message.'
+    if review.button == 'Open draft':
+        return 'Open the displayed message as a draft in your mail app? It will not be sent.'
     if review.button == 'Find visually':
         return 'Send the current window and the target name to Groq once to find it?'
     if review.button == 'Type once':
