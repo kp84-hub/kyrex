@@ -10,7 +10,6 @@ import android.speech.*
 import android.speech.tts.*
 import android.text.InputType
 import android.view.Gravity
-import android.view.View
 import android.view.WindowManager
 import android.widget.*
 import com.kyrex.voice.VoiceAccount
@@ -22,6 +21,7 @@ class WatchActivity : Activity() {
     private val main = Handler(Looper.getMainLooper())
     private val pool = Executors.newScheduledThreadPool(3)
     private val flow = Conversation()
+    @Volatile private var activeId = -1L
     private var visible = false
     private var version = 0
     private var lease = ""
@@ -52,7 +52,7 @@ class WatchActivity : Activity() {
             override fun onDone(id: String) {
                 main.postDelayed({
                     if (!visible || !flow.current(id.toLong())) return@postDelayed
-                    if (continuous) flow.follow(id.toLong())?.let { listen(it) } else end()
+                    if (continuous) flow.follow(id.toLong())?.let { activeId = it; listen(it) } else end()
                 }, 450)
             }
         })
@@ -156,6 +156,7 @@ class WatchActivity : Activity() {
             button("Cancel") { home() }
         }
         button("Recent") { recent() }
+        button("Review approval") { connect("review approval") }
         button(if (continuous) "Follow-ups on" else "Follow-ups off") { continuous = !continuous; home() }
         button(if (aloud) "Speaker on" else "Speaker off") { aloud = !aloud; home() }
         button("Unlink") {
@@ -196,6 +197,7 @@ class WatchActivity : Activity() {
     private fun connect(typed: String?, move: Boolean = false) {
         if (!visible || flow.stage != IDLE) return
         val id = flow.begin()
+        activeId = id
         scroll.keepScreenOn = true
         reply = ""
         busy("Connecting…")
@@ -214,7 +216,7 @@ class WatchActivity : Activity() {
                 }
                 return@execute
             }
-            if (Thread.currentThread().isInterrupted || pool.isShutdown) return@execute
+            if (activeId != id || pool.isShutdown) return@execute
             val key = runCatching { account.claimWatch(move) }.getOrNull()
             main.post {
                 if (!flow.advance(id, CONNECTING, LISTENING)) {
@@ -228,7 +230,7 @@ class WatchActivity : Activity() {
                         main.post { if (lease == key) end("Voice disconnected. Check Recent.") }
                     }
                 }, 15, 15, TimeUnit.SECONDS)
-                if (typed == null) listen(id) else submit(id, typed, false)
+                if (typed == null) listen(id) else submit(id, typed, typed == "review approval")
             }
         }
     }
@@ -267,11 +269,24 @@ class WatchActivity : Activity() {
         label(text)
         val key = lease
         pool.execute {
+            if (activeId != id) return@execute
             val answer = runCatching { account.ask(text, key) }.getOrNull()
             main.post {
                 if (!flow.advance(id, WAITING, SPEAKING)) return@post
                 if (answer == null) { end("Check Recent before retrying."); return@post }
                 reply = answer
+                if (text == "review approval" && answer.startsWith("Approval needed.") && answer.endsWith("say confirm approval to proceed.")) {
+                    screen("Review")
+                    label(answer.substringBeforeLast("After the tone,"))
+                    button("Leave pending") { end() }
+                    button("Confirm approval") {
+                        val next = flow.follow(id) ?: return@button
+                        activeId = next
+                        submit(next, "confirm approval", false)
+                    }
+                    main.postDelayed({ if (flow.current(id)) end("Review closed") }, 60000)
+                    return@post
+                }
                 if (!spoken || !aloud || !ready) { end(); return@post }
                 busy("Kyrex")
                 label(reply)
@@ -286,6 +301,7 @@ class WatchActivity : Activity() {
         if (pool.isShutdown) Thread(task).start() else pool.execute(task)
     }
     private fun end(note: String = "") {
+        activeId = -1L
         flow.stop()
         pulse?.cancel(false)
         pulse = null
