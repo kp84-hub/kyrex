@@ -324,6 +324,17 @@ This uses Windows volume controls and a microphone level threshold. It
 does not record system audio or isolate speakers. Loud playback can still
 trigger transcription or actions. Use headphones if needed.
 
+### Everyday actions in Kbot Control
+
+Enable PC actions. These requests work directly from speech without a Smart Vision screenshot or a planning call.
+
+- “Go to example dot org slash Help” opens a reviewed HTTPS address and checks the browser location. Redirects or inaccessible address bars can prevent verification.
+- “Make a folder called Project Files in Documents” creates one folder without replacing anything. Desktop is the default. Downloads is also supported. Say “Now open it” on the next turn within a minute to open the new folder in Explorer.
+- “Send an email” prompts for one full address, subject and message. Say “cancel” to discard the request. You can also say “Send an email to Alex at example dot org subject Update saying I’m on my way.” Check every field in the review before approving. Dictation still uses the configured speech service.
+- Direct submission requires one verifiable classic Outlook account and an exact SMTP recipient. Submission does not confirm delivery. Check Outbox and Sent before repeating an uncertain request. If verification fails, Kbot offers an unsent draft through the default mail app. “Draft an email” always uses that route.
+
+Answer each prompt within a minute. Use plain text up to 100 characters for the subject and 500 for the body.
+
 ### Multi-step Smart vision tasks
 
 Smart vision can send unfamiliar utterances with the approved window to

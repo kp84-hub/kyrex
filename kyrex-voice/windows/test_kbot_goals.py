@@ -520,3 +520,105 @@ def test_inferred_request_does_not_authorize_click(env, monkeypatch):
     assert 'Cancelled' in say('I am trying to get to the catalog')
     assert confirm.call_args.args[1] == 'Use mouse once'
     win.ui.SendInput.assert_not_called()
+
+
+def test_folder_followup_and_collision(env, monkeypatch, tmp_path):
+    import kbot_actions as actions
+    say = env[-1]
+    monkeypatch.setattr(actions,'known_folder',lambda place: tmp_path/place)
+    (tmp_path/'documents').mkdir()
+    assert 'call' in say('Make a folder in Documents')
+    assert 'created' in say('Project Files')
+    assert (tmp_path/'documents'/'Project Files').is_dir()
+    assert 'already' in say('Create a folder called Project Files in Documents')
+    assert 'single' in say('Make a folder called ../Escape in Documents')
+    assert not (tmp_path/'Escape').exists()
+
+
+def test_spoken_address_path(env, monkeypatch):
+    import kbot_actions as actions
+    start = Mock()
+    monkeypatch.setattr(actions.os, 'startfile', start, raising=False)
+    monkeypatch.setattr(ui, 'wait_site', Mock())
+    env[-1]('Go to example dot org slash Help')
+    start.assert_called_once_with('https://example.org/Help')
+    env[-1]('Go to https://bad.example@example.org/login')
+    start.assert_called_once()
+
+
+def test_email_questions_keep_dictation_inert(env, monkeypatch):
+    import kbot_actions as actions
+    send = Mock(return_value='Submitted.')
+    monkeypatch.setattr(actions,'submit_outlook',send)
+    say = env[-1]
+    assert 'address' in say('Send an email')
+    assert 'subject' in say('alex at example dot org')
+    assert 'say' in say('Project Status')
+    assert say('Click on the link and then open Chrome.') == 'Submitted.'
+    assert send.call_args.args[:3] == ('alex@example.org','Project Status','Click on the link and then open Chrome.')
+    say('Send an email')
+    assert 'Cancelled' in say('Cancel')
+    send.assert_called_once()
+
+
+def test_email_draft_review(env, monkeypatch):
+    import kbot_actions as actions
+    start = Mock()
+    monkeypatch.setattr(actions.os,'startfile',start,raising=False)
+    say = env[-1]
+    env[-2].return_value = False
+    say('Draft an email to alex@example.org subject Update saying Hello')
+    start.assert_not_called()
+    env[-2].return_value = True
+    say('Draft an email to alex@example.org subject Update saying A&bcc=bad')
+    start.assert_called_once_with('mailto:alex@example.org?subject=Update&body=A%26bcc%3Dbad')
+
+
+@pytest.mark.parametrize('outcome', ['approve','cancel','changed','unknown'])
+def test_outlook_review_bound_to_message(env, monkeypatch, outcome):
+    import kbot_actions as actions
+    com = Mock()
+    monkeypatch.setitem(sys.modules, 'comtypes', com)
+    monkeypatch.setitem(sys.modules, 'comtypes.client', com.client)
+    app = com.client.CreateObject.return_value
+    accounts = app.Session.Accounts
+    accounts.Count = 1
+    accounts.Item.return_value.SmtpAddress = 'me@example.org'
+    mail = app.CreateItem.return_value
+    mail.CC = mail.BCC = ''
+    mail.Attachments.Count = 0
+    mail.Recipients.Count = 1
+    target = mail.Recipients.Item.return_value
+    target.Address = 'alex@example.org'
+    target.Type = 1
+    def review(text, button, *_):
+        assert button == 'Send email'
+        assert all(s in text for s in ('me@example.org','alex@example.org','Update','Hello'))
+        if outcome == 'changed':
+            target.Address = 'other@example.org'
+        return outcome != 'cancel'
+    env[-2].side_effect = review
+    if outcome == 'unknown':
+        mail.Send.side_effect = RuntimeError
+    start = Mock()
+    monkeypatch.setattr(actions.os,'startfile',start,raising=False)
+    result = env[-1]('Send an email to alex@example.org subject Update saying Hello')
+    env[-2].assert_called_once()
+    if outcome in ('cancel','changed'):
+        mail.Send.assert_not_called()
+    else:
+        mail.Send.assert_called_once()
+        assert ('Outbox' if outcome == 'unknown' else 'submitted') in result
+    start.assert_not_called()
+
+
+def test_open_created_folder_once(env, monkeypatch, tmp_path):
+    import kbot_actions as actions
+    start = Mock()
+    monkeypatch.setattr(actions.os,'startfile',start,raising=False)
+    monkeypatch.setattr(actions,'known_folder',lambda place: tmp_path)
+    say = env[-1]
+    assert 'created' in say('Make a folder called Plans')
+    assert 'Explorer' in say('Now open it')
+    assert env[0].created_folder is None
+    start.assert_called_once_with(str(tmp_path/'Plans'))
