@@ -97,7 +97,7 @@ class WatchActivity : Activity() {
         isSaveEnabled = false
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         if (pairing) {
-            importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO
+            importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO
             imeOptions = android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
             filters = arrayOf(android.text.InputFilter.LengthFilter(32),
                 android.text.InputFilter { src, start, end, _, _, _ ->
