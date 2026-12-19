@@ -190,3 +190,62 @@ def test_cancelled_group_review_never_searches(monkeypatch):
     monkeypatch.setattr(plan.kbot_review, 'confirm', lambda *_: False)
     assert 'Cancelled' in say(pc(), 'Find my cooking group on Facebook')
     launch.assert_not_called()
+
+
+def test_video_mode_restore_and_user_override(monkeypatch):
+    import kbot_playback as playback
+    def session(key, app):
+        row = Mock(State=1, InstanceIdentifier=key)
+        row.Process.name.return_value = app
+        volume = row.SimpleAudioVolume
+        volume.GetMute.return_value = False
+        volume.GetMasterVolume.return_value = .8
+        volume.SetMasterVolume.side_effect = lambda v,_: setattr(volume.GetMasterVolume, 'return_value', v)
+        return row
+    browser = session('a','chrome.exe')
+    other = session('b','music.exe')
+    later = session('c','msedge.exe')
+    rows = [browser, other]
+    monkeypatch.setattr(playback,'active_sessions',lambda: rows)
+    mode = playback.Playback()
+    mode.enabled = True
+    mode.refresh()
+    assert browser.SimpleAudioVolume.GetMasterVolume() == pytest.approx(.144)
+    other.SimpleAudioVolume.SetMasterVolume.assert_not_called()
+    rows.append(later)
+    mode.refresh()
+    browser.SimpleAudioVolume.GetMasterVolume.return_value = .5
+    mode.command('video mode off', threading.Event())
+    assert later.SimpleAudioVolume.GetMasterVolume() == .8
+    assert browser.SimpleAudioVolume.GetMasterVolume() == .5
+    assert not mode.enabled
+
+
+def test_video_mode_residual_background(monkeypatch):
+    import sounddevice
+    stream = MagicMock()
+    quiet = (310).to_bytes(2,'little') * 1600
+    voice = (1600).to_bytes(2,'little') * 1600
+    stream.__enter__.return_value.read.side_effect = [(b, False) for b in [quiet]*30+[voice]*5+[quiet]*9]
+    monkeypatch.setattr(sounddevice, 'RawInputStream', lambda **_: stream)
+    controller = companion.Controller(Mock(), pc())
+    controller.playback.enabled = True
+    controller.playback.saved = {'a': True}
+    result = controller.record_command(threading.Event(), 8, companion.ListeningConnection())
+    assert result == [quiet]*3+[voice]*5+[quiet]*9
+
+
+def test_video_monitor_restores_on_stop(monkeypatch):
+    import kbot_playback as playback
+    monkeypatch.setitem(sys.modules, 'comtypes', Mock())
+    mode = playback.Playback()
+    stopped = threading.Event()
+    ready = threading.Event()
+    mode.refresh = ready.set
+    mode.restore = Mock()
+    assert 'Video mode on' in mode.command('turn on video mode', stopped)
+    assert ready.wait(2)
+    stopped.set()
+    mode.worker.join(2)
+    mode.restore.assert_called_once()
+    assert not mode.worker.is_alive()

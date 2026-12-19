@@ -1,4 +1,5 @@
 """Kyrex Voice for Windows. No microphone starts until an explicit user action."""
+import kbot_playback
 import base64
 import ctypes
 from ctypes import wintypes
@@ -101,6 +102,7 @@ class Controller:
     def __init__(self, update, account):
         self.update = update; self.account = account; self.stopped = threading.Event(); self.thread = None
         self.client = None
+        self.playback = kbot_playback.Playback()
 
     @property
     def hands_free(self):
@@ -251,7 +253,10 @@ class Controller:
                 self.update('Kyrex is working…', transcript=text)
                 desktop = getattr(self.account, 'desktop', None)
                 reply = NotImplemented
-                if desktop:
+                if hands_free:
+                    phrase = ' '.join(text.casefold().strip(' .?!').split())
+                    reply = self.playback.command(phrase, stopped) or NotImplemented
+                if desktop and reply is NotImplemented:
                     def desktop_update(message=None, **details):
                         self.update(message, **details)
                         if hands_free and 'review' in details:
@@ -309,6 +314,7 @@ class Controller:
                     self.update(str(error) if isinstance(error, VoiceError) else 'Voice could not start or complete. Check microphone access and your voice chat.')
         finally:
             stopped.set()
+            self.playback.close()
             if client: client.stop()
             self.client = None
 
@@ -342,7 +348,12 @@ class Controller:
                 block = bytes(data)
                 samples = np.frombuffer(block, dtype=np.int16).astype(np.float32) / 32768
                 rms = float(np.sqrt(np.mean(samples * samples)))
-                voiced = rms >= max(.008, noise * 2.8)
+                # During reduced playback reject steady residual speaker
+                # noise without continuously adapting to the user's speech.
+                threshold = max(.008, noise * 2.8)
+                if self.playback.enabled and self.playback.saved:
+                    threshold = max(.012, noise * 2.2)
+                voiced = rms >= threshold
                 if not frames:
                     lead.append(block)
                     if not voiced:

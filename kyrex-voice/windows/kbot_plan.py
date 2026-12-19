@@ -270,7 +270,7 @@ def run(session, text, client, stopped, valid, update, fallback):
     memory = getattr(session, 'goal_memory', None)
     session.goal_memory = None
     steps = kbot_task.route(request(text), steps, turn, memory)
-    turn.direct = bool(steps)
+    turn.direct = bool(steps) and not getattr(turn, "inferred", False)
     completed = []
     follow = request(text)
     if follow.startswith('show numbered controls for '):
@@ -350,7 +350,9 @@ def run(session, text, client, stopped, valid, update, fallback):
                     steps.append(step)
                     continue
                 if turn.watch and turn.watch.mode and not turn.watch.closed.is_set():
-                    session.goal_memory = turn.watch, step.value, time.monotonic() + 120
+                    previous_goal = getattr(turn, 'reference', '')
+                    context = (previous_goal[:65] + ' / ' + step.value[:37]) if previous_goal else step.value
+                    session.goal_memory = turn.watch, context, time.monotonic() + 120
                 if hasattr(turn, 'point'):
                     session.last_target = Memory(Action('point', '', '@pixel'), turn.expected_window,
                                                  turn.point, time.monotonic() + 45)

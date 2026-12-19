@@ -501,3 +501,22 @@ def test_takeover_during_target_resolution(env, monkeypatch):
     monkeypatch.setattr(controls, 'gesture', gesture)
     assert 'have the pointer' in env[-1]('Find and open the catalog')
     gesture.assert_not_called()
+
+
+def test_freeform_objective_and_context(env, monkeypatch):
+    _, _, _, client, _, say = env
+    done = {'action':'done','answer':'Visible'}
+    smart_task(env, monkeypatch, done, done, done)
+    for phrase in ('I am trying to get to the warranty details', 'How about the other one', 'Put that on the big screen'):
+        assert 'Visible' in say(phrase)
+    prompts = [c.kwargs['json']['text'] for c in client.json.call_args_list if c.args[0]=='kbot-advice']
+    assert 'warranty details' in prompts[-1] and 'other one' in prompts[-1]
+
+
+def test_inferred_request_does_not_authorize_click(env, monkeypatch):
+    _, win, _, _, confirm, say = env
+    smart_task(env, monkeypatch, {'action':'click','x':200,'y':300})
+    confirm.return_value = False
+    assert 'Cancelled' in say('I am trying to get to the catalog')
+    assert confirm.call_args.args[1] == 'Use mouse once'
+    win.ui.SendInput.assert_not_called()
