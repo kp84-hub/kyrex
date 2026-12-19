@@ -738,3 +738,84 @@ def test_pair_requires_immediate_proposal_and_explicit_selection():
     proposal['content'] += ' or 3:00 PM'
     with pytest.raises(cal_writer.CalendarWriterError):
         cal_writer.proposed_pair('Add both events', [proposal])
+
+REQUEST = "Add an event to my calendar for Lily's Restaurant and Times Square."
+AGENDA = "**Tomorrow** · 1 event\n\n**Sunday, Dec 20**\n\n- 11:59 AM–1:59 PM — Flight to New York"
+DEC = datetime(2026, 12, 19, 18, 42)
+
+
+@pytest.mark.parametrize('answer,start,end', [
+    ('Yes, from 4:30 pm to 6 pm.', '20T16:30', '20T18:00'),
+    ('4:30pm for 90 minutes', '20T16:30', '20T18:00'),
+    ('Tomorrow at 5 PM for 2 hours', '20T17:00', '20T19:00'),
+    ('Monday from 5pm to 6pm', '21T17:00', '21T18:00'),
+])
+def test_agenda_conversation(answer, start, end):
+    with pytest.raises(cal_writer.CalendarClarification) as exc:
+        cal_writer.parse_create_request(REQUEST, previous_answer=AGENDA, now=DEC)
+    draft = exc.value.draft
+    assert 'Sunday, December 20' in str(exc.value)
+    assert draft['time'] is None and draft['date'] is None
+    assert cal_writer.create_reply(answer, draft)
+    intent = cal_writer.parse_create_request(answer, pending=draft, now=DEC)
+    assert intent == {'title': "Lily's Restaurant and Times Square",
+                      'start': '2026-12-' + start + ':00', 'end': '2026-12-' + end + ':00', 'all_day': False}
+
+
+def test_no_context_or_mismatched_day_requires_date():
+    for answer in (None, 'Tomorrow at 5pm', AGENDA.replace('20', '21')):
+        with pytest.raises(cal_writer.CalendarClarification) as exc:
+            cal_writer.parse_create_request(REQUEST, previous_answer=answer, now=DEC)
+        draft = exc.value.draft
+        assert draft['title'] == "Lily's Restaurant and Times Square"
+        assert 'suggested_date' not in draft
+        for text in ('yes', 'at 3 pm', 'tomorrow from 3pm to 5pm and invite Bob', 'cancel'):
+            assert not cal_writer.create_reply(text, draft)
+        with pytest.raises(cal_writer.CalendarClarification) as length:
+            cal_writer.parse_create_request('tomorrow at 4:30 PM', pending=draft, now=DEC)
+        assert length.value.draft['missing'] == 'duration'
+        assert cal_writer.parse_create_request('1 hour', pending=length.value.draft)['end'] == '2026-12-20T17:30:00'
+
+
+def test_explicit_calendar_wrapper_and_day():
+    intent = cal_writer.parse_create_request(
+        'Could you add an event to my calendar for Dinner tomorrow from 4pm to 6pm.', now=DEC)
+    assert intent['title'] == 'Dinner'
+    assert intent['start'] == '2026-12-20T16:00:00'
+    with pytest.raises(cal_writer.CalendarClarification) as exc:
+        cal_writer.parse_create_request('Add dinner tomorrow at 4:30 PM', now=DEC)
+    assert exc.value.draft['missing'] == 'duration'
+    assert exc.value.draft['title'] == 'dinner'
+
+
+def test_chat_after_agenda_preserves_title_until_review(calendar_handoff, monkeypatch):
+    store, conv, bot = calendar_handoff
+    bot['policy'] = serve.COORDINATOR_PRESET
+    conv.pop('calendar_create_draft', None)
+    conv['messages'] = [{'role': 'user', 'content': 'What is on my calendar tomorrow'},
+                        {'role': 'assistant', 'content': AGENDA}]
+    chat_service._write('alice', conv)
+    submitted = []
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return DEC.replace(tzinfo=tz)
+
+    async def submit(user, saved, target, text, cid, cancel, **kwargs):
+        submitted.append(kwargs['calendar_intent'])
+        yield {'type': 'status', 'status': 'complete', 'content': 'Review ready.'}
+
+    monkeypatch.setattr(cal_writer, 'datetime', Clock)
+    monkeypatch.setattr(chat_service, '_stream_writable_bot_task', submit)
+
+    async def turn(text):
+        return [frame async for frame in chat_service.stream_chat('alice', conv['conversation_id'], text)]
+
+    first = asyncio.run(turn(REQUEST))
+    assert 'Sunday, December 20' in first[-1]['content']
+    assert not submitted and not store.list_tasks()
+    assert asyncio.run(turn('Yes, from 4:30 pm to 6 pm.'))[-1]['content'] == 'Review ready.'
+    assert submitted == [{'title': "Lily's Restaurant and Times Square",
+                          'start': '2026-12-20T16:30:00', 'end': '2026-12-20T18:00:00', 'all_day': False}]
+    assert 'calendar_create_draft' not in chat_service.get_conversation('alice', conv['conversation_id'])
