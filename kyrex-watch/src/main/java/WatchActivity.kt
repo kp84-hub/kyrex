@@ -4,7 +4,11 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Color
+import android.content.res.ColorStateList
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import com.kyrex.voice.CloudVoice
 import android.os.*
 import android.speech.*
 import android.speech.tts.*
@@ -28,6 +32,10 @@ class WatchActivity : Activity() {
     private var pulse: ScheduledFuture<*>? = null
     private var mic: SpeechRecognizer? = null
     private var speaker: TextToSpeech? = null
+    private lateinit var dock: LinearLayout
+    private val player = ReplyPlayer()
+    private var engine: String? = null
+    private var configured = false
     private var ready = false
     private var continuous = true
     private var aloud = true
@@ -44,53 +52,120 @@ class WatchActivity : Activity() {
             setPadding(dp(23), dp(30), dp(23), dp(38))
         }
         scroll = ScrollView(this).apply { addView(page) }
-        setContentView(scroll)
+        continuous = getPreferences(MODE_PRIVATE).getBoolean("follow", true)
+        aloud = getPreferences(MODE_PRIVATE).getBoolean("aloud", true)
+        dock = LinearLayout(this).apply { gravity = Gravity.CENTER }
+        setContentView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(0xff092333.toInt(), 0xff020911.toInt(), 0xff000000.toInt()))
+            addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+            addView(dock, -1, -2)
+        })
         speaker = TextToSpeech(this) { status -> main.post { ready = status == TextToSpeech.SUCCESS } }
         speaker?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(id: String) {}
             override fun onError(id: String) { main.post { if (flow.current(id.toLong())) end("Read reply below") } }
-            override fun onDone(id: String) {
-                main.postDelayed({
-                    if (!visible || !flow.current(id.toLong())) return@postDelayed
-                    if (continuous) flow.follow(id.toLong())?.let { activeId = it; listen(it) } else end()
-                }, 450)
-            }
+            override fun onDone(id: String) { finished(id.toLong()) }
         })
     }
 
     private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
-    private fun screen(title: String) {
+    private fun shape(fill: Int, stroke: Int = 0) = GradientDrawable().apply {
+        cornerRadius = dp(48).toFloat()
+        setColor(fill)
+        if (stroke != 0) setStroke(dp(1), stroke)
+    }
+
+    private fun clear() {
         page.removeAllViews()
         scroll.scrollTo(0, 0)
-        page.addView(ImageView(this).apply {
-            setImageResource(R.drawable.kbot)
-            if (flow.stage == LISTENING) {
-                val pulse = android.view.animation.AlphaAnimation(1f, .45f)
-                pulse.duration = 650
-                pulse.repeatMode = android.view.animation.Animation.REVERSE
-                pulse.repeatCount = -1
-                startAnimation(pulse)
-            }
-        }, dp(40), dp(40))
-        label(title, true)
+        dock.removeAllViews()
+        page.setPadding(dp(20), dp(21), dp(20), dp(35))
     }
+
+    private fun header(title: String) {
+        val row = LinearLayout(this).apply { gravity = Gravity.CENTER }
+        row.addView(ImageView(this).apply { setImageResource(R.drawable.kbot) }, dp(24), dp(24))
+        row.addView(TextView(this).apply {
+            setPadding(dp(5), 0, 0, 0)
+            text = title
+            textSize = 13f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(0xff78e7ff.toInt())
+        })
+        page.addView(row, -1, -2)
+    }
+
+    private fun screen(title: String) {
+        clear()
+        if (title.length <= 16) header(title) else label(title, true)
+    }
+
     private fun label(value: String, accent: Boolean = false) {
         page.addView(TextView(this).apply {
             text = value
             gravity = Gravity.CENTER
-            textSize = if (accent) 16f else 14f
-            setTextColor(if (accent) 0xff68e4ff.toInt() else Color.WHITE)
-            setPadding(0, dp(4), 0, dp(4))
-        })
-    }
-    private fun button(name: String, action: () -> Unit) {
-        page.addView(Button(this).apply {
-            text = name
-            isAllCaps = false
-            minHeight = dp(48)
-            setOnClickListener { action() }
+            textSize = if (accent) 14f else 15f
+            setLineSpacing(dp(1).toFloat(), 1f)
+            setTextColor(if (accent) 0xff78e7ff.toInt() else 0xffeff6ff.toInt())
+            setPadding(0, dp(5), 0, dp(5))
         }, -1, -2)
     }
+
+    private fun pill(name: String, primary: Boolean = false, stop: Boolean = false, action: () -> Unit) =
+        Button(this).apply {
+            isAllCaps = false
+            text = name
+            textSize = 14f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = dp(48)
+            minimumHeight = dp(48)
+            setPadding(dp(4), 0, dp(4), 0)
+            setTextColor(when {
+                primary -> 0xff001f2d.toInt()
+                stop -> 0xffffc1bd.toInt()
+                else -> 0xffe0eeff.toInt()
+            })
+            val base = when {
+                primary -> shape(0xff64defa.toInt())
+                stop -> shape(0xff361e25.toInt(), 0xff68373e.toInt())
+                else -> shape(0xff152839.toInt(), 0xff243e51.toInt())
+            }
+            background = RippleDrawable(ColorStateList.valueOf(0x408abaff), base, null)
+            stateListAnimator = null
+            setOnClickListener { action() }
+        }
+
+    private fun button(name: String, action: () -> Unit) {
+        page.addView(pill(name, name in listOf("Send", "Pair", "Move here"), action = action),
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
+    }
+
+    private fun options() {
+        screen("Settings")
+        button(if (continuous) "Follow-ups on" else "Follow-ups off") {
+            continuous = !continuous
+            getPreferences(MODE_PRIVATE).edit().putBoolean("follow", continuous).apply()
+            options()
+        }
+        button(if (aloud) "Speaker on" else "Speaker off") {
+            aloud = !aloud
+            getPreferences(MODE_PRIVATE).edit().putBoolean("aloud", aloud).apply()
+            options()
+        }
+        label("Choose a reply voice in Chat → Connections → Voice.")
+        button("Unlink") {
+            screen("Forget this watch?")
+            label("Also revoke it in Connections.")
+            button("Forget") { account.forget(); reply = ""; home() }
+            button("Back") { options() }
+        }
+        button("Back") { home() }
+    }
+
     private fun input(h: String, pairing: Boolean = false) = EditText(this).apply {
         hint = h
         isSingleLine = true
@@ -151,29 +226,29 @@ class WatchActivity : Activity() {
             }
             return
         }
-        screen(note.ifBlank { "Kyrex Chat" })
-        button("Talk") {
+        screen("Kyrex")
+        if (note.isNotBlank()) label(note, true)
+        if (reply.isNotBlank()) label(reply)
+        val talk = pill("Talk", primary = true) {
             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
                 requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
             else connect(null)
         }
-        if (reply.isNotBlank()) label(reply)
-        button("Type") {
+        talk.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.mic, 0, 0, 0)
+        talk.setPadding(dp(18), 0, dp(30), 0)
+        talk.textSize = 17f
+        page.addView(talk, LinearLayout.LayoutParams(dp(120), dp(56)).apply { topMargin = dp(7) })
+        val row = LinearLayout(this)
+        row.addView(pill("Type") {
             screen("Ask Kyrex")
             val question = input("Message")
             button("Send") { question.text.toString().trim().takeIf { it.isNotBlank() }?.let { connect(it) } }
             button("Cancel") { home() }
-        }
-        button("Recent") { recent() }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(pill("Recent") { recent() }, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(5) })
+        page.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(7) })
         button("Review approval") { connect("review approval") }
-        button(if (continuous) "Follow-ups on" else "Follow-ups off") { continuous = !continuous; home() }
-        button(if (aloud) "Speaker on" else "Speaker off") { aloud = !aloud; home() }
-        button("Unlink") {
-            screen("Forget this watch?")
-            label("Also revoke it in Connections.")
-            button("Forget") { account.forget(); reply = ""; home() }
-            button("Back") { home() }
-        }
+        button("Settings") { options() }
     }
 
     private fun recent() {
@@ -201,7 +276,11 @@ class WatchActivity : Activity() {
 
     private fun busy(title: String) {
         screen(title)
-        button("Stop") { end(if (flow.stage == WAITING) "Stopped here. Check Recent." else "Stopped") }
+        page.setPadding(dp(19), dp(18), dp(19), dp(5))
+        val stop = pill("■  Stop", stop = true) {
+            end(if (flow.stage == WAITING) "Stopped here. Check Recent." else "Stopped")
+        }
+        dock.addView(stop, LinearLayout.LayoutParams(dp(92), -2).apply { bottomMargin = dp(12) })
     }
     private fun connect(typed: String?, move: Boolean = false) {
         if (!visible || flow.stage != IDLE) return
@@ -211,9 +290,9 @@ class WatchActivity : Activity() {
         reply = ""
         busy("Connecting…")
         pool.execute {
-            val active = if (move) null else runCatching {
-                account.watchSession().optJSONObject("active_device")?.optString("name")
-            }.getOrNull()
+            val session = runCatching { account.watchSession() }.getOrNull()
+            val settings = session?.optJSONObject("settings")
+            val active = if (move) null else session?.optJSONObject("active_device")?.optString("name")
             if (active != null) {
                 main.post {
                     if (!flow.current(id)) return@post
@@ -233,6 +312,8 @@ class WatchActivity : Activity() {
                     return@post
                 }
                 if (key == null) { end("Couldn’t connect. Check pairing and active voice."); return@post }
+                engine = settings?.optString("engine")
+                configured = settings?.optBoolean("speech_configured") == true
                 lease = key
                 pulse = pool.scheduleWithFixedDelay({
                     try { account.renew(key) } catch (_: Exception) {
@@ -296,13 +377,47 @@ class WatchActivity : Activity() {
                     main.postDelayed({ if (flow.current(id)) end("Review closed") }, 60000)
                     return@post
                 }
-                if (!spoken || !aloud || !ready) { end(); return@post }
-                busy("Kyrex")
-                label(reply)
-                if (speaker?.speak(reply, TextToSpeech.QUEUE_FLUSH, null, id.toString()) != TextToSpeech.SUCCESS) end()
-                main.postDelayed({ if (flow.current(id) && flow.stage == SPEAKING) end() }, 130000)
+                when (outputFor(spoken, aloud, engine, configured)) {
+                    Output.SILENT -> { end(); return@post }
+                    Output.UNAVAILABLE -> { end("Check Voice settings"); return@post }
+                    Output.SYSTEM -> {
+                        busy("Watch voice")
+                        label(reply)
+                        if (!ready || speaker?.speak(reply, TextToSpeech.QUEUE_FLUSH, null, id.toString()) != TextToSpeech.SUCCESS)
+                            end("Audio unavailable")
+                    }
+                    Output.SHARED -> {
+                        busy("Kyrex")
+                        label(reply)
+                        speakShared(id, answer, key)
+                    }
+                }
+                main.postDelayed({ if (flow.current(id) && flow.stage == SPEAKING) end() }, 180000)
             }
         }
+    }
+
+    private fun speakShared(id: Long, answer: String, key: String) {
+        pool.execute {
+            if (activeId != id) return@execute
+            val audio = runCatching { CloudVoice(applicationContext).render(answer, key) }.getOrNull()
+            main.post {
+                if (!visible || !flow.current(id) || lease != key) {
+                    audio?.delete()
+                } else if (audio == null) {
+                    end("Kyrex audio unavailable")
+                } else {
+                    player.play(audio, { finished(id) }, { end("Playback failed") })
+                }
+            }
+        }
+    }
+
+    private fun finished(id: Long) {
+        main.postDelayed({
+            if (!visible || !flow.current(id)) return@postDelayed
+            if (continuous) flow.follow(id)?.let { activeId = it; listen(it) } else end()
+        }, 450)
     }
 
     private fun release(key: String) {
@@ -316,6 +431,7 @@ class WatchActivity : Activity() {
         pulse = null
         mic?.destroy()
         mic = null
+        player.stop()
         speaker?.stop()
         scroll.keepScreenOn = false
         val old = lease

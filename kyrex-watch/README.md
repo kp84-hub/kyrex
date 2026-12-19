@@ -29,7 +29,7 @@ Private preview for Galaxy Watch8. The watch uses its normal internet connection
 - Long-press a tile and add Kyrex Chat from the tile picker. Tapping the tile opens the app without recording. If the watch face supports an app shortcut, select Kyrex Chat there.
 - **Unlink** forgets the encrypted local credential. Revoke the device separately in Connections, especially if the watch is lost.
 
-The watch uses Android speech recognition and text-to-speech. Audio handling depends on the configured system services. A missing speech service or muted speaker may require Type. Kyrex chat uses existing account services and normal usage charges. No background microphone, continuous sync, push service or on-watch model is bundled. Nearby speech can be recognized as a command. Use Type in noisy or shared spaces.
+Version 0.2 uses Android speech recognition. Each Talk session reads the shared reply voice under Connections → Voice. A shared voice sends reply text through Kyrex to your selected provider and can incur speech charges. Device voice uses Android speech. If shared audio fails, read the reply on screen. The app never silently substitutes watch speech. Select Settings on the watch to turn the speaker or follow-ups off. Typed questions remain silent. Audio handling depends on the configured system services. A missing speech service or muted speaker may require Type. Kyrex chat uses existing account services and normal usage charges. No background microphone, continuous sync, push service or on-watch model is bundled. Nearby speech can be recognized as a command. Use Type in noisy or shared spaces.
 
 ## Validation
 
