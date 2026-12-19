@@ -819,3 +819,19 @@ def test_chat_after_agenda_preserves_title_until_review(calendar_handoff, monkey
     assert submitted == [{'title': "Lily's Restaurant and Times Square",
                           'start': '2026-12-20T16:30:00', 'end': '2026-12-20T18:00:00', 'all_day': False}]
     assert 'calendar_create_draft' not in chat_service.get_conversation('alice', conv['conversation_id'])
+
+
+def test_calendar_agenda_padded_day_and_time_then_duration():
+    with pytest.raises(cal_writer.CalendarClarification) as exc:
+        cal_writer.parse_create_request('Please add an event to my calendar for Museum visit?',
+            previous_answer='**Tomorrow** · 2 events\n\n**Friday, Oct 02**\n\n- All day — Field trip',
+            now=datetime(2026, 10, 1, 15))
+    draft = exc.value.draft
+    assert draft['suggested_date'] == '2026-10-02'
+    assert draft['title'] == 'Museum visit'
+    assert not cal_writer.create_reply('yes', draft)
+    with pytest.raises(cal_writer.CalendarClarification) as length:
+        cal_writer.parse_create_request('at 2pm', pending=draft)
+    assert length.value.draft['missing'] == 'duration'
+    intent = cal_writer.parse_create_request('45 minutes', pending=length.value.draft)
+    assert intent['end'] == '2026-10-02T14:45:00'

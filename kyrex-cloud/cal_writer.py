@@ -361,7 +361,7 @@ def _agenda_day(answer, now):
     if heading:
         day = _request_date(heading[1], now)
         date = datetime.fromisoformat(day)
-        if lines[1] == f"{date:%A, %b} {date.day}":
+        if lines[1] in (date.strftime("%A, %b %d"), f"{date:%A, %b} {date.day}"):
             return day
     return None
 
@@ -579,7 +579,7 @@ def parse_create_request(text: str, *, now=None, pending=None, previous_answer=N
         r"(?:\s+(?:to|on|in)\s+(?:(?:my|the)\s+)?(?:google\s+)?calendar)?"
         r"\s+for\s+(?P<event>.+)$", raw, re.I)
     if wrapper and not re.match(_REQUEST_DATE + r"\b", wrapper["event"], re.I):
-        raw = "add " + wrapper["event"]
+        raw = "add " + wrapper["event"].removesuffix("?")
     # An inline event after this wrapper supplies its own facts. It must not
     # resolve "this" to an older selected email or become part of the title.
     raw = re.sub(
@@ -625,7 +625,7 @@ def parse_create_request(text: str, *, now=None, pending=None, previous_answer=N
             title = _request_title(title)
             # Do not hide an unsupported extra instruction in a partial title.
             if re.search(r"\b(?:on|at|for|invite|every|location|description)\b", title, re.I):
-                raise CalendarWriterError("I couldn't read one event with its date and time. Use 'add <title> on <date> from <start> to <end> at <location> for <purpose>'. Guests and recurrence are not supported for creation.")
+                raise CalendarWriterError("What should I call the event, and when should it start and end? I can add one event at a time without guests or recurrence.")
             draft = {"title":title, "date":_request_date(date, now) if date else None,
                      "time":_parse_time(clock) if clock else None,
                      "duration":int(amount) * (60 if unit.lower().startswith("h") else 1) if amount else None}
