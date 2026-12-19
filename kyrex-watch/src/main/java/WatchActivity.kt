@@ -91,11 +91,20 @@ class WatchActivity : Activity() {
             setOnClickListener { action() }
         }, -1, -2)
     }
-    private fun input(h: String, secret: Boolean = false) = EditText(this).apply {
+    private fun input(h: String, pairing: Boolean = false) = EditText(this).apply {
         hint = h
         isSingleLine = true
         isSaveEnabled = false
-        inputType = InputType.TYPE_CLASS_TEXT or (if (secret) InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_TEXT_VARIATION_URI)
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        if (pairing) {
+            importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO
+            imeOptions = android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+            filters = arrayOf(android.text.InputFilter.LengthFilter(32),
+                android.text.InputFilter { src, start, end, _, _, _ ->
+                    src.subSequence(start, end).toString().replace(Regex("[^a-zA-Z0-9_-]"), "")
+                })
+            transformationMethod = android.text.method.PasswordTransformationMethod.getInstance()
+        }
         page.addView(this, -1, -2)
     }
 
@@ -132,8 +141,8 @@ class WatchActivity : Activity() {
             button("Pair") {
                 val url = server.text.toString()
                 val token = code.text.toString().trim()
+                if (token.length != 32) { code.error = "Enter all 32 characters"; return@button }
                 code.text.clear()
-                if (token.isBlank()) return@button
                 screen("Linking…")
                 pool.execute {
                     val result = runCatching { account.pair(url, token) }
@@ -236,7 +245,7 @@ class WatchActivity : Activity() {
     }
 
     private fun listen(id: Long) {
-        if (!visible || !SpeechRecognizer.isRecognitionAvailable(this)) { end("Voice input unavailable. Tap Type."); return }
+        if (!visible || checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED || !SpeechRecognizer.isRecognitionAvailable(this)) { end("Voice input unavailable. Tap Type."); return }
         busy("Listening…")
         if (reply.isNotBlank()) label(reply)
         val recognizer = SpeechRecognizer.createSpeechRecognizer(this)

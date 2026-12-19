@@ -22,6 +22,12 @@ jobs:
         with:
           gradle-version: '8.11.1'
       - run: gradle -p kyrex-watch testDebugUnitTest assembleDebug lintDebug --stacktrace
+      - name: Show Android lint diagnostics
+        if: always()
+        run: |
+          if test -f kyrex-watch/build/reports/lint-results-debug.txt; then
+            cat kyrex-watch/build/reports/lint-results-debug.txt
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: kyrex-watch-debug
