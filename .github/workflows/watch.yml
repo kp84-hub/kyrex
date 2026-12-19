@@ -1,7 +1,7 @@
 name: Kyrex Watch
 on:
   pull_request:
-    paths: ['kyrex-watch/**', 'kyrex-voice-android/app/src/main/java/com/kyrex/voice/VoiceAccount.kt', '.github/workflows/watch.yml']
+    paths: ['kyrex-watch/**', 'kyrex-voice-android/app/src/main/java/com/kyrex/voice/CloudVoice.kt', 'kyrex-voice-android/app/src/main/java/com/kyrex/voice/VoiceAccount.kt', '.github/workflows/watch.yml']
   workflow_dispatch:
 permissions:
   contents: read

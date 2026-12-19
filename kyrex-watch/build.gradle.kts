@@ -5,6 +5,7 @@ plugins {
 
 val sharedAccount = tasks.register<Sync>("sharedAccount") {
     from("../kyrex-voice-android/app/src/main/java/com/kyrex/voice/VoiceAccount.kt")
+    from("../kyrex-voice-android/app/src/main/java/com/kyrex/voice/CloudVoice.kt")
     into(layout.buildDirectory.dir("generated/voice"))
 }
 android {
@@ -14,8 +15,8 @@ android {
         applicationId = "com.kyrex.watch"
         minSdk = 30
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = 2
+        versionName = "0.2"
     }
     sourceSets["main"].java.srcDir(layout.buildDirectory.dir("generated/voice"))
     compileOptions {
