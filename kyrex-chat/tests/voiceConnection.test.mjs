@@ -7,17 +7,20 @@ const div = document.body.appendChild(document.createElement('div'));
 const root = createRoot(div);
 const calls = [];
 let copied = '';
+let lastDevice;
 let paired = false;
 Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async value => { copied = value; } } });
 globalThis.fetch = async (url, options) => {
   calls.push([url, options.method]);
-  if (options.body) { const body = JSON.parse(options.body); assert.deepEqual(Object.keys(body).sort(), ['name', 'platform']); }
+  if (options.body) { const body = JSON.parse(options.body); lastDevice = body; assert.deepEqual(Object.keys(body).sort(), ['name', 'platform']); }
   return { ok: true, json: async () => url.endsWith('/connect')
     ? { pairing_code: 'voice-test-code', expires_at: Date.now() / 1000 + 600 } : { paired } };
 };
 const button = text => [...div.querySelectorAll('button')].find(item => item.textContent === text);
 await act(async () => root.render(React.createElement(VoiceConnection)));
 assert.deepEqual(calls, [['/api/connections/voice', 'GET']], 'opening setup never requests microphone, pairs or sends');
+await act(async () => button('Pair Galaxy Watch').click());
+assert.deepEqual(lastDevice, { platform: 'android', name: 'Galaxy Watch' });
 await act(async () => button('Pair voice phone').click());
 assert.equal(calls.at(-1)[0], '/api/connections/voice/connect');
 assert.match(div.textContent, /10 minutes/);

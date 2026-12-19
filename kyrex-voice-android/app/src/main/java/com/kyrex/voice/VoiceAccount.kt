@@ -111,6 +111,9 @@ class VoiceAccount(private val context: Context) {
         } finally { conn.disconnect() }
     }
     fun claim() = json("/api/voice/listen", JSONObject().put("name", "Android phone").put("takeover", true)).getString("lease")
+    fun watchSession() = json("/api/voice/session")
+    fun claimWatch(takeover: Boolean) = json("/api/voice/listen",
+        JSONObject().put("name", "Galaxy Watch").put("takeover", takeover)).getString("lease")
     fun renew(lease: String) { json("/api/voice/heartbeat", JSONObject(), lease) }
     fun release(lease: String) { json("/api/voice/stop", JSONObject(), lease) }
     fun settings() = json("/api/voice/settings")

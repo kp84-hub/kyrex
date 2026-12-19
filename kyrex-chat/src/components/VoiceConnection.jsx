@@ -140,6 +140,7 @@ export default function VoiceConnection({ androidIntegrated = false }) {
       <p>For listening with the phone locked or browser closed, pair the Android or Windows companion.</p>
       <button className="connection-btn" disabled={busy} onClick={() => act('/connect', { platform: 'android', name: 'Android phone' }, true)}>Pair voice phone</button>
     </>}
+    <button className="connection-btn" disabled={busy} onClick={() => act('/connect', { platform: 'android', name: 'Galaxy Watch' }, true)}>Pair Galaxy Watch</button>
     <button className="connection-btn" disabled={busy} onClick={() => act('/connect', { platform: 'windows', name: 'Windows PC' }, true)}>Pair Windows PC</button>
     {(view.paired || code) && <button className="connection-btn secondary" disabled={busy} onClick={() => act('/disconnect')}>Disconnect all voice devices</button>}
     {(view.devices || []).map(device => <div className="voice-device" key={device.id}><span>{device.name}</span>

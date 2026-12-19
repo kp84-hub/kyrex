@@ -1,0 +1,35 @@
+name: Kyrex Watch
+on:
+  pull_request:
+    paths: ['kyrex-watch/**', 'kyrex-voice-android/app/src/main/java/com/kyrex/voice/VoiceAccount.kt', '.github/workflows/watch.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - run: gradle -p kyrex-watch testDebugUnitTest assembleDebug lintDebug --stacktrace
+      - name: Show Android lint diagnostics
+        if: always()
+        run: |
+          if test -f kyrex-watch/build/reports/lint-results-debug.txt; then
+            cat kyrex-watch/build/reports/lint-results-debug.txt
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kyrex-watch-debug
+          path: kyrex-watch/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
