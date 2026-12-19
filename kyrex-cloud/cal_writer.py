@@ -615,9 +615,12 @@ def parse_create_request(text: str, *, now=None, pending=None, previous_answer=N
         natural = _natural_timed_request(raw, now=now)
         if natural is not None:
             return natural
+        # Ambiguous booking/scheduling turns use their own destination
+        # resolver until the owner chooses Calendar. Preserve its title.
+        day_prefix = r"(?:on\s+)?" if re.match(r"(?:add|create)\s", raw, re.I) else r"on\s+"
         partial = re.fullmatch(
             r"(?:create|add|schedule|book)\s+(.+?)"
-            r"(?:\s+(?:on\s+)?(" + _REQUEST_DATE + r"))?"
+            r"(?:\s+" + day_prefix + r"(" + _REQUEST_DATE + r"))?"
             r"(?:\s+at\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm)?))?"
             r"(?:\s+for\s+(\d+)\s*(minutes?|mins?|hours?|hrs?))?[.]?", raw, re.I)
         if partial:
