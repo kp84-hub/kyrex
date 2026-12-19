@@ -311,7 +311,26 @@ Voice, taxes, payment fees and other Kyrex services are separate. Set limits
 with the provider for a hard billing ceiling. Price changes, tokenization
 and provider reporting can affect actual charges.
 
+### Talking over browser playback
+
+With PC actions enabled, say “Turn on video mode” before playing a video.
+Kbot checks active browser audio sessions on the default Windows output
+every three seconds and reduces their volume to 18% of the previous level.
+This affects other tabs and browser calls too. Say “Turn off video mode”
+or stop PC Control to restore unchanged levels. Manual mixer changes take
+priority. If the process is force-killed, check the Windows volume mixer.
+
+This uses Windows volume controls and a microphone level threshold. It
+does not record system audio or isolate speakers. Loud playback can still
+trigger transcription or actions. Use headphones if needed.
+
 ### Multi-step Smart vision tasks
+
+Smart vision can send unfamiliar utterances with the approved window to
+the configured guide, consuming vision budget. For example, say “I am
+trying to get to the warranty details”, then “How about the other one?”
+Inferred requests require review for clicks and search entry. Only
+spoken goals carry forward. Stop vision before private conversations.
 
 With the intended window in front, start Smart vision with Groq and approve
 that window. Try “Find a video about AI agents, play it and put it in full

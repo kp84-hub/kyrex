@@ -22,17 +22,28 @@ def route(phrase, steps, turn, memory):
         return steps
     if not phrase.isprintable() or len(phrase) > 350 or NEGATIVE.search(phrase):
         return steps
-    if memory and memory[0] is watch and time.monotonic() < memory[2] and FOLLOW.fullmatch(phrase):
-        turn.reference = memory[1]
-        return [Action('goal', phrase)]
-    # Preserve destinations, literal dictation and complete deterministic plans.
-    if steps and (len(steps) > 1 or steps[0].kind not in ('click','point','app','navigate','look')):
+    # Exact OS commands, approvals, dictation and remembered pointer
+    # targets have stricter semantics than an inferred visual objective.
+    if steps and (len(steps) > 1 or steps[0].kind not in ('click','point','app','navigate','look','goal')):
         return steps
+    related = (memory and memory[0] is watch and time.monotonic() < memory[2])
+    if related and (FOLLOW.fullmatch(phrase) or re.search(
+            r"\b(?:it|that|those|there|them|instead|other|same|previous|second|third|last one|next one)\b", phrase)):
+        turn.reference = memory[1]
+        if not steps or steps[0].kind in ('goal','navigate','app'):
+            return [Action('goal', phrase)]
     if re.search(r'\b(?:and then|then|and|followed by)\s+(?:open|play|put|make|click|select|find|show|read|switch|go|turn|choose)\b', phrase):
         return [Action('goal', phrase)]
-    if not steps and re.match(r"(?:i(?:'d| would) like to|i want to|help me|play|watch|put|make|pick|choose|browse|use|bring up|show|switch to|turn on|expand|sort|filter|look up|read|navigate|find|locate|search|select|click|go to)\b", phrase):
-        return [Action('goal', phrase)]
-    return steps
+    if steps:
+        return steps
+    if re.search(r"\b(?:password|passcode|secret|pin|token|dictate|type|write|press|delete|pay|purchase|send|submit|install|download|cmd|powershell)\b", phrase):
+        return []
+    if len(phrase.split()) < 2 or phrase in ('thank you', 'thanks kbot', 'all good', 'never mind'):
+        return []
+    # Let the guide infer the next step for unfamiliar phrasing. It can
+    # inspect and suggest movement, but cannot silently authorize a click.
+    turn.inferred = True
+    return [Action('goal', phrase)]
 
 
 @dataclass

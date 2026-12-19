@@ -153,7 +153,8 @@ def main():
     if sys.argv[1:] == ['--self-test']:
         import sounddevice, comtypes
         from windows_capture import WindowsCapture
-        assert callable(WindowsCapture)
+        from pycaw.utils import AudioUtilities
+        assert callable(WindowsCapture) and callable(AudioUtilities.GetAllSessions)
         assert spotter().create_stream() is not None
         startup_check()
         check_pipe()
