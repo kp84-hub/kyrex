@@ -5,7 +5,7 @@ import { spokenText, speechChunks } from './voiceText.js';
 import { VoiceScreenLock } from './voiceScreenLock.js';
 export { spokenText, speechChunks } from './voiceText.js';
 
-export async function voiceReply(response, onApproval = () => {}, onProgress = () => {}) {
+export async function voiceReply(response, onApproval = () => {}, onProgress = () => {}, onDelegation = () => {}) {
   const reader = response.body.getReader(), decoder = new TextDecoder();
   let buffer = '', reply = null;
   try {
@@ -17,6 +17,9 @@ export async function voiceReply(response, onApproval = () => {}, onProgress = (
         const line = buffer.slice(0, end).replace(/\r$/, ''); buffer = buffer.slice(end + 1);
         if (!line.startsWith('data: ')) continue;
         const event = JSON.parse(line.slice(6));
+        if (event.type === 'delegation' && event.delegation?.delegation_id) {
+          onDelegation(event.delegation.delegation_id);
+        }
         if (event.type === 'done') {
           if (event.voice_approval === true) onApproval();
           // Begin preparing audio once the server has sent its terminal result.
@@ -51,6 +54,8 @@ export class VoiceClient {
     this.turnGeneration = 0;
     this.results = [];
     this.seenResults = new Set();
+    this.voiceTasks = new Set();
+    this.reviewAlerts = new Set();
     this.lastLevelAt = -Infinity;
     this.screenLock = screenLock;
   }
@@ -66,14 +71,28 @@ export class VoiceClient {
     this.resultController?.abort();
     if (this.resultController) this.stopPlayback();
   }
-  queueResults(cid, rows) {
+  queueResults(cid, rows, tasks = []) {
     if (!this.lease || cid !== this.cid || !this.hasVoiceTurn) return;
+    // Only notify for a delegation observed on this voice lease. Never
+    // synthesize approval tokens or treat a notification as a review.
+    const pending = new Set(tasks.filter(task => task.status === 'awaiting_approval'
+      && task.approval?.tier === 2 && this.voiceTasks.has(task.delegation_id))
+      .map(task => task.delegation_id));
+    this.results = this.results.filter(item => !item.review || pending.has(item.review));
+    for (const id of this.reviewAlerts) if (!pending.has(id)) this.reviewAlerts.delete(id);
+    for (const id of pending) {
+      if (this.reviewAlerts.has(id)) continue;
+      this.reviewAlerts.add(id);
+      if (!this.waitingApproval) this.results.push({ review: id,
+        text: 'A background task needs your approval. Say “review approval” or open Chat for details.' });
+    }
     for (const row of rows) {
       const id = row.delegation_id;
       if (!id || this.seenResults.has(id) || !row.message?.trim()) continue;
       this.seenResults.add(id);
       // Use the host's user-facing notice, never a raw task summary.
-      this.results.push(spokenText(row.message));
+      this.voiceTasks.delete(id);
+      this.results.push({ text: spokenText(row.message) });
     }
     this.scheduleResult();
   }
@@ -94,7 +113,7 @@ export class VoiceClient {
     const current = () => generation === this.generation && turn === this.turnGeneration;
     const controller = new AbortController();
     this.turnAbort = this.resultController = controller;
-    const text = this.results.shift();
+    const { text } = this.results.shift();
     this.state('synthesizing');
     try {
       await this.playSpeech("I have an update. " + text,
@@ -327,7 +346,7 @@ export class VoiceClient {
       if (!active() || controller.signal.aborted) return;
       requestId = crypto.randomUUID().replaceAll('-', ''); this.turnRequestId = requestId; this.chatRunning = true;
       this.chatResponse = this.request('chat', { signal: controller.signal,
-        body: JSON.stringify({ message: text, request_id: requestId,
+        body: JSON.stringify({ message: text, request_id: requestId, background_reviews: true,
           ...(deviceLocation ? { device_location: deviceLocation } : {}) }), headers: { 'Content-Type': 'application/json' } });
       this.state('working', { transcript: text, progress: '' });
       this.armWake();
@@ -343,7 +362,7 @@ export class VoiceClient {
           update.done = this.playSpeech(speech, () => active() && !signal.aborted, signal, {
             commentary: true, onStart: () => { update.playing = true; },
           }).catch(() => {}).finally(() => { if (commentary === update) commentary = null; });
-        });
+        }, id => { if (active()) this.voiceTasks.add(id); });
       } finally {
         // Speech for a stale update cannot delay a ready answer. If it is
         // already playing, finish that sentence while preparing final audio.
@@ -422,6 +441,8 @@ export class VoiceClient {
   async stop() {
     this.clearResults();
     this.seenResults.clear();
+    this.voiceTasks.clear();
+    this.reviewAlerts.clear();
     this.hasVoiceTurn = false;
     this.waitingApproval = false;
     this.screenLock.setActive(false);
