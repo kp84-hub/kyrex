@@ -123,3 +123,27 @@ await lateResume.client.stop(); lateResume.release(); await resuming;
 assert.equal(lateResume.client.phase, 'stopped'); assert.equal(lateResume.resumes, 0);
 assert.equal(lateResume.micStarts, 1, 'A late renewal cannot reopen audio after Stop');
 console.log('Continuous wake, silence, same-lease audio resume, switched device and Stop fencing: passed');
+
+{
+  const voice = new VoiceClient({ fetcher, clientId: 'relay-test' });
+  Object.assign(voice, { lease: 'active', cid: 'voice-a', hasVoiceTurn: true, phase: 'recording' });
+  const spoken = [];
+  voice.playSpeech = async text => spoken.push(text);
+  voice.afterReply = () => voice.state('followup');
+  const rows = [{ delegation_id: 'task', message: 'Browser Bot found a table.', summary: 'private' }];
+  voice.queueResults('voice-b', rows);
+  assert.equal(voice.results.length, 0);
+  voice.queueResults('voice-a', rows);
+  voice.queueResults('voice-a', rows);
+  await voice.readResult();
+  assert.equal(spoken.length, 0);
+  voice.state('followup');
+  await voice.readResult();
+  assert.deepEqual(spoken, ['I have an update. Browser Bot found a table.']);
+  assert.equal(voice.phase, 'followup');
+  voice.queueResults('voice-a', rows);
+  assert.equal(voice.results.length, 0);
+  voice.lease = '';
+  await voice.stop();
+  assert.equal(voice.hasVoiceTurn, false);
+}
