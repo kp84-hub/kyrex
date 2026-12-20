@@ -453,6 +453,21 @@ def _review_excerpt(report):
     return "**Developer review**\n\n> " + finding.replace('\n', '\n> ') + limit
 
 
+def _calendar_failure_reply(result):
+    # Only relay fixed diagnostics. Provider errors may include private data.
+    reasons = {
+        "location": "I found two possible locations. Which one should I use? No event was submitted.",
+        "details": "I couldn't identify one event. Please confirm the title, date and time. No event was submitted.",
+        "policy": "The Calendar Bot's policy blocked this request before submission.",
+        "approval": "Calendar creation wasn't approved. No event was submitted.",
+        "unconfirmed": "I couldn't confirm the calendar write. Check the destination calendar before retrying.",
+    }
+    code = result.get("calendar_failure")
+    if result.get("errors") == ["Use one event location and one date/time range."]:
+        return "I couldn't separate the location and time range. No event was submitted. Please clarify those details."
+    return reasons.get(code) if isinstance(code, str) else None
+
+
 def present_delegation(chat, store, task, rec, result):
     """Save the specialist report and present it once inside the existing task.
 
@@ -492,6 +507,11 @@ def present_delegation(chat, store, task, rec, result):
     if store.is_cancel_requested(task['task_id']):
         result['coordinator_reply'] = "I've kept the task result in the specialist's chat."
         return result
+    if task.get('executor_prefix') == 'cal_write' and current_task['status'] == 'failed':
+        reason = _calendar_failure_reply(result)
+        if reason:
+            result['coordinator_reply'] = reason
+            return result
     if task.get('executor_prefix') in {'developer', 'repo'}:
         from developer_requests import action, task_status
         if action(anchor['content']) == 'prepare':

@@ -246,6 +246,15 @@ def create_candidate(text):
     return True
 
 
+class CalendarLocationConflict(CalendarWriterError):
+    def __init__(self):
+        super().__init__("I found two possible locations. Which one should I use? No event was submitted.")
+
+
+def _venue_words(value):
+    return re.findall(r"\w+", value.casefold().replace("’", "").replace("'", ""))
+
+
 def _natural_timed_request(raw, *, now=None):
     """Accept one complete date/range in common orders, retaining event details.
 
@@ -268,14 +277,14 @@ def _natural_timed_request(raw, *, now=None):
         return None
     title = _request_title(match["title"])
     details = (match.groupdict().get("details") or "").strip().rstrip(".")
-    # Unquoted 'at <place> for <purpose>' is explicit owner-provided metadata.
-    # Quoted names such as "Breakfast at Tiffany's" remain intact.
-    if not re.search(r'["“”]', match["title"]):
-        place = re.fullmatch(r"(.+?)\s+at\s+(.+)", title, re.I)
-        if place:
-            if details:
-                raise CalendarWriterError("Use one event location and one date/time range.")
-            title, details = place[1], "at " + place[2]
+    # An explicit location after the range leaves the title intact.
+    # Otherwise "at" in an unquoted title can supply the venue.
+    inline = None if re.search(r'["“”]', match["title"]) else re.fullmatch(
+        r"(.+?)\s+at\s+(.+)", title, re.I)
+    if inline and (not details or re.match(r"for\s+", details, re.I)):
+        title = inline[1]
+        details = ("at " + inline[2] + " " + details).strip()
+        inline = None
     metadata = {}
     if details:
         place = re.fullmatch(r"at\s+(.+?)(?:\s+for\s+(.+))?", details, re.I)
@@ -288,6 +297,26 @@ def _natural_timed_request(raw, *, now=None):
             metadata["description"] = purpose[1]
         else:
             raise CalendarWriterError("I could not read the details after the time. Use 'at <location> for <purpose>'.")
+    location = metadata.get("location", "")
+    if inline and location:
+        # Allow a repeated venue with a more specific address. Keep both
+        # strings verbatim for the owner to inspect on the approval card.
+        a, b = sorted((_venue_words(inline[2]), _venue_words(location)), key=len)
+        # A title may add a category to the name while the location adds
+        # a neighborhood (e.g. "Orchid Cafe" and "Orchid in Midtown").
+        venue = re.split(r"\s+in\s+|,", location, maxsplit=1, flags=re.I)[0]
+        words = _venue_words(venue)
+        named = _venue_words(inline[2])
+        same_name = bool(words and named[:len(words)] == words
+                         and named[len(words):] in (["restaurant"], ["cafe"], ["hotel"], ["theater"]))
+        if not a or (b[:len(a)] != a and not same_name):
+            raise CalendarLocationConflict()
+    if re.search(r"\s+at\s+", location, re.I):
+        raise CalendarLocationConflict()
+    if re.search(r"\b\d{1,2}(?::\d{2})?\s*(?:am|pm)?\s*(?:to|[–-])\s*"
+                 r"\d{1,2}(?::\d{2}\s*(?:am|pm)?|\s*(?:am|pm))\b",
+                 " ".join([title, *metadata.values()]), re.I):
+        raise CalendarWriterError("Which single time range should I use for this event?")
     facts = " ".join([title, *metadata.values()])
     extra_date = re.search(_EXPLICIT_REQUEST_DATE, facts, re.I) or re.search(
         r"\b(?:on|and)\s+(?:today|tomorrow|(?:next\s+)?" + _WEEKDAY + r")\b", facts, re.I)
