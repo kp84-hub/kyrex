@@ -114,6 +114,7 @@ export default function App() {
   useEffect(() => {
     let cancelled = false;
     let timer = null;
+    let retries = 0;
 
     const load = async () => {
       if (!activeId) {
@@ -123,8 +124,9 @@ export default function App() {
       try {
         const { delegations: rows, relayed } = await fetchDelegations(activeId);
         if (cancelled) return;
+        retries = 0;
         setDelegations(rows);
-        if (relayed?.length) voiceRelay.current?.(activeId, relayed);
+        voiceRelay.current?.(activeId, relayed || [], rows);
         const newThreads = rows.filter(d => d.target_conversation_id
           && !knownTargetThreads.current.has(d.target_conversation_id));
         if (newThreads.length) {
@@ -144,7 +146,8 @@ export default function App() {
           timer = setTimeout(load, 2500);
         }
       } catch {
-        if (!cancelled) setDelegations([]);
+        if (!cancelled && retries++ < 2) timer = setTimeout(load, retries * 2500);
+        else if (!cancelled) setDelegations([]);
       }
     };
 
