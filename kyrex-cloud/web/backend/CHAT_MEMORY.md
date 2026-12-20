@@ -31,3 +31,35 @@ ordinary or The Overwatcher turn. A Firestore read outage does not stop unrelate
 Gmail, Bot, or chat turns. Failed explicit memory operations are surfaced to the
 user. Deleting a chat transcript does not delete these user-owned memories;
 the explicit forget command deletes individual facts.
+
+## Optional Overwatcher continuity
+
+In Chat privacy, enable sharing saved memories and **Recall earlier Overwatcher chats**.
+This independent server-side index does not require Firestore credentials. The
+same signed-in owner and coordinator can pick up a discussion across devices.
+Use a new thread with that coordinator and ask about a distinctive earlier
+topic to test it. Ordinary chats, workspaces and other owners cannot use this
+recall path. Normal recent dialogue is independent of this preference.
+
+On each eligible engine request the server derives notes from up to 800 prior
+timeline messages, including chats predating opt-in. No close event is required.
+Only complete exchanges from the same thread are paired. Recognizable secrets,
+memory commands, approval language and certain evidence are skipped on a
+best-effort basis. Excerpts can contain personal details. They are untrusted
+historical data, never permission to act. A new turn can add at most 3,000
+characters to the provider request. There are no separate model or embedding calls.
+
+Under KYREX_DATA_DIR/chat_continuity/<owner hash>/<bot hash>/ the disposable files are
+
+- CONTEXT.md with four recent eligible exchanges
+- daily/ and projects/ with dated and thread-grouped excerpts
+- TASKS.md with active status snapshots for up to three recent threads, without task text
+- MEMORY.md pointing to the existing explicit memory controls
+- search.sqlite for keyword ranking with FTS5, falling back to recency if unavailable
+
+The Markdown is generated, so manual edits will be overwritten. Correct durable
+facts through the existing forget and remember commands. Delete the source
+chat to remove transcript material. Deleting a chat clears the owner's derived
+cache and the next eligible request rebuilds it from surviving chats. Turning
+either switch off clears the cache and prevents regeneration until opted in
+again. Source JSON and Firestore facts have their own deletion controls.

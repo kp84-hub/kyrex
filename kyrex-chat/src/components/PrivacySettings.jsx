@@ -11,11 +11,10 @@ export default function PrivacySettings() {
       .catch((err) => { if (active) setError(err.message); });
     return () => { active = false; };
   }, []);
-  const changeMemory = async (event) => {
-    const share_saved_memory = event.target.checked;
+  const save = async (preferences) => {
     setSaving(true);
     setError('');
-    try { setSettings(await saveChatPrivacy({ share_saved_memory })); }
+    try { setSettings(await saveChatPrivacy(preferences)); }
     catch (err) { setError(err.message); }
     finally { setSaving(false); }
   };
@@ -27,10 +26,19 @@ export default function PrivacySettings() {
       <p>Filtering is best effort. Medical, legal, work, and other private details can still be present in an excerpt.</p>
       <label>
         <input type="checkbox" checked={settings?.share_saved_memory ?? false}
-          disabled={!settings || saving} onChange={changeMemory} />
+          disabled={!settings || saving} onChange={e => save({ share_saved_memory: e.target.checked })} />
         Share saved memories with models
       </label>
       <p>Turning this off stops adding saved memories to future requests. Memories stay saved; details already in this chat remain part of its history.</p>
+      <label>
+        <input type="checkbox" checked={settings?.chat_continuity ?? false}
+          disabled={!settings?.share_saved_memory || saving}
+          onChange={e => save({ share_saved_memory: true, chat_continuity: e.target.checked })} />
+        Recall earlier Overwatcher chats
+      </label>
+      <p>Include excerpts from earlier chats with the same coordinator in model requests.
+        Turning either switch off deletes the extra notes and search index. Original chats
+        and normal recent history remain. Turning recall back on rebuilds from existing chats.</p>
       <p>Chat history is stored on your Kyrex server. Provider retention and training depend on your selected model.</p>
       {saving && <span role="status">Saving…</span>}
       {error && <div className="message-error" role="alert">{error}</div>}

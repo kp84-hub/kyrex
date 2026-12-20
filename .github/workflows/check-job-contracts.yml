@@ -199,6 +199,7 @@ jobs:
           python -m pytest --confcutdir=kyrex-cloud/web/backend -q
           kyrex_engine/tests/test_provider_privacy.py
           kyrex-cloud/web/backend/test_chat_privacy.py
+          kyrex-cloud/web/backend/test_chat_continuity.py
           kyrex-cloud/web/backend/test_gmail_inline_result_bridge.py
       - name: Check OpenCode protocols and signed Gemini tool history
         run: >-

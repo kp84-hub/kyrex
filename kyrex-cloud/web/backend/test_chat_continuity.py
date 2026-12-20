@@ -1,0 +1,78 @@
+import pytest
+
+import chat_continuity as recall
+import chat_privacy as privacy
+
+
+@pytest.fixture(autouse=True)
+def isolated(tmp_path, monkeypatch):
+    monkeypatch.setenv("KYREX_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(privacy, "data_dir", lambda: tmp_path)
+
+
+def enable(user="alice"):
+    privacy.save_settings(user, {"share_saved_memory": True, "chat_continuity": True})
+
+
+def pair(question, answer="ok", cid="a", **extra):
+    return [dict(role=role, content=text, source_conversation_id=cid,
+                 created_at="2026-01-01T12:00:00Z", **extra)
+            for role, text in [("user", question), ("assistant", answer)]]
+
+
+def read(messages, user="alice", bot="coordinator", exists=True):
+    return recall.context(user, bot, 'Which telescope? " OR *', messages,
+                          lambda *_: {"status": "running", "text": "hidden payload"},
+                          lambda *_: exists)
+
+
+def test_opt_in_and_revocation(tmp_path):
+    history = pair("telescope")
+    assert not read(history)
+    assert not list(tmp_path.rglob("*.sqlite"))
+    enable()
+    assert "telescope" in read(history)
+    assert not read(history, user="bob")
+    privacy.save_settings("alice", {"share_saved_memory": False})
+    assert not list(tmp_path.rglob("*.md"))
+    assert not list(tmp_path.rglob("*.sqlite"))
+    privacy.save_settings("alice", {"share_saved_memory": True})
+    assert not read(history)
+    with pytest.raises(ValueError):
+        privacy.save_settings("alice", {"share_saved_memory": True, "chat_continuity": 1})
+
+
+def test_older_topic_and_fresh_handoff(tmp_path):
+    enable()
+    history = pair("telescope", "choose the brass one")
+    for i in range(24):
+        history += pair(f"turn {i}", "other words " * 35, cid="b")
+    result = read(history)
+    assert "turn 23" in result and "brass" in result
+    assert "hidden payload" not in result and "running" in result
+    assert len(result) <= recall.BUDGET
+    assert read(history) == result
+    assert "brass" not in read(history[2:], bot="different")
+    assert len(list(tmp_path.rglob("CONTEXT.md"))) == 2
+    assert "brass" not in read(history[2:])
+    assert not read(history, exists=False)
+    assert not any("brass" in p.read_text() for p in tmp_path.rglob("*.md"))
+
+
+@pytest.mark.parametrize("history", [
+    pair("remember that", "private"), pair("approval", "private", approval=True),
+    pair("approve", "private"), pair("private", model_content="safe"),
+    pair("private", "login code 123456"), pair("private", image_ids=["x"]),
+    pair("private")[:1] + pair("other", cid="b")[1:]])
+def test_sensitive_or_incomplete(tmp_path, history):
+    enable()
+    assert "private" not in read(history)
+    assert not any("private" in p.read_text() for p in tmp_path.rglob("*.md"))
+
+
+def test_no_fts(monkeypatch):
+    enable()
+    def missing(*args, **kwargs):
+        raise recall.sqlite3.OperationalError()
+    monkeypatch.setattr(recall.sqlite3, "connect", missing)
+    assert "recent" in read(pair("recent"))
