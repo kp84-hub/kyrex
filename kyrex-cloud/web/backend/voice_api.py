@@ -465,7 +465,9 @@ async def _voice_turn(request, data, screenshot, identity):
                     complete = True
                     if screenshot is None and delegated and frame['status'] == 'complete':
                         row = await voice_approval.find(chat_service._task_store(), user, cid, cancel_event,
-                                                        turn=f'turn-{request_id}-user')
+                                                        turn=f'turn-{request_id}-user',
+                                                        wait=not (client.startswith('browser:') and
+                                                                  data.get('background_reviews') is True))
                         if row:
                             frame = voice_approval.prompt(devices, user, cid, secret, request_id, row)
                     if frame['status'] == 'complete' and not frame.get('voice_approval'):
