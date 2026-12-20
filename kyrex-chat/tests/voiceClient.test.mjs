@@ -161,3 +161,21 @@ console.log('Continuous wake, silence, same-lease audio resume, switched device 
   await voice.stop();
   assert.equal(voice.hasVoiceTurn, false);
 }
+
+{
+  const client = new VoiceClient({ clientId: 'late-review' });
+  Object.assign(client, { lease: 'live', cid: 'voice', hasVoiceTurn: true, phase: 'recording' });
+  const task = { delegation_id: 'a', status: 'awaiting_approval', approval: { tier: 2, detail: 'private' } };
+  client.queueResults('voice', [], [task]);
+  assert.equal(client.results.length, 0);
+  const stream = new Response('data: {"type":"delegation","delegation":{"delegation_id":"a"}}\n'
+    + 'data: {"type":"done","content":"Working on it."}\n');
+  await voiceReply(stream, undefined, undefined, id => client.voiceTasks.add(id));
+  client.queueResults('voice', [], [task]);
+  client.queueResults('voice', [], [task]);
+  assert.equal(client.results.length, 1);
+  assert.match(client.results[0].text, /review approval/);
+  assert.doesNotMatch(client.results[0].text, /private/);
+  client.queueResults('voice', [], [{ ...task, status: 'running' }]);
+  assert.equal(client.results.length, 0);
+}
