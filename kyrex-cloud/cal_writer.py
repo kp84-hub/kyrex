@@ -321,9 +321,56 @@ def _natural_all_day_request(raw, *, now=None):
     return build_intent(title, _request_date(match['date'], now), None, None, all_day=True)
 
 
+_CLOCK_REPLY = r"\d{1,2}(?::\d{2})?\s*(?:am|pm)?"
+_SCHEDULE_REPLY = re.compile(
+    r"(?:(?:on\s+)?(?P<day>" + _REQUEST_DATE + r")|(?P<yes>yes|yeah|yep))"
+    r"(?:,?\s+|$)", re.I)
+_TIME_REPLY = re.compile(
+    r"(?:at\s+|from\s+)?(?P<start>" + _CLOCK_REPLY + r")"
+    r"(?:\s*(?:to|[-–])\s*(?P<end>" + _CLOCK_REPLY + r")"
+    r"|\s+for\s+(?P<count>\d{1,4})\s*(?P<unit>minutes?|mins?|hours?|hrs?))?", re.I)
+
+
+def _schedule_reply(text, draft):
+    """Only accept whole replies supplying missing facts, never an unrelated turn."""
+    if draft.get("missing") not in ("time", "date") or draft.get("time"):
+        return None
+    raw = str(text or "").strip().rstrip(".!?")
+    prefix = _SCHEDULE_REPLY.match(raw)
+    day = None
+    if prefix:
+        if prefix["yes"] and not draft.get("suggested_date"):
+            return None
+        day = prefix["day"] or draft["suggested_date"]
+        raw = raw[prefix.end():]
+    if not day and not draft.get("date") and not draft.get("suggested_date"):
+        return None
+    when = _TIME_REPLY.fullmatch(raw)
+    if when or raw.lower() in ("all day", "all-day"):
+        return day or draft.get("date") or draft["suggested_date"], when
+    return None
+
+
+def _agenda_day(answer, now):
+    # Suggest only the day of a matching recent agenda. Never import event
+    # names, instructions or an unrelated appointment's time from its body.
+    lines = [line.strip(" *#\t") for line in str(answer or "")[:200].splitlines() if line.strip()]
+    if len(lines) < 2:
+        return None
+    heading = re.fullmatch(r"(Today|Tomorrow)\s*·\s*\d+\s+events?", lines[0].replace("*", ""), re.I)
+    if heading:
+        day = _request_date(heading[1], now)
+        date = datetime.fromisoformat(day)
+        if lines[1] in (date.strftime("%A, %b %d"), f"{date:%A, %b} {date.day}"):
+            return day
+    return None
+
+
 def create_reply(text, draft):
     if not isinstance(draft, dict):
         return False
+    if _schedule_reply(text, draft):
+        return True
     missing = draft.get("missing", "duration")
     patterns = {
         "date":r"(?:on\s+)?" + _REQUEST_DATE,
@@ -337,6 +384,10 @@ def _finish_create_draft(draft):
     title = draft.get("title") or "this event"
     if not draft.get("date"):
         missing, question = "date", f"What date should I use for “{title}”?"
+        if draft.get("suggested_date"):
+            day = datetime.fromisoformat(draft["suggested_date"])
+            question = (f'Is “{title}” for {day:%A, %B} {day.day}? '
+                        'What time should it start and end? You can give a different date too.')
     elif not draft.get("time") and not draft.get("all_day"):
         missing, question = "time", f"What time should “{title}” start, or is it all day?"
     elif not draft.get("duration") and not draft.get("all_day"):
@@ -356,6 +407,21 @@ def _finish_create_draft(draft):
 
 def complete_create_draft(text, pending, *, now=None):
     draft = dict(pending)
+    schedule = _schedule_reply(text, draft)
+    if schedule:
+        day, when = schedule
+        draft["date"] = _request_date(day, now)
+        draft.pop("suggested_date", None)
+        if when is None:
+            draft["all_day"] = True
+        else:
+            draft["time"] = _parse_time(when["start"])
+            if when["end"]:
+                return build_intent(draft["title"], draft["date"], draft["time"],
+                                    _parse_time(when["end"]), all_day=False)
+            if when["count"]:
+                draft["duration"] = int(when["count"]) * (60 if when["unit"].lower().startswith("h") else 1)
+        return _finish_create_draft(draft)
     missing = draft.get("missing", "duration")
     raw = str(text or "").strip().rstrip(".!?")
     if missing == "date":
@@ -507,6 +573,13 @@ def parse_create_request(text: str, *, now=None, pending=None, previous_answer=N
     pasted = _pasted_email_draft(raw, now=now)
     if pasted is not None:
         return _finish_create_draft(pasted)
+    # Here "for" introduces the event itself, not a date after a title.
+    wrapper = re.match(
+        r"^(?:add|put|create|schedule|make)\s+(?:an?\s+)?(?:calendar\s+)?event"
+        r"(?:\s+(?:to|on|in)\s+(?:(?:my|the)\s+)?(?:google\s+)?calendar)?"
+        r"\s+for\s+(?P<event>.+)$", raw, re.I)
+    if wrapper and not re.match(_REQUEST_DATE + r"\b", wrapper["event"], re.I):
+        raw = "add " + wrapper["event"].removesuffix("?")
     # An inline event after this wrapper supplies its own facts. It must not
     # resolve "this" to an older selected email or become part of the title.
     raw = re.sub(
@@ -542,9 +615,12 @@ def parse_create_request(text: str, *, now=None, pending=None, previous_answer=N
         natural = _natural_timed_request(raw, now=now)
         if natural is not None:
             return natural
+        # Ambiguous booking/scheduling turns use their own destination
+        # resolver until the owner chooses Calendar. Preserve its title.
+        day_prefix = r"(?:on\s+)?" if re.match(r"(?:add|create)\s", raw, re.I) else r"on\s+"
         partial = re.fullmatch(
             r"(?:create|add|schedule|book)\s+(.+?)"
-            r"(?:\s+on\s+(" + _REQUEST_DATE + r"))?"
+            r"(?:\s+" + day_prefix + r"(" + _REQUEST_DATE + r"))?"
             r"(?:\s+at\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm)?))?"
             r"(?:\s+for\s+(\d+)\s*(minutes?|mins?|hours?|hrs?))?[.]?", raw, re.I)
         if partial:
@@ -552,10 +628,14 @@ def parse_create_request(text: str, *, now=None, pending=None, previous_answer=N
             title = _request_title(title)
             # Do not hide an unsupported extra instruction in a partial title.
             if re.search(r"\b(?:on|at|for|invite|every|location|description)\b", title, re.I):
-                raise CalendarWriterError("I couldn't read one event with its date and time. Use 'add <title> on <date> from <start> to <end> at <location> for <purpose>'. Guests and recurrence are not supported for creation.")
+                raise CalendarWriterError("What should I call the event, and when should it start and end? I can add one event at a time without guests or recurrence.")
             draft = {"title":title, "date":_request_date(date, now) if date else None,
                      "time":_parse_time(clock) if clock else None,
                      "duration":int(amount) * (60 if unit.lower().startswith("h") else 1) if amount else None}
+            if not date and not clock and wrapper:
+                suggested = _agenda_day(previous_answer, now)
+                if suggested:
+                    draft["suggested_date"] = suggested
             return _finish_create_draft(draft)
         raise CalendarWriterError("What event, date, and start time should I use? Include an end time or duration, or say all day.")
     title = _request_title(m.group("title"))
