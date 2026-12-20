@@ -1192,3 +1192,21 @@ def test_smart_vision_bills_reported_usage_and_keeps_bot_grants(client, monkeypa
     target['owner'] = 'bob'
     assert client.post(path,headers=h,json=data).status_code == 403
     assert provider.metered_chat.await_count == 1
+
+
+def test_background_voice_checks_once_and_keeps_immediate_reviews(monkeypatch):
+    from types import SimpleNamespace
+    store = SimpleNamespace(list_delegations=lambda **kw: [{'task_id': 'one'}])
+    seen = []
+    def review(*args):
+        seen.append(args[-1])
+        return None
+    monkeypatch.setattr(api.voice_approval, 'pending', review)
+    def check():
+        return asyncio.run(api.voice_approval.find(
+            store, 'alice', 'voice', asyncio.Event(), turn='turn-one-user', wait=False))
+    assert check() is None
+    assert seen == ['one']
+    ready = {'approval_id': 'review'}
+    monkeypatch.setattr(api.voice_approval, 'pending', lambda *args: ready)
+    assert check() is ready
