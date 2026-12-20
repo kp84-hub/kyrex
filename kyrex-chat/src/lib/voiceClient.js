@@ -49,13 +49,62 @@ export class VoiceClient {
     this.clientId = clientId || crypto.randomUUID().replaceAll('-', '');
     this.generation = 0; this.phase = 'stopped'; this.lease = ''; this.wake = false;
     this.turnGeneration = 0;
+    this.results = [];
+    this.seenResults = new Set();
     this.lastLevelAt = -Infinity;
     this.screenLock = screenLock;
   }
   state(phase, extra = {}) {
     this.phase = phase;
+    this.scheduleResult();
     this.screenLock.setActive(!['stopped', 'elsewhere'].includes(phase));
     this.onState({ phase, ...extra });
+  }
+  clearResults() {
+    clearTimeout(this.resultTimer);
+    this.results = [];
+    this.resultController?.abort();
+    if (this.resultController) this.stopPlayback();
+  }
+  queueResults(cid, rows) {
+    if (!this.lease || cid !== this.cid || !this.hasVoiceTurn) return;
+    for (const row of rows) {
+      const id = row.delegation_id;
+      if (!id || this.seenResults.has(id) || !row.message?.trim()) continue;
+      this.seenResults.add(id);
+      // Use the host's user-facing notice, never a raw task summary.
+      this.results.push(spokenText(row.message));
+    }
+    this.scheduleResult();
+  }
+  scheduleResult() {
+    clearTimeout(this.resultTimer);
+    if (this.waitingApproval || !this.results?.length || !['followup', 'listening'].includes(this.phase)) return;
+    this.resultTimer = setTimeout(() => this.readResult(), 1200);
+  }
+  async readResult() {
+    if (!this.lease || !this.results.length || !['followup', 'listening'].includes(this.phase)) return;
+    if (globalThis.document?.hidden || (this.recording?.voiced && this.recording.silence < 16000) || this.pendingTurn) {
+      this.scheduleResult();
+      return;
+    }
+    clearTimeout(this.followTimer);
+    this.recording = null;
+    const generation = this.generation, turn = ++this.turnGeneration;
+    const current = () => generation === this.generation && turn === this.turnGeneration;
+    const controller = new AbortController();
+    this.turnAbort = this.resultController = controller;
+    const text = this.results.shift();
+    this.state('synthesizing');
+    try {
+      await this.playSpeech("I have an update. " + text,
+        () => current() && !controller.signal.aborted, controller.signal);
+    } catch {
+      // The notice is already saved in chat. Never repeat the task.
+    } finally {
+      if (this.resultController === controller) this.resultController = null;
+      if (current()) this.afterReply();
+    }
   }
   headers(extra = {}) { return { 'X-Voice-Client': this.clientId, ...(this.lease ? { 'X-Voice-Lease': this.lease } : {}), ...extra }; }
   async request(path, { method = 'POST', body, headers = {}, signal = this.abort?.signal } = {}) {
@@ -238,6 +287,7 @@ export class VoiceClient {
     this.state('recording'); this.mic.tone();
   }
   afterReply(approval = false) {
+    this.waitingApproval = approval;
     const seconds = approval ? 15 : (this.settings.follow_up_seconds ?? 8);
     if (![8, 15].includes(seconds)) { this.endFollowUp(); return; }
     const token = this.generation;
@@ -253,6 +303,7 @@ export class VoiceClient {
     }, 250);
   }
   endFollowUp() {
+    this.waitingApproval = false;
     clearTimeout(this.followTimer); this.recording = null;
     if (this.wake) { this.pending = new Float32Array(); this.state('listening', { error: null }); this.worker.postMessage({ type: 'resume' }); }
     else return this.stop();
@@ -299,8 +350,9 @@ export class VoiceClient {
         if (commentary && !commentary.playing) commentary.controller.abort();
         if (this.turnRequestId === requestId) this.chatRunning = false;
       }
-      this.onResult(this.cid);
       if (!active()) return;
+      this.hasVoiceTurn = true;
+      this.onResult(this.cid);
       await this.playSpeech(reply, active, controller.signal, {
         waitFor: commentary?.playing ? commentary.done : undefined,
       });
@@ -368,6 +420,10 @@ export class VoiceClient {
   }
   async fail(error) { const message = error?.name === 'NotAllowedError' ? 'Allow microphone access in your browser, then try again.' : error.message; await this.stop(); this.state('stopped', { error: message }); }
   async stop() {
+    this.clearResults();
+    this.seenResults.clear();
+    this.hasVoiceTurn = false;
+    this.waitingApproval = false;
     this.screenLock.setActive(false);
     ++this.generation; ++this.turnGeneration; clearTimeout(this.followTimer); this.recording = null;
     this.interruptReady?.(); this.interruptReady = null; this.interruption = null;
