@@ -47,7 +47,7 @@ def could_wait_for_review(task):
         return True
 
 
-async def find(store, owner, cid, cancel, *, turn=None):
+async def find(store, owner, cid, cancel, *, turn=None, wait=True):
     records = store.list_delegations(owner=owner, parent_conversation_id=cid, parent_task_id=turn,
                                     task_status='awaiting_approval' if turn is None else None, limit=100)
     if len(records) == 100:
@@ -63,7 +63,9 @@ async def find(store, owner, cid, cancel, *, turn=None):
             return None
         if reviews:
             return reviews[0]
-        if (turn is None or asyncio.get_running_loop().time() >= deadline
+        # Web voice can report late approvals through delegation polling.
+        # Always inspect current reviews first, even for nonblocking clients.
+        if (not wait or turn is None or asyncio.get_running_loop().time() >= deadline
                 or not any(could_wait_for_review(store.get(task_id)) for task_id in tasks)):
             return None
         await asyncio.sleep(.25)
