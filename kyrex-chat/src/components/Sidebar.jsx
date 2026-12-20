@@ -6,6 +6,7 @@ export default function Sidebar({
   activeId,
   onSelect,
   onNew,
+  coordinatorName, historyHidden, onToggleHistory,
   onOpenBot,
   onDelete,
   onSettings,
@@ -87,7 +88,17 @@ export default function Sidebar({
       <button type="button" className="conversation-delete" title="Delete conversation"
         aria-label={`Delete conversation: ${conversationTitle(c)}`}
         onKeyDown={e => e.stopPropagation()}
-        onClick={e => { e.stopPropagation(); onDelete(c.conversation_id); }}>×</button>
+        onClick={e => {
+          e.stopPropagation();
+          if (window.confirm(`Delete “${conversationTitle(c)}” and its messages? Deleted messages cannot be recalled. This cannot be undone.`)) {
+            onDelete(c.conversation_id);
+          }
+        }}>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+          strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+          <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7" />
+        </svg>
+      </button>
     </div>
   );
 
@@ -97,8 +108,14 @@ export default function Sidebar({
         <img className="brand-mark" src="/icons/icon-192.png?v=extension-logo" alt="" width="30" height="30" />
         <span className="brand-name">Kyrex Chat</span>
       </div>
+      {coordinatorName && (
+        <button type="button" className="new-chat-btn" disabled={!onToggleHistory}
+          onClick={onToggleHistory} title="Keep this conversation and its history">
+          {historyHidden ? 'Show earlier messages' : `Fresh view · ${coordinatorName}`}
+        </button>
+      )}
       <button type="button" className="new-chat-btn" onClick={onNew}>
-        <span className="new-chat-plus" aria-hidden="true">+</span> New Chat
+        <span className="new-chat-plus" aria-hidden="true">+</span> {coordinatorName ? 'New Chat without Bot' : 'New Chat'}
       </button>
       <nav className="conversation-list">
         {conversations.length === 0 ? (

@@ -6253,7 +6253,8 @@ async def stream_chat(
         try:
             memory_suffix += await asyncio.to_thread(
                 chat_continuity.context, user, bot_binding, user_content, history,
-                _conversation_activity, lambda owner, cid: _conv_path(owner, cid).is_file())
+                _conversation_activity, lambda owner, cid: _conv_path(owner, cid).is_file(),
+                current_id=turn_user_identity)
         except Exception:
             # Optional recall must never block a turn or leak transcript content to logs.
             import logging
