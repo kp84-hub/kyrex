@@ -168,3 +168,34 @@ def test_gmail_status_projection_does_not_restore_raw_summary():
     assert "private irrelevant section" not in json.dumps(projected)
     assert projected["email_evidence"]["body"] == "Trip at 9 AM"
     assert original["result_summary"] == "private irrelevant section"
+
+
+def test_coordinator_recall_uses_owner_timeline_and_respects_deletion(tmp_path):
+    import chat_continuity
+
+    def thread(user, bot, question):
+        conv = chat.create_conversation(user)
+        conv["bot_id"] = bot
+        chat._append_message(user, conv, "user", question)
+        chat._append_message(user, conv, "assistant", "Sounds good")
+        chat._write(user, conv)
+        return conv
+
+    old = thread("alice", "one", "brass telescope")
+    thread("alice", "two", "other bot")
+    thread("bob", "one", "other owner")
+    current = thread("alice", "one", "new conversation")
+    history = chat.bot_dialogue("alice", current)["messages"]
+    chat_privacy.save_settings("alice", {"share_saved_memory": True, "chat_continuity": True})
+
+    def retrieve():
+        return chat_continuity.context("alice", "one", "telescope", history,
+                                       lambda *_: None,
+                                       lambda user, cid: chat._conv_path(user, cid).is_file())
+
+    result = retrieve()
+    assert "brass telescope" in result and "new conversation" in result
+    assert "other bot" not in result and "other owner" not in result
+    assert chat.delete_conversation("alice", old["conversation_id"])
+    assert not list((tmp_path / "chat_continuity").rglob("*.md"))
+    assert "brass telescope" not in retrieve()

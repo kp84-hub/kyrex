@@ -101,6 +101,7 @@ import web_messages  # read-only paired Google Messages
 import chat_memory  # noqa: E402 — explicit owner-scoped Firestore memory
 import chat_identity
 import chat_privacy
+import chat_continuity
 import account_store
 # Per-Bot LLM configuration: resolves a Bot's owner-scoped provider profile
 # (provider / base URL / key / approved headers / validated model). Same
@@ -2729,7 +2730,9 @@ def delete_conversation(user: str, conversation_id: str) -> bool:
     close_engine_session(user, conversation_id)
     import chat_images
     chat_images.delete_conversation(user, conversation_id)
-    path.unlink(missing_ok=True)
+    with chat_continuity.locked(user) as owner:
+        path.unlink(missing_ok=True)
+        chat_continuity.purge(owner)
     return True
 
 
@@ -6244,6 +6247,17 @@ async def stream_chat(
     except chat_memory.MemoryError:
         saved_memory = ""
     memory_suffix = "\n\n" + saved_memory if saved_memory else ""
+    if (route == 'engine' and coordinator_ctx is not None and bot_binding
+            and coordinator_ctx["owner"] == user and not fitness_read_only
+            and not conv.get("workspace_id") and not conv.get("automation")):
+        try:
+            memory_suffix += await asyncio.to_thread(
+                chat_continuity.context, user, bot_binding, user_content, history,
+                _conversation_activity, lambda owner, cid: _conv_path(owner, cid).is_file())
+        except Exception:
+            # Optional recall must never block a turn or leak transcript content to logs.
+            import logging
+            logging.getLogger(__name__).warning("Coordinator recall unavailable")
     maps_context = chat_maps.context(turn_location, resolved_ws is not None
         and chat_maps.bot_allowed(user, bot_binding)) if maps_request else ''
     if resolved_ws is not None:

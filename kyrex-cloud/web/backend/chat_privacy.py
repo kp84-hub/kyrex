@@ -32,6 +32,7 @@ def _path(user: str) -> Path:
 
 def settings(user: str) -> dict:
     path = _path(user)
+    value = {}
     share = True  # Preserve explicitly saved memory's existing behavior.
     if path.exists():
         try:
@@ -39,12 +40,20 @@ def settings(user: str) -> dict:
             share = isinstance(value, dict) and value.get("share_saved_memory") is True
         except (ValueError, OSError):
             share = False  # A damaged preference must not enable sharing.
-    return {"share_saved_memory": share, "secret_filter_enabled": True}
+    return {"share_saved_memory": share, "secret_filter_enabled": True,
+            "chat_continuity": share and value.get("chat_continuity") is True}
 
 
 def save_settings(user: str, body) -> dict:
-    if (not isinstance(body, dict) or set(body) != {"share_saved_memory"}
-            or type(body["share_saved_memory"]) is not bool):
-        raise ValueError("share_saved_memory must be a boolean.")
-    write_private_json(_path(user), body)
-    return settings(user)
+    import chat_continuity
+    if (not isinstance(body, dict) or "share_saved_memory" not in body
+            or set(body) - {"share_saved_memory", "chat_continuity"}
+            or any(type(v) is not bool for v in body.values())):
+        raise ValueError("Privacy preferences must be booleans.")
+    with chat_continuity.locked(user) as owner:
+        enabled = body["share_saved_memory"] and body.get(
+            "chat_continuity", settings(user)["chat_continuity"])
+        write_private_json(_path(user), {**body, "chat_continuity": enabled})
+        if not enabled:
+            chat_continuity.purge(owner)
+        return settings(user)
