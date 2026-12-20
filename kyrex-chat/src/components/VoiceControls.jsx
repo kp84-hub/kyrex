@@ -26,8 +26,8 @@ export default function VoiceControls({ voiceRelay, activeId, onConversation, on
   useEffect(() => {
     if (!voiceRelay || disabled) return;
     const voice = client.current;
-    voiceRelay.current = (cid, rows) => {
-      if (cid === activeId) voice.queueResults(cid, rows);
+    voiceRelay.current = (cid, rows, tasks) => {
+      if (cid === activeId) voice.queueResults(cid, rows, tasks);
     };
     return () => { voiceRelay.current = null; voice.clearResults(); };
   }, [voiceRelay, activeId, disabled]);
