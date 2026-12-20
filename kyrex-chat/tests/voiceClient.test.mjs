@@ -137,8 +137,22 @@ console.log('Continuous wake, silence, same-lease audio resume, switched device 
   voice.queueResults('voice-a', rows);
   await voice.readResult();
   assert.equal(spoken.length, 0);
+  // jsdom starts hidden. Exercise both the background guard and foreground delivery.
+  const doc = globalThis.document;
+  const descriptor = doc && Object.getOwnPropertyDescriptor(doc, 'hidden');
   voice.state('followup');
-  await voice.readResult();
+  try {
+    if (doc) {
+      Object.defineProperty(doc, 'hidden', { configurable: true, value: true });
+      await voice.readResult();
+      assert.equal(spoken.length, 0);
+      Object.defineProperty(doc, 'hidden', { configurable: true, value: false });
+    }
+    await voice.readResult();
+  } finally {
+    if (descriptor) Object.defineProperty(doc, 'hidden', descriptor);
+    else if (doc) delete doc.hidden;
+  }
   assert.deepEqual(spoken, ['I have an update. Browser Bot found a table.']);
   assert.equal(voice.phase, 'followup');
   voice.queueResults('voice-a', rows);
