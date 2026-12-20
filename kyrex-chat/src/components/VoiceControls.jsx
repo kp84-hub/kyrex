@@ -6,7 +6,7 @@ import VoiceIcon from './VoiceIcon.jsx';
 import VoiceModeButton from './VoiceModeButton.jsx';
 
 const labels = { stopped: 'Voice off', starting: 'Starting voice…', loading: 'Loading wake detection…', listening: 'Listening for Kyrex', resuming: 'Resuming wake listening…', recording: 'Speak after the tone', transcribing: 'Recognizing your request…', working: 'Kyrex is working…', synthesizing: 'Preparing the reply…', speaking: 'Speaking the reply', interrupting: 'Interrupting the reply…', followup_wait: 'Preparing to listen again…', followup: 'Listening for your follow-up'  };
-export default function VoiceControls({ onConversation, onResult, onPhaseChange, compact = false, disabled = false, triggerContainer }) {
+export default function VoiceControls({ voiceRelay, activeId, onConversation, onResult, onPhaseChange, compact = false, disabled = false, triggerContainer }) {
   const [state, setState] = useState({ phase: 'stopped' });
   const [open, setOpen] = useState(false);
   const panelId = useId();
@@ -23,6 +23,14 @@ export default function VoiceControls({ onConversation, onResult, onPhaseChange,
     document.addEventListener('visibilitychange', leave); window.addEventListener('pagehide', hide);
     return () => { document.removeEventListener('visibilitychange', leave); window.removeEventListener('pagehide', hide); voice.onState = () => {}; voice.stop(); };
   }, []);
+  useEffect(() => {
+    if (!voiceRelay || disabled) return;
+    const voice = client.current;
+    voiceRelay.current = (cid, rows) => {
+      if (cid === activeId) voice.queueResults(cid, rows);
+    };
+    return () => { voiceRelay.current = null; voice.clearResults(); };
+  }, [voiceRelay, activeId, disabled]);
   useEffect(() => { if (disabled) client.current?.stop(); }, [disabled]);
   useEffect(() => {
     // The native companion's explicit Talk shortcut enters this same voice

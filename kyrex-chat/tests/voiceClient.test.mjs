@@ -123,3 +123,41 @@ await lateResume.client.stop(); lateResume.release(); await resuming;
 assert.equal(lateResume.client.phase, 'stopped'); assert.equal(lateResume.resumes, 0);
 assert.equal(lateResume.micStarts, 1, 'A late renewal cannot reopen audio after Stop');
 console.log('Continuous wake, silence, same-lease audio resume, switched device and Stop fencing: passed');
+
+{
+  const voice = new VoiceClient({ fetcher, clientId: 'relay-test' });
+  Object.assign(voice, { lease: 'active', cid: 'voice-a', hasVoiceTurn: true, phase: 'recording' });
+  const spoken = [];
+  voice.playSpeech = async text => spoken.push(text);
+  voice.afterReply = () => voice.state('followup');
+  const rows = [{ delegation_id: 'task', message: 'Browser Bot found a table.', summary: 'private' }];
+  voice.queueResults('voice-b', rows);
+  assert.equal(voice.results.length, 0);
+  voice.queueResults('voice-a', rows);
+  voice.queueResults('voice-a', rows);
+  await voice.readResult();
+  assert.equal(spoken.length, 0);
+  // jsdom starts hidden. Exercise both the background guard and foreground delivery.
+  const doc = globalThis.document;
+  const descriptor = doc && Object.getOwnPropertyDescriptor(doc, 'hidden');
+  voice.state('followup');
+  try {
+    if (doc) {
+      Object.defineProperty(doc, 'hidden', { configurable: true, value: true });
+      await voice.readResult();
+      assert.equal(spoken.length, 0);
+      Object.defineProperty(doc, 'hidden', { configurable: true, value: false });
+    }
+    await voice.readResult();
+  } finally {
+    if (descriptor) Object.defineProperty(doc, 'hidden', descriptor);
+    else if (doc) delete doc.hidden;
+  }
+  assert.deepEqual(spoken, ['I have an update. Browser Bot found a table.']);
+  assert.equal(voice.phase, 'followup');
+  voice.queueResults('voice-a', rows);
+  assert.equal(voice.results.length, 0);
+  voice.lease = '';
+  await voice.stop();
+  assert.equal(voice.hasVoiceTurn, false);
+}

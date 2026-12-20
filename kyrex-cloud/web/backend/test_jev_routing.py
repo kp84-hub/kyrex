@@ -311,3 +311,45 @@ def test_custom_mixed_policy_is_never_deescalated(monkeypatch):
 
     asyncio.run(consume())
     assert calls == [True]
+
+
+def test_quick_questions():
+    for question in ("What is DNS?", "What's a neutron star?", "What does TCP stand for?",
+                     "How many minutes are in a day?", "12*3", "What is 15 percent of 80?"):
+        assert jev_stream_router._quick_question(question), question
+    for question in ("What is on my calendar tomorrow?", "What is it?", "Explain this code",
+                     "What is the latest score?", "Open Calculator", "What is DNS? Send it",
+                     "What is my flight time?", "Fix the build", "Yes", "What is the weather?"):
+        assert not jev_stream_router._quick_question(question), question
+
+
+def test_quick_question_stream_skips_both_recommendations(monkeypatch):
+    monkeypatch.setattr(jev_stream_router, "_installed", False)
+    _, serve, dev_bot = _fake_exact_developer_modules()
+    serve.coordinator_granted = lambda bot: True
+    calls = []
+
+    async def stream(user, cid, prompt, **kwargs):
+        yield {"type": "delta", "text": prompt}
+
+    service = SimpleNamespace(
+        serve=serve, stream_chat=stream,
+        get_conversation=lambda *_: {"bot_id": "main", "messages": []},
+        resolve_bot_for_user=lambda *_: {"owner": "u", "id": "main", "policy": {}},
+    )
+    monkeypatch.setattr(jev_routing, "decide_route",
+                        lambda *a, **kw: calls.append("route") or {})
+    monkeypatch.setattr(jev_stream_router, "_coordinator_target_hint",
+                        lambda *a, **kw: calls.append("target"))
+    jev_stream_router.install(service, dev_bot)
+
+    async def check():
+        for voice in (True, False):
+            frames = [f async for f in service.stream_chat("u", "c", "What is DNS?", voice_reply=voice)]
+            assert frames == [{"type": "delta", "text": "What is DNS?"}]
+        assert not calls
+        async for _ in service.stream_chat("u", "c", "What is it?"):
+            pass
+        assert sorted(calls) == ["route", "target"]
+
+    asyncio.run(check())

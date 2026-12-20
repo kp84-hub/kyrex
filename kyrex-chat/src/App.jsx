@@ -106,6 +106,7 @@ export default function App() {
   // the conversation sits idle still moves the card to its final result. The
   // poll stops as soon as every delegation is terminal (no idle refresh loop).
   const [delegations, setDelegations] = useState([]);
+  const voiceRelay = useRef(null);
   const [replyRefresh, setReplyRefresh] = useState(0);
   const deferredDelegationRefresh = useRef(null);
   const knownTargetThreads = useRef(new Set());
@@ -123,6 +124,7 @@ export default function App() {
         const { delegations: rows, relayed } = await fetchDelegations(activeId);
         if (cancelled) return;
         setDelegations(rows);
+        if (relayed?.length) voiceRelay.current?.(activeId, relayed);
         const newThreads = rows.filter(d => d.target_conversation_id
           && !knownTargetThreads.current.has(d.target_conversation_id));
         if (newThreads.length) {
@@ -406,10 +408,10 @@ export default function App() {
             && workspaceContext?.botId === reviewBot.id ? workspaceContext.context : null}
           onReviewDeveloperChanges={() => openWorkspaceReview(lastDeveloperResult?.content)}
         />}
-        {!setupRequired && <VoiceControls disabled={needsAuth} compact={kbotMode} triggerContainer={voiceAnchor}
+        {!setupRequired && <VoiceControls voiceRelay={voiceRelay} activeId={activeId} disabled={needsAuth} compact={kbotMode} triggerContainer={voiceAnchor}
           onPhaseChange={kbotMode ? setVoicePhase : undefined}
           onConversation={async cid => { await refreshList({ silent: true }); loadConversation(cid); }}
-          onResult={async cid => { await refreshList({ silent: true }); refreshMessages(cid); }} />}
+          onResult={async cid => { setReplyRefresh(value => value + 1); await refreshList({ silent: true }); refreshMessages(cid); }} />}
         {kbotMode && notificationControls}
         {/* Provider configuration errors are surfaced through this banner.
             Provider configuration and workspace attachment are distinct

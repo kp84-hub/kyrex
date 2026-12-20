@@ -34,6 +34,7 @@ import asyncio
 import contextvars
 import functools
 import json
+import re
 import sys
 
 import jev_routing
@@ -790,6 +791,33 @@ def _calendar_read_guidance(hint: dict | None) -> str:
     )
 
 
+# This is only a latency hint. Never use it to grant tools or skip host policy.
+def _quick_question(text: str) -> bool:
+    if not isinstance(text, str) or len(text) > 120:
+        return False
+    q = " ".join(text.lower().replace("’", "'").split()).removesuffix("?").rstrip()
+    if re.fullmatch(r"(?:what is |what's |calculate )?\d{1,8}(?:\.\d+)? "
+                    r"(?:plus|minus|times|divided by|percent of) \d{1,8}(?:\.\d+)?", q):
+        return True
+    if re.fullmatch(r"(?:what is |what's |calculate )?\d{1,8} *[+*/-] *\d{1,8}", q):
+        return True
+    if re.fullmatch(r"how many (?:seconds|minutes|hours|days|weeks|inches|feet|yards|"
+                    r"meters|centimeters|ounces|cups|pints|quarts|grams|pounds) "
+                    r"(?:are )?in (?:a|an|one|\d+) (?:minute|hour|day|week|year|foot|"
+                    r"yard|mile|meter|kilometer|cup|pint|quart|gallon|pound|kilogram)s?", q):
+        return True
+    if re.search(r"\b(?:my|our|me|your|you|this|that|those|these|it|its|they|there|"
+                 r"today|tomorrow|yesterday|now|latest|current|live|new|recent|next|last|"
+                 r"weather|news|price|score|stock|time|date|status|version|president|"
+                 r"calendar|schedule|email|messages?|flight|booking|workout|repo|code|"
+                 r"file|screen|search|check|find|run|open|send|add|delete|and|then)\b", q):
+        return False
+    term = r"[a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*){0,3}"
+    return bool(re.fullmatch(
+        rf"(?:(?:what is|what's|what are|define|explain) {term}|"
+        rf"what does {term} (?:mean|stand for)|how do i spell {term})", q))
+
+
 def install(chat_service, dev_bot) -> None:
     """Install the active Jev routing shim exactly once."""
     global _installed
@@ -1070,10 +1098,19 @@ def install(chat_service, dev_bot) -> None:
                           and _is_coordinator(chat_service, bot or {}))
         fixed_workout_auto = (not image_ids and not fitness_read_only and workout_auto_setting(user_content)
                               and _is_coordinator(chat_service, bot or {}))
+        # Avoid both remote recommendations. Keep the original stream for
+        # authorization, conversation history, provider selection and fallback.
+        quick_question = (
+            bot is not None and bot.get("owner") == user
+            and desktop_mode not in ("control", "review")
+            and not (image_ids or device_location or fitness_read_only or (conv or {}).get("workspace_id"))
+            and (not workspace_id or workspace_id is getattr(chat_service, "_WORKSPACE_UNSET", None))
+            and _is_coordinator(chat_service, bot) and _quick_question(user_content)
+        )
         # Native replies and standalone voice greetings bypass remote routing.
         if bot is not None and not (fixed_fitness or fixed_vision or fixed_maps or fixed_development
                                     or fixed_reminder or fixed_local_project or quick_greeting or quick_identity
-                                    or fixed_workout_auto):
+                                    or fixed_workout_auto or quick_question):
             from kyrex.conversation_policy import routing_dialogue
             # Only prior owner asks are needed for Bot/source routing. Full
             # assistant/tool results stay with the answering Bot. Private
