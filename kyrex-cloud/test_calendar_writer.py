@@ -406,3 +406,44 @@ class TestReaderUnchanged:
         assert serve.OPERATION_TIERS["cal:list"] == 0
         assert serve.is_calendar_writer_policy({"cal:list": 0}) is False
         assert "cal.create" in serve.KNOWN_OPERATIONS
+
+
+DINNER = ("Add Dinner at Lily's Restaurant on Sunday, December 20, 2026 "
+          "from 4:30pm to 6:30pm ")
+
+
+@pytest.mark.parametrize('venue', ["Lily’s in downtown Manhattan", "Lily's Restaurant, New York"])
+def test_named_venue_and_explicit_location_are_both_reviewed(venue):
+    writer = _FakeWriter()
+    out = _run_executor(DINNER + "at " + venue + " for a party of three",
+                        "ALLOW\nAPPROVED\n", store=_FakeStore(writer))
+    assert _result(out)['status'] == 'ok'
+    preview = json.loads(next(line.split(':', 1)[1] for line in out.splitlines()
+                              if line.startswith('KYREX_APPROVAL:')))['detail']
+    assert len(writer.calls) == 1
+    event = writer.calls[0]
+    assert event['summary'] == "Dinner at Lily's Restaurant"
+    assert event['location'] == venue
+    assert event['description'] == 'a party of three'
+    assert event['start']['dateTime'] == '2026-12-20T16:30:00'
+    assert event['end']['dateTime'] == '2026-12-20T18:30:00'
+    assert all(event[k] in preview for k in ('summary', 'location', 'description'))
+
+
+def test_inline_venue_plus_purpose_keeps_both_fields():
+    intent = cal_writer.parse_create_request(DINNER + 'for a party of three')
+    assert intent['location'] == "Lily's Restaurant"
+    assert intent['description'] == 'a party of three'
+
+
+def test_conflicting_venues_do_not_reach_review():
+    writer = _FakeWriter()
+    out = _run_executor(DINNER + 'at Rose Garden', 'ALLOW\nAPPROVED\n', store=_FakeStore(writer))
+    assert _result(out)['calendar_failure'] == 'location'
+    assert 'KYREX_APPROVAL:' not in out and not writer.calls
+
+
+def test_duplicate_ranges_and_unsupported_effects_stay_blocked():
+    for suffix in ('for a session 7pm to 8pm', 'for dinner and invite Bob', 'for dinner every day'):
+        with pytest.raises(cal_writer.CalendarWriterError):
+            cal_writer.parse_create_request(DINNER + suffix)

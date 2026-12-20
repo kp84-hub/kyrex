@@ -278,3 +278,27 @@ def test_real_conversation_reads_and_sidebar_project_durable_answer(journey, mon
     assert listed[0]['message_count'] == 2
     assert 'Local festival' in listed[0]['latest_update']
     assert production.get_conversation('bob', 'c1') is None
+
+
+@pytest.mark.parametrize("code,expected", [
+    ("location", "two possible locations"),
+    ("details", "No event was submitted"),
+    ("approval", "wasn't approved"),
+    ("unconfirmed", "before retrying"),
+])
+def test_calendar_failure_reaches_coordinator_without_provider(journey, monkeypatch, code, expected):
+    j = journey
+    task = dict(task_id=j.tid, status='failed', executor_prefix='cal_write',
+                bot_id='browser', chat_id='alice')
+    rec = dict(task_id=j.tid, owner='alice', depth=1, executor_prefix='cal_write',
+               coordinator_bot_id='chief', target_bot_id='browser', parent_conversation_id='c1',
+               reply_context=dict(user_message='u1', model='selected-model', profile='p1'))
+    j.chat.bots.load_bots = lambda: {'chief': j.bot, 'browser': j.target}
+    monkeypatch.setattr(completion, '_save_specialist_report', lambda *args: 'report')
+    store = SimpleNamespace(get=lambda tid: task, is_cancel_requested=lambda tid: False)
+    result = dict(status='error', calendar_failure=code, errors=['private value'])
+    shown = completion.present_delegation(j.chat, store, task, rec, result)
+    assert expected in shown['coordinator_reply']
+    assert 'private value' not in shown['coordinator_reply']
+    assert shown['report_conversation_id'] == 'report'
+    assert not j.calls

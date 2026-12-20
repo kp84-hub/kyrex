@@ -42,9 +42,9 @@ def _read_decision() -> str:
     return sys.stdin.readline().strip()
 
 
-def _fail(reason: str) -> int:
+def _fail(reason: str, *, failure=None) -> int:
     _emit("KYREX_RESULT_JSON", {"status": "error", "final_response": "",
-                                "errors": [reason]})
+                                "errors": [reason], **({"calendar_failure": failure} if failure else {})})
     return 0
 
 
@@ -70,8 +70,10 @@ def main() -> int:
         _emit("KYREX_RESULT_JSON", {"status":"needs_details", "final_response":str(exc),
                                      "calendar_draft":exc.draft, "errors":[]})
         return 0
+    except cal_writer.CalendarLocationConflict as exc:
+        return _fail(str(exc), failure="location")
     except cal_writer.CalendarWriterError as exc:
-        return _fail(str(exc))
+        return _fail(str(exc), failure="details")
     except Exception as exc:  # noqa: BLE001
         return _fail(f"could not read the create request: {type(exc).__name__}: {exc}")
 
@@ -90,7 +92,7 @@ def main() -> int:
     })
     verdict = _read_decision()
     if verdict not in ("ALLOW", "APPROVE"):
-        return _fail("calendar create denied by host policy")
+        return _fail("calendar create denied by host policy", failure="policy")
 
     binding = None
     if intent.get("daily_reminder"):
@@ -114,7 +116,7 @@ def main() -> int:
     })
     decision = _read_decision()
     if decision != "APPROVED":
-        return _fail("calendar create not approved \u2014 nothing was created")
+        return _fail("calendar create not approved \u2014 nothing was created", failure="approval")
 
     # 5. The SOLE Google write call, via the owner's writer connector.
     try:
@@ -123,7 +125,7 @@ def main() -> int:
         created = store.calendar_writer(owner).create_event(
             cal_writer.to_google_event(intent), **({"expected_binding": binding} if binding else {}))
     except Exception as exc:  # noqa: BLE001 — every failure fails closed
-        return _fail(f"calendar create failed: {str(exc) or type(exc).__name__}")
+        return _fail(f"calendar create failed: {str(exc) or type(exc).__name__}", failure="unconfirmed")
 
     # 6. Safe receipt (title + when + opaque event ref). No htmlLink.
     receipt = cal_writer.format_receipt(intent, created)
