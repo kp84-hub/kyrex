@@ -1,5 +1,7 @@
 // One device fix for an explicitly location-related turn. Never track or store it.
 export function isLocationRequest(text = '') {
+  // Match walking discovery language accepted by chat_maps.requested.
+  if (/\b(?:walking (?:distance|time|directions?|route)|walkable (?:from|to|places?|distance)|(?:short|easy|minute) walk (?:of|from|to|away)|walk from .+ to|directions? on foot)\b/i.test(text)) return true;
   return /\b(?:how far(?!\s+(?:along|into|back|ahead)\b)|how long.*(?:drive|walk|travel|get to)|(?:distance|travel time) (?:to|from|between)|directions? to|navigate to|route to|take me to|near me|nearby|closest|nearest|current location)\b|^\s*where am i[?.!]*\s*$/i.test(text);
 }
 

@@ -13,6 +13,10 @@ Object.defineProperty(navigator, 'geolocation', { configurable: true, value: {
 const position = () => ({ coords: { latitude: 35.12345, longitude: -78.12345, accuracy: 12 }, timestamp: Date.now() });
 assert.ok(isLocationRequest('How far away is the Fuquay Varina Target from me'));
 assert.ok(isLocationRequest('Directions to 120 Example Street'));
+assert.ok(isLocationRequest('Find a cafe within walking distance'));
+assert.ok(isLocationRequest('Which places are a short walk away?'));
+assert.ok(!isLocationRequest('Track my walking workout'));
+assert.ok(!isLocationRequest('Walk me through the setup'));
 assert.ok(!isLocationRequest('Read my calendar'));
 assert.ok(!isLocationRequest('How far along is the pull request?'));
 assert.ok(!isLocationRequest('Where am I in the setup process?'));
@@ -23,6 +27,7 @@ const pending = currentLocation(); success(position());
 const fix = await pending;
 assert.equal(fix.status, 'available');
 assert.equal(await locationForMessage('Directions to Example store', fix), fix);
+assert.equal(await locationForMessage('Walking distance for a bagel shop', fix), fix);
 permission = 'granted';
 const refresh = locationForMessage('How far is Example store from me?');
 await Promise.resolve(); success(position());
@@ -46,6 +51,8 @@ const input = async value => act(async () => {
 const share = () => [...node.querySelectorAll('button')].find(b => b.textContent === 'Use current location');
 await act(async () => root.render(React.createElement(Composer, props)));
 assert.equal(share(), undefined, 'Ordinary chat has no extra location control');
+await input('Im at the Central Hotel so walking distance for a bagel shop');
+assert.ok(share(), 'Walking recommendations offer the one-shot location control');
 await input('How far is Example store from me?');
 await act(async () => share().click());
 assert.match(node.textContent, /Finding your location/);
