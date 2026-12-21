@@ -1,4 +1,4 @@
-import PlaceParagraph from './PlaceParagraph.jsx';
+import PlaceParagraph, { PlaceList } from './PlaceParagraph.jsx';
 import WorkResult from './WorkResult.jsx';
 import React, { useState } from 'react';
 import ReactMarkdown from 'react-markdown';
@@ -78,7 +78,7 @@ const markdownComponents = {
   },
 };
 
-const answerComponents = { ...markdownComponents, p: PlaceParagraph };
+const answerComponents = { ...markdownComponents, p: PlaceParagraph, ul: PlaceList, ol: PlaceList };
 
 // Inline approval prompt for a Bot task's pending approval. T1 is y/n; T2
 // requires the exact token (timeout otherwise denies). The reply is sent to

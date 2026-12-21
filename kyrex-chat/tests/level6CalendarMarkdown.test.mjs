@@ -162,7 +162,30 @@ function renderMessage(content) {
   assert.equal(renderMessage("A walk: One (12 St, ~2 min), two unknown.").querySelector(".place-list"), null);
   const fresh = renderMessage("- **Market** — about 5 min  \n  11 Main St, open late\n- **Cafe** — 7 min  \n  12 Main St");
   assert.equal(fresh.querySelectorAll("li strong").length, 2);
-  assert.equal(fresh.querySelectorAll("li br").length, 2);
+  assert.deepEqual([...fresh.querySelectorAll(".place-address")].map(n => n.textContent),
+    ["11 Main St", "12 Main St"]);
+  assert.match(fresh.textContent, /open late/);
+  assert.equal(fresh.querySelector(".place-title span").textContent, "~5 min");
 }
 
+{
+  const rows = [
+    "**First Cafe** — 424 5th Ave between 37th & 38th, roughly an 8-minute walk. Open 7–5 weekdays ([location page](https://example.org/location))",
+    "**Second Shop** — 225 W 35th St, ~10-minute walk. Good coffee",
+    "**Third Shop** — 108 W 32nd St between 6th & 7th, ~10–12-minute walk. Classic",
+  ];
+  for (const separator of ["\n", "\n\n"]) {
+    const dom = renderMessage(rows.map(row => "- " + row).join(separator) + "\n\nTimes are estimates.");
+    assert.deepEqual([...dom.querySelectorAll(".place-title span")].map(el => el.textContent),
+      ["~8 min", "~10 min", "~10–12 min"]);
+    assert.equal(dom.querySelector(".place-source a").href, "https://example.org/location");
+    assert.match(dom.textContent, /Open 7–5 weekdays/);
+    assert.match(dom.textContent, /Times are estimates/);
+  }
+  const ordered = renderMessage(rows.map((row, i) => (i + 3) + ". " + row).join("\n"));
+  assert.equal(ordered.querySelector("ol.place-list").start, 3);
+  const mixed = renderMessage("- " + rows[0] + "\n- **Another place** — ask for directions");
+  assert.equal(mixed.querySelector(".place-list"), null);
+  assert.match(mixed.textContent, /ask for directions/);
+}
 console.log("Calendar and nearby recommendation rendering checks passed");
