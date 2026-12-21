@@ -13,8 +13,22 @@ MODES = {'driving': 'DRIVE', 'walking': 'WALK', 'bicycling': 'BICYCLE', 'transit
 REQUEST = re.compile(r'\b(?:how far(?!\s+(?:along|into|back|ahead)\b)|how long.*(?:drive|walk|travel|get to)|(?:distance|travel time) (?:to|from|between)|directions? to|navigate to|route to|take me to|near me|nearby|closest|nearest|current location)\b|^\s*where am i[?.!]*\s*$', re.I)
 
 
+WALKING = re.compile(
+    r'\b(?:walking (?:distance|time|directions?|route)|walkable (?:from|to|places?|distance)|'
+    r'(?:short|easy|minute) walk (?:of|from|to|away)|walk from .+ to|directions? on foot)\b', re.I)
+OTHER_MODE = re.compile(r'\b(?:driv(?:e|ing)|by car|by bike|cycling|bicycling|transit)\b', re.I)
+PATH_WARNING = ("Google Maps walking and cycling routes are in beta and may omit "
+                "sidewalks, pedestrian paths or cycling paths.")
+
+
+def walking_only(text):
+    return bool(WALKING.search(text) and not OTHER_MODE.search(text))
+
+
 def requested(text):
-    return bool(REQUEST.search(str(text or '')))
+    text = str(text or '')
+    return bool(REQUEST.search(text) or WALKING.search(text)
+                or re.search(r'\b(?:driving (?:time|distance|directions?)|directions?|drive) from .+ to ', text, re.I))
 
 
 def route_request(text, messages=()):
@@ -33,7 +47,10 @@ def route_request(text, messages=()):
         previous = route_request(pending.get('request'))
         if previous and len(supplied[1]) <= 500 and not re.fullmatch(ambiguous, supplied[1], re.I):
             return {**previous, 'origin': supplied[1].strip()}
-    manual = re.fullmatch(r'how far(?: is it)? from (?P<origin>.+?) to (?P<destination>.+)', text, re.I)
+    manual = re.fullmatch(
+        r"(?:how far(?: is it)?|(?:what(?:'s| is) the )?(?:walking|driving) (?:distance|time|directions?)"
+        r"|(?:how long (?:does it take to |to )?)?(?:walk|drive)|directions?)"
+        r" from (?P<origin>.+?) to (?P<destination>.+)", text, re.I)
     if manual:
         origin = manual['origin'].strip()
         if re.fullmatch(r'(?:me|here|my current location|current location)', origin, re.I):
@@ -53,12 +70,14 @@ def route_request(text, messages=()):
     if not match:
         return None
     destination = match['destination'].strip().strip('"“”')
-    mode = 'walking' if re.search(r'\bwalk\b', text, re.I) else 'driving'
+    mode = 'walking' if walking_only(text) or re.search(r'\bwalk\b', text, re.I) else 'driving'
     suffix = re.search(r'\s+(?:by (car|bike)|on foot|while (walking|driving))$', destination, re.I)
     if suffix:
         hint = suffix.group(0).lower()
         mode = 'walking' if 'foot' in hint or 'walking' in hint else 'bicycling' if 'bike' in hint else 'driving'
         destination = destination[:suffix.start()].strip()
+    if manual and re.match(r'(?:an?|any|some|the nearest|the closest)\s+', destination):
+        return None  # A category search needs a real destination first.
     if (not destination or len(destination) > 500
             or re.fullmatch(ambiguous, destination, re.I)
             or re.search(r'\b(?:from me|from here|to)\b', destination, re.I)):
@@ -82,6 +101,8 @@ def route_reply(result):
     else:
         answer = (f"I don't have a verified distance or travel time to {destination} here yet. "
                   "Google Maps can show the route from your location.")
+    if status == 'verified' and result.get('travel_mode') in ('walking', 'bicycling'):
+        answer += '\n\n' + PATH_WARNING
     return answer + '\n\n[Open in Google Maps](' + result['maps_url'] + ')'
 
 
@@ -186,10 +207,10 @@ def bot_allowed(owner, bot_id=None):
         return False
 
 
-def context(location, tool_available=True):
+def context(location, tool_available=True, request=""):
     status = (location or {}).get('status', 'not_shared')
     text = ('\n\nFor this turn, device location is ' + status + '. '
-            'Use maps_route for location, driving distance, travel time or directions questions. '
+            'Use maps_route for location, walking or driving distance, travel time or directions questions. '
             'The host holds any device coordinates; they are not a saved home address. '
             'Default to the device origin for "from me" or "here". Never substitute a remembered '
             'town or town-to-town estimate. If location is not shared, offer the composer’s '
@@ -199,11 +220,23 @@ def context(location, tool_available=True):
             'is not configured or fails, say the route estimate is unavailable here and link '
             'to Google Maps; do not look up a generic town distance as a substitute. '
             'Resolve an ambiguous destination before claiming a store-specific distance.')
+    if WALKING.search(request):
+        text += (" For nearby recommendations, find matching places and exact addresses via search. "
+                 "For walking estimates use maps_route with mode=walking for each shortlisted destination (up to three), "
+                 "using the exact starting place supplied in this request as origin when given. "
+                 "Clarify ambiguous origins. Never open map websites to measure routes or work "
+                 "around consent pages. Label Google Maps estimates and keep each link with its place. "
+                 "If reporting walking estimates include this warning once: " + PATH_WARNING)
+        if walking_only(request) and not os.environ.get('GOOGLE_MAPS_API_KEY', '').strip():
+            text += (" The Routes API key is missing. Use walking links only. "
+                     "Do not claim distances or times or retry through a browser.")
     if not tool_available:
         text += (' The maps_route tool is unavailable in this chat mode or Bot policy. '
                  'Offer a Google Maps link https://www.google.com/maps/dir/?api=1&destination= '
                  'with the destination URL-encoded and travelmode=driving. Omit the origin '
                  'so Maps can use its own current location. No in-chat miles/minutes are verified.')
+    if walking_only(request):
+        text = text.replace('travelmode=driving', 'travelmode=walking')
     return text
 
 
@@ -275,6 +308,7 @@ def route(destination, location, *, origin='', mode='driving', authorize=lambda:
                 'distance_miles': round(distance / 1609.344, 1), 'duration_minutes': max(1, round(seconds / 60)),
                 'origin': origin or 'Current device location', 'location_accuracy_meters': None if origin else location['accuracy_meters'],
                 'maps_url': maps_url(destination, origin, mode, place_id), 'source': 'Google Routes API',
-                'instruction': 'Report this estimated route distance and travel time, say it starts from the device fix or stated address, and include Open in Google Maps. Travel time can change.'}
+                'instruction': (PATH_WARNING + ' Include this warning. ' if mode in ('walking', 'bicycling') else '') +
+                    'Report this estimated route distance and travel time, say it starts from the device fix or stated address, and include Open in Google Maps. Travel time can change.'}
     except (requests.RequestException, ValueError, TypeError, KeyError, IndexError, AttributeError):
         return {**result, 'status': 'route_unavailable', 'reason': 'The route estimate is unavailable. Open Google Maps to check it.'}

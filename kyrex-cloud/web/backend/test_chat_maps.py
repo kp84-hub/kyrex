@@ -246,3 +246,60 @@ def test_later_engine_turn_retains_native_route_context_without_retaining_a_loca
     'Compare walking and driving distance to Example store'])
 def test_native_parser_leaves_ambiguous_or_combined_work_with_existing_engine(text):
     assert maps.route_request(text) is None
+
+
+def test_walking_recommendation_reaches_routes_instead_of_browser(monkeypatch):
+    question = "Im at the Central Hotel so walking distance for a bagel shop"
+    assert maps.requested(question)
+    assert maps.route_request(question) is None  # discover candidates, never geocode the category
+    calls = fake_routes(monkeypatch)
+    engine = chat.EngineSession.__new__(chat.EngineSession)
+    engine.maps_owner = 'alice'
+    engine.bot_id = None
+    engine.allowed_tools = {'maps_route'}
+    engine._maps_request = question
+    engine._maps_location = None
+    assert 'mode=walking' in maps.context(None, request=question)
+    for index in range(3):
+        ok, result = engine._handle_maps_route({
+            'destination': f'{index + 1} Main St', 'origin': 'Central Hotel'})
+        assert ok and result['status'] == 'verified'
+        assert result['travel_mode'] == 'walking'
+        assert 'travelmode=walking' in result['maps_url']
+        assert maps.PATH_WARNING in result['instruction']
+        payload = calls[-1][1]['json']
+        assert payload['travelMode'] == 'WALK' and 'routingPreference' not in payload
+        assert payload['origin'] == {'address': 'Central Hotel'}
+    assert not engine._handle_maps_route({'destination': '4 Main St'})[0]
+    assert len(calls) == 3
+
+
+@pytest.mark.parametrize('question,mode', [
+    ('Walking distance from East Hotel to Central Station', 'walking'),
+    ('How long does it take to walk from East Hotel to Central Station?', 'walking'),
+    ('How long to drive from East Hotel to Central Station?', 'driving'),
+    ('Driving time from East Hotel to Central Station', 'driving'),
+    ('Directions from East Hotel to Central Station on foot', 'walking'),
+])
+def test_explicit_routes_and_mode(monkeypatch, question, mode):
+    calls = fake_routes(monkeypatch)
+    args = maps.route_request(question)
+    assert args == {'origin': 'East Hotel', 'destination': 'Central Station', 'mode': mode}
+    result = maps.route(location=None, **args)
+    assert calls[0][1]['json']['travelMode'] == maps.MODES[mode]
+    assert (maps.PATH_WARNING in maps.route_reply(result)) == (mode == 'walking')
+
+
+def test_walk_fallback_and_intent_boundaries(monkeypatch):
+    monkeypatch.delenv('GOOGLE_MAPS_API_KEY', raising=False)
+    monkeypatch.setattr(maps.requests, 'post', lambda *a, **k: pytest.fail('unexpected network'))
+    query = 'Find coffee within walking distance of Central Hotel'
+    assert 'walking links only' in maps.context(None, request=query)
+    assert 'travelmode=walking' in maps.context(None, False, request=query)
+    result = maps.route('Example Cafe', None, origin='Central Hotel', mode='walking')
+    assert result['status'] == 'maps_only' and 'distance_miles' not in result
+    assert not maps.walking_only('Compare walking and driving distance to a cafe')
+    assert not maps.requested('My walking workout is finished')
+    assert not maps.requested('Can you walk me through the results?')
+    assert maps.route_request('Walk from Central Hotel to a cafe and book a table') is None
+    assert maps.route_request("Walking distance from Central Hotel to a cafe") is None
