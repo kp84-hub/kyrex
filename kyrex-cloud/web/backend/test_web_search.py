@@ -352,3 +352,56 @@ def test_coordinator_rejects_search_page_retry_before_submitting_browser_work(st
         'task': json.dumps({'url': 'https://www.google.com/search?q=public'})})
     assert not approved and result['error_type'] == 'use_search_api'
     assert store.wire.calls == []
+
+
+def test_link_subject_handles_punctuation_and_ambiguity():
+    rows = [{'role': 'assistant', 'content': "John’s of Times Square — whole pies. **Second Cafe** has slices."}]
+    assert search.link_subject('Give me the link for johns', rows) == 'John’s of Times Square'
+    assert search.link_subject('website for second cafe?', rows) == 'Second Cafe'
+    assert search.link_subject('Give me the link for johns and book a table', rows) is None
+    assert search.link_subject('link for johns', [{**rows[0], 'model_content': 'filtered'}]) is None
+    rows[0]['content'] = "**John's Bakery** and **John's Cafe**"
+    assert search.link_subject('link for johns', rows) is None
+
+
+def test_link_recovery_matches_only_unambiguous_public_search_results():
+    name = "John's of Times Square"
+    hit = {'title': 'John’s NYC Pizzeria | Times Square', 'url': 'https://www.johnspizza.example/'}
+    assert hit['url'] in search.link_recovery(name, [hit])
+    for bad in ['javascript:alert(1)', 'https://johns.local/', 'https://johns.example/?key=abc',
+                'https://johns.example/)bad', 'https://unrelated.example/']:
+        assert bad not in search.link_recovery(name, [{**hit, 'url': bad}])
+    assert hit['url'] not in search.link_recovery(name, [hit, {**hit, 'url': 'https://johns.example/'}])
+    assert 'Search Google' in search.link_recovery(name, [])
+
+
+from test_vision import setup as link_setup
+
+
+def test_named_followup_recovers_incomplete_search_and_discards_draft(store, link_setup, monkeypatch):
+    from test_chat_bot_policy import _StubSession
+    # Set up the coordinator profile after the search fixture sets its test secret.
+    connected(store)
+    store.wire.data = {'results': [{'title': 'John’s NYC Pizzeria | Times Square',
+                                   'url': 'https://www.johnspizza.example/', 'content': 'pizza'}]}
+    conv = link_setup[3]
+    chat._append_message('alice', conv, 'assistant', "John's of Times Square — whole pies only.")
+    chat._write('alice', conv)
+    handler = chat.EngineSession._handle_web_search
+
+    class Engine(_StubSession):
+        def run_turn(self, text, on_token, cancel_check=None):
+            assert "John's of Times Square" in self.surface_context
+            self._chat_progress = lambda *_: None
+            self.bot_id = 'chief'
+            assert handler(self, {'query': "John's of Times Square"})[0]
+            self._turn_outcome = 'incomplete'
+            on_token('https://guessed.example/')
+            return 'https://guessed.example/', None
+
+    monkeypatch.setattr(chat, 'EngineSession', Engine)
+    response = link_setup[4].post('/api/chat', json={'conversation_id': conv['conversation_id'],
+                                                    'message': 'Give me the link for johns'})
+    assert response.status_code == 200 and 'https://www.johnspizza.example/' in response.text, response.text
+    assert 'guessed.example' not in response.text and len(store.wire.calls) == 1
+    assert 'johnspizza.example' in chat.get_conversation('alice', conv['conversation_id'])['messages'][-1]['content']
