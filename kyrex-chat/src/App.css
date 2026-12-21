@@ -1827,3 +1827,37 @@ button:focus-visible,
 }
 .work-result-preview > :last-child { margin-bottom: 0; }
 .work-result-details > summary { color: var(--accent); padding: 12px 0; font-weight: 600; }
+
+/* Keep nearby options readable at narrow widths and larger text sizes. */
+.markdown ul.place-list {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 0.75em;
+}
+
+.place-list > li {
+  padding: 0.65em 0;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+.place-title {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(46%);
+  align-items: baseline;
+  gap: 0.15em 0.6em;
+}
+
+.place-title span {
+  color: #90b9ff;
+  font-weight: 600;
+}
+
+.place-address, .markdown .place-notes {
+  color: var(--text-dim);
+  font-size: 0.94em;
+}
+
+.markdown > :is(ol, ul):not(.place-list) > li:has(> strong:first-child, > p:first-child > strong:first-child) + li {
+  margin-top: 0.55em;
+}

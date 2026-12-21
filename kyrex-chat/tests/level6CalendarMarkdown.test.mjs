@@ -119,6 +119,8 @@ function renderMessage(content) {
     const breaks = li.querySelectorAll("br");
     assert.equal(breaks.length, 1,
       `item ${i}: exactly one hard line break precedes Trainer`);
+    // React may split the leading newline into its own adjacent text node.
+    breaks[0].parentNode.normalize();
     const afterBreak = breaks[0].nextSibling?.textContent || "";
     assert.match(afterBreak, new RegExp(`^\\s*Trainer: ${trainers[i]}\\b`),
       `item ${i}: Trainer starts immediately after the hard break`);
@@ -143,4 +145,24 @@ function renderMessage(content) {
   }
 }
 
-console.log("level6CalendarMarkdown: all rendering-contract checks passed");
+
+
+// Nearby recommendations share this Markdown renderer. Test both a saved
+// paragraph and a new formatted reply without changing unrelated Markdown.
+{
+  const dom = renderMessage("From the hotel (120 W 41st St), three options within a short walk: First Bakery at Market Hall (424 5th Ave, between 37th & 38th, ~8 min — closest, serves coffee), Best Bagel & Coffee (225 W 35th St, ~10 min, good coffee), and Third Shop (108 W 32nd St, ~10–12 min, classic). Sources: [Guide](https://example.org/guide). Times are estimates.");
+  const items = dom.querySelectorAll(".place-list li");
+  assert.equal(items.length, 3);
+  assert.equal(items[0].querySelector(".place-address").textContent, "424 5th Ave, between 37th & 38th");
+  assert.match(items[0].textContent, /closest, serves coffee/);
+  assert.equal(items[1].querySelector("strong").textContent, "Best Bagel & Coffee");
+  assert.equal(items[2].querySelector(".place-title span").textContent, "~10–12 min");
+  assert.equal(dom.querySelector(".place-notes a").href, "https://example.org/guide");
+  assert.match(dom.querySelector(".place-notes").textContent, /Times are estimates/);
+  assert.equal(renderMessage("A walk: One (12 St, ~2 min), two unknown.").querySelector(".place-list"), null);
+  const fresh = renderMessage("- **Market** — about 5 min  \n  11 Main St, open late\n- **Cafe** — 7 min  \n  12 Main St");
+  assert.equal(fresh.querySelectorAll("li strong").length, 2);
+  assert.equal(fresh.querySelectorAll("li br").length, 2);
+}
+
+console.log("Calendar and nearby recommendation rendering checks passed");
