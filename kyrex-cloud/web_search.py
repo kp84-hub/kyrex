@@ -10,7 +10,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlsplit, urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 import connectors
@@ -236,3 +236,64 @@ def bot_allowed(owner, bot_id=None):
         return decision['matched_rule'] is None or decision['effective_tier'] == 0
     except Exception:
         return False
+
+
+_LINK_REQUEST = re.compile(
+    r"(?:(?:can|could|would) you )?(?:please )?(?:(?:give|show|send|get|find) me |what(?:'s| is) )?"
+    r"(?:(?:a|the) )?(?:official )?(?:link|website|url|site) (?:for|to|of) "
+    r"([\w&'’ -]{2,72})[?.!]*", re.I)
+_LABEL = re.compile(
+    r"(?:^\s*(?:[-*•]|\d+[.)])?\s*([^\n]{2,90}?)\s+[—–]|\*\*([^*\n]{2,90})\*\*|"
+    r"\[([^\]\n]{2,90})\]\()", re.M)
+
+
+def _words(text):
+    return re.findall(r"\w+", text.casefold().replace("’", "").replace("'", ""))
+
+
+def link_subject(request, messages):
+    """Resolve only named references in recent displayed recommendations."""
+    match = _LINK_REQUEST.fullmatch(request.strip())
+    if not match or re.search(r'\b(?:and|then|also|my|login|reset|password|approve|book|buy)\b',
+                              match[1], re.I):
+        return None
+    wanted = _words(match[1])
+    if not wanted or len(wanted[0]) < 3:
+        return None
+    for message in reversed(messages[-8:]):
+        if (message.get('role') != 'assistant' or 'model_content' in message
+                or message.get('email_evidence') or message.get('approval')):
+            continue
+        labels = {}
+        for row in _LABEL.finditer(str(message.get('content') or '')[:6000]):
+            name = next(group for group in row.groups() if group).strip(' *')
+            words = _words(name)
+            if (words[:len(wanted)] == wanted and len(words) <= 10
+                    and re.fullmatch(r"[\w&'’ .-]{2,90}", name)
+                    and connectors.redact_text(name) == name):
+                labels[tuple(words)] = name
+        if labels:
+            return next(iter(labels.values())) if len(labels) == 1 else None
+    return None
+
+
+def link_recovery(name, results):
+    """Return a single matching public search hit, never certify ownership."""
+    words = _words(name)
+    candidates = {}
+    for row in results:
+        url = public_url(row.get('url'))
+        if not url or not url.startswith('https://') or re.search(r'[<>()?#]', url):
+            continue
+        host = urlsplit(url).hostname.lower().removeprefix('www.')
+        title = _words(row.get('title') or '')
+        if (not host.split('.')[0].startswith(words[0]) or
+                not all(word in title for word in words if len(word) > 2)):
+            continue
+        candidates.setdefault(host, url)
+    if len(candidates) == 1:
+        host, url = next(iter(candidates.items()))
+        return f"Search result for **{name}** · [{host}]({url})"
+    query = urlencode({'q': name + ' official website'})
+    return (f"I couldn't confirm the website for **{name}**. "
+            f"[Search Google for the official site](https://www.google.com/search?{query})")
