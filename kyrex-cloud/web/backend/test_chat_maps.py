@@ -303,3 +303,70 @@ def test_walk_fallback_and_intent_boundaries(monkeypatch):
     assert not maps.requested('Can you walk me through the results?')
     assert maps.route_request('Walk from Central Hotel to a cafe and book a table') is None
     assert maps.route_request("Walking distance from Central Hotel to a cafe") is None
+
+
+CURRENT_WALK = 'Find me the three best bagel shops within walking distance of my current location.'
+
+
+@pytest.mark.parametrize('location', [None, {'status': 'denied'}, {'status': 'unavailable'},
+                                      fix(accuracy_meters=500), fix(captured_at=time.time()*1000 - 120000)])
+def test_current_walk_missing_location_cannot_fall_back_to_hotel(setup, monkeypatch, location):
+    conv = setup[3]
+    chat._append_message('alice', conv, 'user', "I'm at the Old Hotel")
+    chat._write('alice', conv)
+    monkeypatch.setattr(chat, '_get_engine_session', lambda *a, **k: pytest.fail('no inferred origin'))
+    body = {'conversation_id': conv['conversation_id'], 'message': CURRENT_WALK}
+    if location:
+        body['device_location'] = location
+    response = setup[4].post('/api/chat', json=body)
+    assert response.status_code == 200 and 'needs_origin' in response.text, response.text
+    assert 'Old Hotel' not in response.text
+
+
+@pytest.mark.parametrize('verified', [True, False])
+def test_device_walking_only_publishes_host_routes(setup, monkeypatch, verified):
+    calls = fake_routes(monkeypatch)
+    handler = chat.EngineSession._handle_maps_route
+
+    class Engine(_StubSession):
+        def run_turn(self, text, on_token, cancel_check=None):
+            assert not self.conversation_context
+            assert not handler(self, {'destination': 'Cafe', 'origin': 'Old Hotel'})[0]
+            if verified:
+                assert handler(self, {'destination': 'New Cafe, 10 Main St'})[0]
+            on_token("You are at the Old Hotel")
+            return "OSM verified the Old Hotel route", None
+
+    monkeypatch.setattr(chat, 'EngineSession', Engine)
+    cid = setup[3]['conversation_id']
+    response = setup[4].post('/api/chat', json={'conversation_id': cid, 'message': CURRENT_WALK,
+                                               'device_location': fix()})
+    assert response.status_code == 200 and 'Old Hotel' not in response.text, response.text
+    assert ('New Cafe' if verified else 'landmark') in response.text, response.text
+    assert len(calls) == int(verified)
+    if verified:
+        assert calls[0][1]['json']['origin']['location']['latLng']['latitude'] == fix()['latitude']
+    saved = json.dumps(chat.get_conversation('alice', cid))
+    assert 'Old Hotel' not in saved and str(fix()['latitude']) not in saved
+
+
+def test_walking_discovery_origin_guard(monkeypatch):
+    assert maps.current_walk('Find shops within walking distance of my current location')
+    assert not maps.current_walk('I am at Central Mall, find shops within walking distance')
+    assert not maps.current_walk('Find shops within walking distance near me and send an email')
+    assert maps.location_problem(None) and maps.location_problem(fix(accuracy_meters=151))
+    assert maps.location_problem(fix(captured_at=time.time()*1000-61000))
+    assert not maps.location_problem(fix())
+    engine = chat.EngineSession.__new__(chat.EngineSession)
+    engine.maps_owner = 'alice'
+    engine.bot_id = None
+    engine.allowed_tools = {'maps_route'}
+    engine._maps_request = 'Find coffee within walking distance of my current location'
+    engine._maps_location = fix()
+    engine._device_routes = {}
+    calls = fake_routes(monkeypatch)
+    assert not engine._handle_maps_route({'origin': 'my current location', 'destination': 'Cafe'})[0]
+    assert not calls
+    assert engine._handle_maps_route({'destination': 'Cafe'})[0]
+    assert 'Cafe' in maps.walking_results(engine._device_routes)
+    assert 'landmark' in maps.walking_results({})

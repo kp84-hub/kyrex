@@ -1226,6 +1226,9 @@ class EngineSession:
                 and chat_maps.bot_allowed(owner, self.bot_id))
         if not allowed():
             return False, {'error': 'Maps access is not available for this turn.'}
+        device_routes = getattr(self, '_device_routes', None)
+        if device_routes is not None and frame.get('origin'):
+            return False, {'error': 'Omit origin to use the current device location.'}
         if getattr(self, '_maps_calls', 0) >= 3:
             return False, {'error': 'Use the existing Maps link or ask for a more specific destination.'}
         self._maps_calls = getattr(self, '_maps_calls', 0) + 1
@@ -1236,6 +1239,9 @@ class EngineSession:
             result = chat_maps.route(frame.get('destination'), getattr(self, '_maps_location', None),
                 origin=origin, mode='walking' if chat_maps.walking_only(request) else frame.get('mode', 'driving'),
                 authorize=allowed)
+            if (device_routes is not None and allowed() and result.get('status') == 'verified'
+                    and result['travel_mode'] == 'walking' and result['origin'] == 'Current device location'):
+                device_routes[result['maps_url']] = result
             return (True, result) if allowed() else (False, {'error': 'Maps access was stopped or changed.'})
         except ValueError as exc:
             return False, {'error': str(exc)}
@@ -5314,7 +5320,11 @@ async def stream_chat(
                                                   request_id, cancel_event, workspace_id):
             yield frame
         return
-    if maps_arguments is not None:
+    device_routes = None
+    if (maps_request and maps_arguments is None and not image_ids
+            and chat_maps.current_walk(user_content)):
+        device_routes = {}
+    if maps_arguments is not None or (device_routes is not None and chat_maps.location_problem(turn_location)):
         async for frame in chat_maps.stream_route(sys.modules[__name__], user, conv, user_content,
                 maps_arguments, turn_location, request_id, cancel_event, workspace_id):
             yield frame
@@ -6270,7 +6280,9 @@ async def stream_chat(
             logging.getLogger(__name__).warning("Coordinator recall unavailable")
     maps_context = chat_maps.context(turn_location, resolved_ws is not None
         and chat_maps.bot_allowed(user, bot_binding), request=user_content) if maps_request else ''
-    if resolved_ws is not None:
+    if device_routes is not None:
+        memory_suffix = ''
+    elif resolved_ws is not None:
         maps_context += chat_maps.history_context(conv)
     if maps_request and bot_cfg is not None:
         bot_cfg['maps_request'] = True
@@ -6706,7 +6718,7 @@ async def stream_chat(
 
         persisted_dialogue = recent_conversation_messages(
             bot_dialogue(user, conv) if bot_binding and not fitness_read_only else conv)
-        engine_session.conversation_context = persisted_dialogue
+        engine_session.conversation_context = [] if device_routes is not None else persisted_dialogue
 
         if voice_reply:
             # Per-turn context already refreshes on reused engine sessions.
@@ -6730,6 +6742,7 @@ async def stream_chat(
                 engine_session._maps_request = user_content if maps_request else ''
                 engine_session._maps_location = turn_location
                 engine_session._maps_calls = 0
+                engine_session._device_routes = device_routes
                 engine_session._fitness_request_text = fitness_query
                 engine_session._fitness_profile_question = next((message.get('content','') for message
                     in reversed(conv.get('messages',[])) if message.get('role') == 'assistant'), '')
@@ -6829,6 +6842,7 @@ async def stream_chat(
                 engine_session._followup_turn = None
                 engine_session._fitness_read_only = False
                 engine_session._maps_location = None
+                engine_session._device_routes = None
                 engine_session._maps_request = ''
                 engine_session._fitness_request_text = ''
                 engine_session._fitness_profile_question = ''
@@ -7022,8 +7036,9 @@ async def stream_chat(
                             "__outcome__" in late or "__error__" in late):
                         finished = True
                 break
-            full.append(token)
-            yield {"type": "delta", "content": token}
+            if device_routes is None:
+                full.append(token)
+                yield {"type": "delta", "content": token}
 
         # Drain any residual frames the worker may have enqueued so the queue
         # and worker's producer never deadlock on a full/non-consumed queue.
@@ -7072,6 +7087,10 @@ async def stream_chat(
         # markers can never become assistant message text. Error text is not
         # touched (a real failure stays visible). Task-completion semantics
         # live in the engine and are unaffected by this sanitization.
+        if device_routes is not None and outcome is _SENTINEL:
+            if not chat_maps.bot_allowed(user, bot_binding):
+                device_routes.clear()
+            final_text = chat_maps.walking_results(device_routes)
         final_text = sanitize_assistant_text(final_text)
         unfinished_notice = None
         if outcome is _SENTINEL and engine_session is not None:

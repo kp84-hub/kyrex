@@ -31,6 +31,37 @@ def requested(text):
                 or re.search(r'\b(?:driving (?:time|distance|directions?)|directions?|drive) from .+ to ', text, re.I))
 
 
+def current_walk(text):
+    """Nearby walking discovery anchored to this turn, never a historical place."""
+    return bool(walking_only(text)
+                and re.search(r'\b(?:current location|near me|from (?:me|here)|around me|where I am)\b', text, re.I)
+                and not re.search(r'\b(?:book|reserve|send|email|cancel|buy|schedule|remind|delete|order|pay|post|create|update|then|also)\b', text, re.I))
+
+
+def location_problem(location):
+    fix = validate_location(location)
+    if fix['status'] == 'denied':
+        return "Location permission is blocked. Allow location access or type your nearest landmark and city."
+    if fix['status'] != 'available' or time.time() * 1000 - fix['captured_at'] > 60000:
+        return "I don't have a fresh location for this request. Tap Use current location or tell me a nearby landmark and city."
+    if fix['accuracy_meters'] > 150:
+        return "Your location is too approximate for a walking search. Try again outdoors or tell me a nearby landmark and city."
+    return ''
+
+
+def walking_results(results):
+    """Render only host-verified routes from this request's device fix."""
+    if not results:
+        return ("I couldn't verify a walking route from your device location. "
+                "What landmark and city are you near? I can search from there.")
+    lines = ["Google Maps walking estimates from your device location:", ""]
+    for route in sorted(results.values(), key=lambda row: row['duration_seconds']):
+        name = re.sub(r'([^\w ,.-])', r'\\\1', route['destination'])
+        lines.append(f"- **{name}** — {route['duration_minutes']} min on foot  \n"
+                     f"  {route['distance_meters']:,.0f} m · [Open in Google Maps]({route['maps_url']})")
+    return '\n'.join(lines) + '\n\n' + PATH_WARNING
+
+
 def route_request(text, messages=()):
     """Recognize one explicit route, never an address guessed from old chat."""
     if not isinstance(text, str) or len(text) > 2000 or '\n' in text:
@@ -148,7 +179,10 @@ async def stream_route(chat, owner, conv, text, arguments, location, request_id,
     chat._write(owner, conv)
     yield {'type': 'conversation', 'conversation_id': cid}
     try:
-        result = await asyncio.to_thread(route, location=location, authorize=authorized, **arguments)
+        if arguments is None:
+            result = {'status': 'needs_origin', 'prompt': location_problem(location)}
+        else:
+            result = await asyncio.to_thread(route, location=location, authorize=authorized, **arguments)
     except ValueError as exc:
         raise chat.ChatUnavailable(str(exc)) from None
     if not authorized():
@@ -157,7 +191,7 @@ async def stream_route(chat, owner, conv, text, arguments, location, request_id,
             return
         raise chat.ChatUnavailable('Maps access changed before the route was ready.')
     conv = chat.get_conversation(owner, cid)
-    answer = chat.sanitize_assistant_text(route_reply(result))
+    answer = chat.sanitize_assistant_text(result.get('prompt') or route_reply(result))
     message = chat._append_message(owner, conv, 'assistant', answer, identity=aid)
     message['maps_route'] = {'request': text, 'status': result['status']}
     chat._write(owner, conv)
@@ -220,6 +254,11 @@ def context(location, tool_available=True, request=""):
             'is not configured or fails, say the route estimate is unavailable here and link '
             'to Google Maps; do not look up a generic town distance as a substitute. '
             'Resolve an ambiguous destination before claiming a store-specific distance.')
+    if current_walk(request):
+        text += (" The owner may have moved. Never use past locations, prior results, saved addresses or "
+                 "browser geolocation as a starting point. Omit origin in every maps_route call. "
+                 "Use full destination names and addresses. Only this turn's verified device routes "
+                 "will be shown. Do not use OSM or another routing provider.")
     if WALKING.search(request):
         text += (" For nearby recommendations, find matching places and exact addresses via search. "
                  "For walking estimates use maps_route with mode=walking for each shortlisted destination (up to three), "
