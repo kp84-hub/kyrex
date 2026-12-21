@@ -378,8 +378,9 @@ def test_link_recovery_matches_only_unambiguous_public_search_results():
 from test_vision import setup as link_setup
 
 
-def test_named_followup_recovers_incomplete_search_and_discards_draft(link_setup, store, monkeypatch):
+def test_named_followup_recovers_incomplete_search_and_discards_draft(store, link_setup, monkeypatch):
     from test_chat_bot_policy import _StubSession
+    # Set up the coordinator profile after the search fixture sets its test secret.
     connected(store)
     store.wire.data = {'results': [{'title': 'John’s NYC Pizzeria | Times Square',
                                    'url': 'https://www.johnspizza.example/', 'content': 'pizza'}]}
