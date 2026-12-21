@@ -1861,3 +1861,17 @@ button:focus-visible,
 .markdown > :is(ol, ul):not(.place-list) > li:has(> strong:first-child, > p:first-child > strong:first-child) + li {
   margin-top: 0.55em;
 }
+
+.markdown .place-list + p:last-child {
+  font-size: 0.94em;
+  color: var(--text-dim);
+}
+
+.place-list .place-title strong {
+  text-wrap: balance;
+}
+
+.place-source {
+  margin-top: 0.2em;
+  font-size: 0.94em;
+}

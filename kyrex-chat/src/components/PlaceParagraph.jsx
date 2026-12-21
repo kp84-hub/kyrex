@@ -37,16 +37,68 @@ export default function PlaceParagraph({ node, children, ...props }) {
   return (
     <>
       <p>{result.intro}</p>
-      <ul className="place-list" role="list">
-        {result.places.map(({ name, address, duration, note }, index) => (
-          <li key={index}>
-            <div className="place-title"><strong>{name}</strong> <span>{duration}</span></div>
-            <div className="place-address">{address}</div>
-            {note && <div>{note}</div>}
-          </li>
-        ))}
-      </ul>
+      <Places places={result.places} />
       {(result.tail || more.length > 0) && <p className="place-notes">{result.tail}{more}</p>}
     </>
   );
+}
+
+function Places({ places, tag: List = 'ul', ...props }) {
+  return (
+    <List {...props} className="place-list" role="list">
+      {places.map(({ name, address, duration, note }, index) => (
+        <li key={index}>
+          <div className="place-title"><strong>{name}</strong> <span>{duration}</span></div>
+          <div className="place-address">{address}</div>
+          {note && <div>{note}</div>}
+        </li>
+      ))}
+    </List>
+  );
+}
+
+const durationPattern = /(?:~|≈|(?:roughly|about|around|approximately)\s+(?:an?\s+)?)?\d{1,3}(?:\s*[–-]\s*\d{1,3})?[\s-]*min(?:ute)?s?\b(?:\s+walk)?/i;
+const clean = value => value.replace(/^[\s—–,:·-]+/, '').trim();
+const meaningful = children => React.Children.toArray(children)
+  .filter(child => typeof child !== 'string' || child.trim());
+
+function placeItem(item) {
+  if (item.type !== 'li' || item.props.className) return null;
+  let parts = meaningful(item.props.children);
+  if (parts.length === 1 && parts[0].type === PlaceParagraph) {
+    parts = meaningful(parts[0].props.children);
+  }
+  const [title, ...details] = parts;
+  if (title?.type !== 'strong' || typeof details[0] !== 'string') return null;
+  const text = details.shift();
+  const match = durationPattern.exec(text);
+  if (!match) return null;
+  let address = clean(text.slice(0, match.index)).replace(/[,·—–]\s*$/, '');
+  let tail = text.slice(match.index + match[0].length);
+  // Also support the coordinator's time-first format with a hard line break.
+  if (!address && !tail.trim() && details[0]?.type === 'br' && typeof details[1] === 'string') {
+    details.shift();
+    const line = details.shift().trim();
+    const split = line.search(/(?:\s+[—–·]\s+|\.\s+|,\s+)/);
+    address = split < 0 ? line : line.slice(0, split);
+    tail = split < 0 ? '' : line.slice(split);
+  }
+  if (!/^\d/.test(address) || address.length > 200 || (tail && !/^[\s.,—–·]/.test(tail))) return null;
+  const time = match[0].replace(/^(roughly|about|around|approximately)\s+(?:an?\s+)?/i, '~')
+    .replace(/[\s-]*min(?:ute)?s?(?:\s+walk)?$/i, ' min');
+  const source = tail.endsWith('(') && details.length === 2
+    && details[0]?.props?.href && details[1] === ')';
+  const description = clean((source ? tail.slice(0, -1) : tail).replace(/^\.\s*/, ''));
+  return { name: title.props.children, address, duration: time,
+    note: <>{description}{source ? <div className="place-source">{details[0]}</div>
+      : <>{description && details.length ? ' ' : ''}{details}</>}</> };
+}
+
+export function PlaceList({ node, children, ...props }) {
+  const List = node.tagName;
+  const places = meaningful(children).map(placeItem);
+  if (places.length < 2 || !places.every(Boolean) || props.className) {
+    return <List {...props}>{children}</List>;
+  }
+  return <Places {...props} tag={List} places={places} />;
 }
