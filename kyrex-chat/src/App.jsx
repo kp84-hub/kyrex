@@ -221,6 +221,18 @@ export default function App() {
     setSidebarOpen(false);
   };
 
+  // A fresh view keeps the coordinator binding, pending work and transcript intact.
+  const [hiddenHistory, setHiddenHistory] = useState(null);
+  useEffect(() => { setHiddenHistory(null); }, [activeId]);
+  const coordinator = bots.find(bot => bot.id === activeBotId && bot.coordinator && bot.manageable);
+  const freshView = coordinator && hiddenHistory?.id === activeId && hiddenHistory;
+  const toggleHistory = () => {
+    setHiddenHistory(freshView ? null : {
+      id: activeId, ids: new Set(messages.map(m => m.id).filter(Boolean)),
+    });
+    setSidebarOpen(false);
+  };
+
   const startNewChat = async () => {
     if (setupRequired) return;
     await newChat();
@@ -267,7 +279,10 @@ export default function App() {
   const transcript = previewConversation
     ? messages.filter(message => !message.superseded_level6_preview)
     : messages;
-  const visibleMessages = transcript.map(message => {
+  const displayed = freshView ? transcript.filter(m => !freshView.ids.has(m.id)
+    || m.durable_active || m.delegated_active || m.streaming || m.approval
+    || m.task || m.coordinator_status === 'running') : transcript;
+  const visibleMessages = displayed.map(message => {
     if (!(message.durable_active || message.delegated_active)
       || message.task?.taskId !== targetActivity?.task_id) return message;
     let events = message.events || [];
@@ -378,6 +393,10 @@ export default function App() {
         activeId={activeId}
         onSelect={selectConversation}
         onNew={startNewChat}
+        coordinatorName={coordinator?.name}
+        historyHidden={Boolean(freshView)}
+        onToggleHistory={isConversationReady && !isGenerating && !pendingCoordinator
+          && !worksheetOpen && !previewConversation ? toggleHistory : null}
         onOpenBot={async botId => { await openBot(botId); setSidebarOpen(false); }}
         onDelete={removeConversation}
         onSettings={() => { setSettingsOpen(true); setBotsOpen(false); setConnectionsOpen(false); setSidebarOpen(false); }}

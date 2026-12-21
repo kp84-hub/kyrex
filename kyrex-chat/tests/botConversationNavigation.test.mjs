@@ -22,7 +22,7 @@ save('chief-chat','chief','The Overwatcher','Saved coordinator history.');
 for(let i=1;i<=4;i++) save('calendar-'+i,'calendar','Calendar history '+i,'Saved calendar conversation '+i);
 records.get('calendar-1').activity={kind:'task',task_id:'pending',status:'awaiting_approval',text:'Calendar change needs approval'};
 save('plain-1',null,'New chat','First ordinary chat.'); save('plain-2',null,'New chat','Second ordinary chat.');
-const roster=[{id:'chief',name:'The Overwatcher',status:'running'},
+const roster=[{id:'chief',coordinator:true,manageable:true,name:'The Overwatcher',status:'running'},
   {id:'calendar',name:'Calendar Bot',status:'running'}, {id:'dev',name:'Developer Bot',status:'running'},
   {id:'budget',name:'Budget Bot',status:'running'}];
 const posts=[]; let sequence=0,holdCalendar=false,releaseCalendar,calendarHistoryGets=0;
@@ -68,6 +68,20 @@ try {
   assert.equal(node.querySelectorAll('.conversation-item').length,4,'four Calendar chats occupy one row; ordinary chats remain separate');
   assert.equal(node.querySelector('.conversation-history-toggle'),null,'one continuous chat has no History submenu');
   assert.match(node.querySelector('.conversation-list').textContent,/Waiting for your approval/);
+  const action = label => [...node.querySelectorAll('button')].find(b => b.textContent.includes(label));
+  assert.ok(action('New Chat without Bot'));
+  await act(async()=>action('Fresh view').click());
+  assert.doesNotMatch(node.querySelector('.message-list').textContent,/Saved coordinator history/);
+  assert.equal(picker().value,'chief');
+  await act(async()=>action('Show earlier messages').click());
+  assert.match(node.querySelector('.message-list').textContent,/Saved coordinator history/);
+  const confirm = window.confirm;
+  let warned = false;
+  window.confirm = text => { warned = text.includes('cannot be recalled'); return false; };
+  try { await act(async()=>current().querySelector('.conversation-delete').click()); }
+  finally { window.confirm = confirm; }
+  assert.ok(warned);
+  assert.equal(records.size,7);
   await choose('calendar');
   assert.match(node.querySelector('.message-list').textContent,/Saved calendar conversation 4/);
   await choose('chief'); await choose('calendar');

@@ -76,3 +76,30 @@ def test_no_fts(monkeypatch):
         raise recall.sqlite3.OperationalError()
     monkeypatch.setattr(recall.sqlite3, "connect", missing)
     assert "recent" in read(pair("recent"))
+
+
+def test_latest_request_does_not_require_an_answer_or_pair_across_threads(tmp_path):
+    enable()
+    history = pair("older discussion") + pair("which telescope should I buy?")[:1]
+
+    result = read(history)
+    assert 'previous user request' in result and 'which telescope' in result
+
+    assert not any("which telescope" in p.read_text() for p in tmp_path.rglob("*.md"))
+
+
+def test_handoff_omits_long_reply_and_current_retry():
+    enable()
+    history = pair("choose a telescope", "excluded detail " * 600)
+    history.append({**pair("what did I ask?")[0], "id": "current"})
+    result = recall.context("alice", "chief", "what did I ask?", history,
+                            lambda *_: None, lambda *_: True, current_id="current")
+    assert "choose a telescope" in result
+    assert "excluded detail" not in result and "what did I ask" not in result
+
+
+def test_withheld_latest_does_not_relabel_older_request():
+    enable()
+    result = read(pair("first") + pair("my password is private"))
+    assert "Latest request unavailable" in result
+    assert "private" not in result
