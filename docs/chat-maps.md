@@ -59,3 +59,20 @@ not a replacement for a verified route.
 References: [Maps URLs](https://developers.google.com/maps/documentation/urls/get-started),
 [Compute Routes](https://developers.google.com/maps/documentation/routes/compute_route_directions),
 [browser location](https://developer.mozilla.org/en-US/docs/Web/API/Geolocation/getCurrentPosition).
+
+## Walking recommendations
+
+For a request such as “I'm at Central Hotel, find coffee within walking
+distance”, Overwatcher can search for candidate addresses and use the host
+Maps tool for up to three route checks. Specify the city and starting address
+if the hotel name is ambiguous. The tool uses walking mode for walking-only
+requests. Never treat search snippets or a Maps link as verified route data.
+For one named destination, “Walking distance from 11 Main St to 50 Hill St”
+goes straight to the route adapter. A browser consent page is unnecessary.
+
+On Railway, configure the key on the backend service under Variables, never
+in the frontend bundle or Chat. Enable Routes API and billing in the same
+Google Cloud project, restrict the key to Routes API, and set a low service
+quota before enabling it. Each shortlisted destination may use one billable
+Compute Routes request. Missing keys produce directions links without calling
+the Routes API. A walking route is an estimate and pedestrian paths can be missing.

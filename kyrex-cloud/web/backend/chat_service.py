@@ -1234,7 +1234,8 @@ class EngineSession:
             return False, {'error': 'Use the current device location or a starting address explicitly supplied in this owner request.'}
         try:
             result = chat_maps.route(frame.get('destination'), getattr(self, '_maps_location', None),
-                origin=origin, mode=frame.get('mode', 'driving'), authorize=allowed)
+                origin=origin, mode='walking' if chat_maps.walking_only(request) else frame.get('mode', 'driving'),
+                authorize=allowed)
             return (True, result) if allowed() else (False, {'error': 'Maps access was stopped or changed.'})
         except ValueError as exc:
             return False, {'error': str(exc)}
@@ -6268,7 +6269,7 @@ async def stream_chat(
             import logging
             logging.getLogger(__name__).warning("Coordinator recall unavailable")
     maps_context = chat_maps.context(turn_location, resolved_ws is not None
-        and chat_maps.bot_allowed(user, bot_binding)) if maps_request else ''
+        and chat_maps.bot_allowed(user, bot_binding), request=user_content) if maps_request else ''
     if resolved_ws is not None:
         maps_context += chat_maps.history_context(conv)
     if maps_request and bot_cfg is not None:
