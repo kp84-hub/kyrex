@@ -124,7 +124,7 @@ def test_target_selection_rejects_foreign_stopped_missing_and_ambiguous(monkeypa
     "incomplete_ocr", "incomplete_ocr_strict_send", "other_ocr_error",
     "incomplete_ocr_with_duplicate", "incomplete_ocr_with_titles",
     "incomplete_ocr_wrong_week", "incomplete_ocr_bad_date", "incomplete_ocr_one_title",
-    "incomplete_ocr_all_titles",
+    "incomplete_ocr_all_titles", "bad_week", "bad_week_strict_send", "bad_week_foreign",
 ])
 def test_workout_preview_from_queue_to_chat(monkeypatch, tmp_path, scenario):
     import bots
@@ -184,6 +184,12 @@ def test_workout_preview_from_queue_to_chat(monkeypatch, tmp_path, scenario):
             }
         elif scenario == "incomplete_ocr_all_titles":
             host_result["level6_weekly"]["partial_workouts"]["2026-11-18"] = "Deadlift"
+    if scenario.startswith("bad_week"):
+        host_result = {"status": "error", "level6_weekly": {
+            "error_code": "week_label_not_monday", "marker": weekly.POST_MARKER,
+            "page_url": "https://example.org" if scenario == "bad_week_foreign" else weekly.FACEBOOK_PAGE_URL,
+            "partial_week": "2026-11-16", "partial_workouts": {"2026-11-16": "Wrong workout"},
+        }}
     monkeypatch.setattr(serve, "_level6_browser_dispatch", lambda *a, **k: (host_result, None))
     monkeypatch.setattr(weekly, "_reference_day", lambda now=None: date(2026, 11, 15))
     assert_week = weekly.assert_plausible_week
@@ -219,7 +225,7 @@ def test_workout_preview_from_queue_to_chat(monkeypatch, tmp_path, scenario):
     monkeypatch.setattr(chat, "_chat_root", lambda: tmp_path)
     monkeypatch.setattr(chat, "resolve_bot_for_user", lambda owner, bot_id: registry[bot_id])
     cid = chat.create_conversation("alice", bot_id="calendar")["conversation_id"]
-    command = (serve.LEVEL6_MESSAGE_TASK_TEXT if scenario in ("strict_send", "incomplete_ocr_strict_send")
+    command = (serve.LEVEL6_MESSAGE_TASK_TEXT if scenario in ("strict_send", "incomplete_ocr_strict_send", "bad_week_strict_send")
                else serve.LEVEL6_MESSAGE_PREVIEW_TASK_TEXT)
     task_id = chat.dev_bot.submit_level6_message_task("alice", calendar, command, store, cid)
     worker = TaskWorker(store, executor=serve.run_task)
@@ -232,6 +238,16 @@ def test_workout_preview_from_queue_to_chat(monkeypatch, tmp_path, scenario):
     if (result or {}).get("preview_state") == "source_incomplete":
         copyable_preview = "\n".join(result["lines"])
         assert reply.endswith(f"```text\nLevel 6 — Incomplete workout preview\n\n{copyable_preview}\n```")
+    if scenario.startswith("bad_week"):
+        assert "message_draft" not in message and "Wrong workout" not in reply
+        if scenario != "bad_week":
+            assert task["status"] == "failed" and not reads
+            return
+        assert task["status"] == "done" and reads == ["login"]
+        assert result["preview_state"] == "source_incomplete" and result["message_text"] == ""
+        assert "no Facebook workouts are shown" in reply
+        assert "Monday 2026-11-16 — 8:30 AM · Workout name unavailable · Trainer Coach One" in reply
+        return
     if scenario in ("incomplete_ocr_one_title", "incomplete_ocr_all_titles"):
         count = 1 if scenario == "incomplete_ocr_one_title" else 6
         assert task["status"] == "done"
