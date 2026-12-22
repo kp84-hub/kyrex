@@ -4225,15 +4225,21 @@ def _run_level6_facebook_message_task(ctx, chat_id, task_text, send,
                     lines, title_conflicts = weekly.run_weekly_preview(
                         dispatch=capture, glofox_read=glofox._week_0830_classes_for_dates)
                 except weekly.IncompleteWeeklyPost as incomplete:
+                    date_unverified = isinstance(incomplete, weekly.UnverifiedWeekLabel)
                     try:
                         lines, readable_names = weekly.preview_glofox_schedule(
                             glofox_read=glofox._week_0830_classes_for_dates, week=scheduled_week,
                             incomplete_post=incomplete)
                     except (weekly.Level6Error, glofox.GlofoxError):
-                        unavailable("OCR read 5 of 6 workout rows, and the Glofox schedule could not be verified.")
+                        reason = ("The Facebook week date was unclear" if date_unverified
+                                  else "OCR read 5 of 6 workout rows")
+                        unavailable(f"{reason}, and the Glofox schedule could not be verified.")
                         return
-                    message = ("#L6Workout preview is incomplete. "
-                               f"Kyrex matched {readable_names} of 6 workout titles to their dates in the Facebook image. "
+                    explanation = (
+                        "Kyrex couldn't verify the week on the Facebook image, so no Facebook workouts are shown."
+                        if date_unverified else
+                        f"Kyrex matched {readable_names} of 6 workout titles to their dates in the Facebook image.")
+                    message = (f"#L6Workout preview is incomplete. {explanation} "
                                "The 8:30 AM schedule is from Glofox. "
                                "A group message draft requires a consistent read of the full workout week.\n\n"
                                "```text\nLevel 6 — Incomplete workout preview\n\n"

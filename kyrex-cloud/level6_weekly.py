@@ -137,7 +137,7 @@ class Level6Error(Exception):
 
 
 class IncompleteWeeklyPost(Level6Error):
-    """The pinned Browser Host read only five workout rows."""
+    """The pinned weekly post cannot support a complete group draft."""
 
     def __init__(self, message: str, *, partial_week=None, partial_workouts=None):
         super().__init__(message)
@@ -156,6 +156,13 @@ class IncompleteWeeklyPost(Level6Error):
             return {}
         return {day: cleaned for day, title in workouts.items()
                 if (cleaned := clean_workout_name(title))}
+
+
+class UnverifiedWeekLabel(IncompleteWeeklyPost):
+    """No Facebook title is usable without an unambiguous Monday."""
+
+    def __init__(self, message):
+        super().__init__(message)
 
 
 # ── Data model ─────────────────────────────────────────────────────────
@@ -275,7 +282,7 @@ def parse_ocr_text(text, *, truncated: bool = False) -> WeeklySix:
             f"the week label {week_label!r} is not a valid calendar date"
         ) from exc
     if week_monday.weekday() != 0:
-        raise Level6Error(
+        raise UnverifiedWeekLabel(
             f"the week label {week_label!r} does not fall on a Monday"
         )
 
@@ -698,10 +705,15 @@ def _read_weekly_sources(*, dispatch, glofox_read, today, allow_unverified_train
         # malformed-newest), so the surfaced error tells the reader WHICH
         # fail-closed condition was hit without exposing any host detail.
         message = _host_failure_message(error_code, result.get("errors"))
-        if (error_code == "workout_rows_5" and result.get("status") == "error"
+        if (error_code in {"workout_rows_5", "week_label_not_monday", "week_label_invalid",
+                           "week_label_missing", "week_label_ambiguous"}
+                and result.get("status") == "error"
                 and payload.get("marker") == POST_MARKER
                 and payload.get("page_url") == FACEBOOK_PAGE_URL):
             _assert_host_contract(result, payload)
+            if error_code != "workout_rows_5":
+                # Never infer a Monday or reuse partial titles from an undated image.
+                raise UnverifiedWeekLabel(message)
             raise IncompleteWeeklyPost(
                 message, partial_week=payload.get("partial_week"),
                 partial_workouts=payload.get("partial_workouts"))
