@@ -139,3 +139,51 @@ def test_older_topics_reject_sensitive_and_malformed_pairs():
                + [dict(m, created_at="invalid") for m in pair("telescope", "private")]
                + pair("ordinary", cid="other") * 400)
     assert "private" not in read(history)
+
+
+
+def handoff(history, query="Let's continue where we left off", exists=lambda *_: True):
+    return recall.context("alice", "chief", query, history, lambda *_: None, exists)
+
+
+def test_long_term_resume_and_revision(tmp_path):
+    enable()
+    original = pair("We decided on pine for Atlas", "Pine selected")
+    revision = pair("Actually use oak instead", "Next step is fitting the hinges")
+    history = original + revision + pair("other discussion", cid="b") * 2450
+    result = handoff(history)
+    assert "oak" in result and "hinges" in result and "pine" not in result
+    assert len(result) <= recall.BUDGET
+    assert "oak" in handoff(history, "What did we choose for Atlas?")
+    assert "oak" not in handoff(history, exists=lambda _, cid: cid != "a")
+    assert "oak" not in handoff(history[4:])
+    assert not any("oak" in p.read_text() for p in tmp_path.rglob("*.md"))
+    privacy.save_settings("alice", {"share_saved_memory": False})
+    assert not handoff(history)
+
+
+def test_completed_work_replaces_stale_next_step():
+    enable()
+    history = pair("Atlas", "Next step is fitting the hinges")
+    history += pair("Atlas hinges finished", "All done")
+    history += pair("other discussion", cid="b") * 2450
+    result = handoff(history, "Resume Atlas")
+    assert "All done" in result and "Next step" not in result
+
+
+def test_long_term_scope_and_filters():
+    enable()
+    history = pair("We decided to use Atlas", "Next step is polish")
+    history += pair("Actually use private instead", "approval", cid="a")
+    history += pair("We decided on cobalt for Orion", "Next step is casting", cid="c")
+    history += pair("other discussion", cid="b") * 2450
+    result = handoff(history, "Resume Atlas")
+    assert "polish" in result
+    assert "private" not in result and "cobalt" not in result
+
+
+def test_unmatched_named_resume_does_not_invent_a_project():
+    enable()
+    history = pair("We decided on cobalt for Orion", "Next step is casting")
+    history += pair("other discussion", cid="b") * 2450
+    assert "cobalt" not in handoff(history, "Resume Atlas")
