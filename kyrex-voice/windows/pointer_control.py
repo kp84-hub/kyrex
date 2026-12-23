@@ -220,7 +220,7 @@ def glide(desktop, action, target, live, item, x, y, visual=False):
     if not ui.GetPhysicalCursorPos(c.byref(pos)):
         raise TargetError('Windows couldn’t read the pointer position.')
     start = previous = (pos.x, pos.y)
-    for point in kbot_native.glide(start, (x, y), 16):
+    for point in kbot_native.motion(start, (x, y), time):
         if not live() or desktop.identity() != target or not visible() or not live():
             return 'I stopped moving the pointer.'
         if not ui.GetPhysicalCursorPos(c.byref(pos)) or (pos.x, pos.y) != previous:
@@ -228,7 +228,6 @@ def glide(desktop, action, target, live, item, x, y, visual=False):
         previous = point
         if not ui.SetPhysicalCursorPos(*previous):
             raise TargetError('Windows declined the pointer move.')
-        time.sleep(.012)
     if ui.GetPhysicalCursorPos(c.byref(pos)) and (pos.x, pos.y) == (x, y):
         return 'I moved the pointer there.'
     return 'I couldn’t verify the pointer position.'
