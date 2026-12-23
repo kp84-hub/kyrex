@@ -103,3 +103,39 @@ def test_withheld_latest_does_not_relabel_older_request():
     result = read(pair("first") + pair("my password is private"))
     assert "Latest request unavailable" in result
     assert "private" not in result
+
+
+def test_new_chat_handoff_uses_request_order_after_late_reply():
+    enable()
+    slow = pair("old task", "late result", cid="slow")
+    latest = pair("keep the typewriter effect", "Next is faster retrieval", cid="recent")
+    new = dict(pair("Where were we?", cid="new")[0], id="current")
+    history = [slow[0], *latest, slow[1], new]
+    result = recall.context("alice", "chief", "Where were we?", history,
+                            lambda *_: None, lambda *_: True, current_id="current")
+    assert "previous user request" in result and "Where were we?" not in result
+    assert result.index("Next is faster retrieval") < result.index("late result")
+    assert "Latest request thread: " + recall._digest("recent")[:24] in result
+
+
+def test_archived_topic_in_fresh_chat(tmp_path):
+    enable()
+    older = pair("Which telescope mount?", "Use the brass tripod", cid="original")
+    recent = pair("other topic", "unrelated", cid="recent") * 400
+    result = read(older + recent)
+    assert "brass tripod" in result and len(result) <= recall.BUDGET
+    assert "brass tripod" not in read(older + recent, user="bob")
+    assert not any("brass tripod" in p.read_text() for p in tmp_path.rglob("*.md"))
+    deleted = recall.context("alice", "chief", "telescope", older + recent,
+                             lambda *_: None, lambda _, cid: cid != "original")
+    assert "brass tripod" not in deleted
+    assert "brass tripod" not in read(recent)
+
+
+def test_older_topics_reject_sensitive_and_malformed_pairs():
+    enable()
+    history = (pair("telescope", "private", approval=True)
+               + pair("telescope", "private password")
+               + [dict(m, created_at="invalid") for m in pair("telescope", "private")]
+               + pair("ordinary", cid="other") * 400)
+    assert "private" not in read(history)
