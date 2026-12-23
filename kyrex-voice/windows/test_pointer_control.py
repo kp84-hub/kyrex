@@ -102,3 +102,29 @@ def test_pointer_motion_yields_to_manual_input(monkeypatch, interrupt):
         assert position == [30, 20]
         assert 'moved' in reply
     ui.SendInput.assert_not_called()
+
+
+@pytest.mark.parametrize('interrupt', ['stop', 'takeover', 'focus'])
+def test_adaptive_glide_interruption(monkeypatch, interrupt):
+    import kbot_input as controls
+    desktop, turn = Mock(), Mock()
+    desktop.identity.return_value = (7, 2, 3)
+    position = [0, 0]
+    monkeypatch.setattr(controls, 'cursor', lambda _: tuple(position))
+    monkeypatch.setattr(controls.time, 'sleep', lambda _: None)
+
+    def write(x, y):
+        position[:] = [x, y]
+        if interrupt == 'stop':
+            turn.live.return_value = False
+        elif interrupt == 'focus':
+            desktop.identity.return_value = (8, 2, 3)
+        else:
+            position[0] += 1
+        return True
+
+    desktop.ui.SetPhysicalCursorPos.side_effect = write
+    with pytest.raises(pointer.TargetError):
+        controls.glide(desktop, (7, 2, 3), turn, (1800, 200))
+    desktop.ui.SetPhysicalCursorPos.assert_called_once()
+    desktop.ui.SendInput.assert_not_called()

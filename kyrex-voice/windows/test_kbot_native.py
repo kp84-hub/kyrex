@@ -17,7 +17,7 @@ class NativeParity(unittest.TestCase):
         cls.lib = native.bind(path.resolve())
 
     def test_paths(self):
-        for n in (16, 18):
+        for n in range(1, 37):
             for a, b in [((-1920, 24), (720, -300)), ((0, 0), (1, 3)), ((1, 1), (1, 1))]:
                 expected = native.glide(a, b, n)
                 with patch.object(native, '_native', self.lib):
@@ -37,3 +37,38 @@ class NativeParity(unittest.TestCase):
         dst = np.ones(6, dtype=np.uint8)
         self.assertFalse(self.lib.rgb_v1(src.ctypes.data, 4, 8, 4, 2, 1, dst.ctypes.data, 6))
         self.assertTrue(dst.all())
+
+
+class Clock:
+    now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, delay):
+        self.now += delay
+
+
+class AdaptiveMotion(unittest.TestCase):
+    def test_distance_and_endpoint(self):
+        durations = []
+        for distance in (0, 1, 35, 500, 1920, 7680):
+            clock = Clock()
+            points = list(native.motion((0, 0), (-distance, 0), clock))
+            self.assertEqual(points[-1], (-distance, 0))
+            self.assertEqual(points, sorted(set(points), reverse=True))
+            durations.append(clock.now)
+        self.assertEqual(durations, sorted(durations))
+        self.assertLess(durations[2], .1)
+        self.assertGreater(durations[4], .2)
+        self.assertLessEqual(durations[-1], .301)
+
+    def test_stall_does_not_cause_burst(self):
+        clock = Clock()
+        path = native.motion((0, 0), (2000, 20), clock)
+        next(path)
+        clock.now += .1
+        next(path)
+        resumed = clock.now
+        next(path)
+        self.assertGreater(clock.now, resumed)

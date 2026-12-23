@@ -1,7 +1,7 @@
 //! Pure computation only. The worker owns capture, consent and all input.
 #[no_mangle]
-pub unsafe extern "C" fn glide_v1(x: i32, y: i32, u: i32, v: i32, n: usize, out: *mut i32) -> bool {
-    if !matches!(n, 16 | 18) || out.is_null() {
+pub unsafe extern "C" fn glide_v2(x: i32, y: i32, u: i32, v: i32, n: usize, out: *mut i32) -> bool {
+    if !(1..=36).contains(&n) || out.is_null() {
         return false;
     }
     // Caller supplies two writable i32s per step.
@@ -10,7 +10,8 @@ pub unsafe extern "C" fn glide_v1(x: i32, y: i32, u: i32, v: i32, n: usize, out:
         .enumerate()
     {
         let t = (i + 1) as f64 / n as f64;
-        let f = t * t * (3. - 2. * t);
+        // Minimum-jerk trajectory with zero endpoint velocity and acceleration.
+        let f = t * t * t * (10. + t * (6. * t - 15.));
         let at = |a: i32, b: i32| (a as f64 + (b as f64 - a as f64) * f).round_ties_even() as i32;
         p[0] = at(x, u);
         p[1] = at(y, v);

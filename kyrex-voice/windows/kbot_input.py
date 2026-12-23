@@ -129,16 +129,15 @@ def idle(desktop):
 
 def glide(desktop, identity, turn, target):
     start = prior = cursor(desktop)
-    for i, point in enumerate(kbot_native.glide(start, target, 18), 1):
+    for point in kbot_native.motion(start, target, time):
+        ui.ensure(desktop, identity, turn)
+        if point == target:
+            guard(desktop, identity, turn, target)
         if cursor(desktop) != prior:
             raise TargetError('You have the pointer.')
         prior = point
-        ui.ensure(desktop, identity, turn)
-        if i == 18:
-            guard(desktop, identity, turn, target)
         if not desktop.ui.SetPhysicalCursorPos(*prior):
             raise TargetError('Windows declined the pointer move.')
-        time.sleep(.012)
     if cursor(desktop) != target:
         raise TargetError('I couldn’t verify the pointer position.')
 
