@@ -88,7 +88,7 @@ def advance(goal, turn):
         if task.attempts or getattr(turn, 'reference', None):
             raise TargetError('Smart vision ended.')
         turn.watch = None
-    prompt = task.observe(turn)
+    task.begin_step()
     with ui.connection() as (desktop, module, api):
         identity = desktop.identity()
         if turn.expected_window not in (None, identity):
@@ -119,6 +119,16 @@ def advance(goal, turn):
         turn.check_scope = check_scope
         frame = ui.snapshot(desktop, identity, turn)
         check_scope()
+        if task.pending_view:
+            cursor = controls.cursor(desktop) if hasattr(desktop.ui, 'GetPhysicalCursorPos') else None
+
+            def still_active():
+                check_scope()
+                if cursor is not None and controls.cursor(desktop) != cursor:
+                    raise TargetError('You have the pointer.')
+
+            frame = task.settle(frame, turn, lambda: ui.snapshot(desktop, identity, turn), still_active)
+        prompt = task.prompt(turn)
         if max(ImageStat.Stat(frame.image).stddev) < 1:
             raise TargetError('The window looks blank.')
         raw, _ = ui.scene(frame, [])
@@ -154,6 +164,8 @@ def advance(goal, turn):
         if task.uncertain or current is None:
             raise TargetError('I couldn’t verify the last action. I stopped without repeating it.')
         task.last_scope = current
+        if smart and action in ('search', 'click', 'scroll'):
+            task.pending_view = task.signature(frame)
         if action == 'search':
             task.reserve('search')
             controls.keyboard(Action('write', value), frame, desktop, identity, root, module, api, turn, search=True)
@@ -178,7 +190,10 @@ def advance(goal, turn):
             if target:
                 task.reserve((current, 'element', target[1][0], target[1][3]))
         else:
-            task.reserve((current, move, frame.image.resize((24,16)).convert('L').tobytes()))
+            marker = (current, move, frame.image.resize((24,16)).convert('L').tobytes())
+            if smart and action == 'scroll' and marker in task.seen:
+                return task.correct('Repeated scroll blocked. Choose a different route or report blocked.', turn)
+            task.reserve(marker)
         check_scope()
         if before_pointer is not None and controls.cursor(desktop) != before_pointer:
             raise TargetError('You have the pointer.')
