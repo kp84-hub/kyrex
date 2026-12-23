@@ -769,3 +769,57 @@ def test_login_redirect_targets_chat_host_callback():
     assert "github.com/login/oauth/authorize" in location
     redirect_uri = parse_qs(urlparse(location).query)["redirect_uri"][0]
     assert redirect_uri == "https://chat.kyrex.dev/auth/callback"
+
+
+def test_provider_runs_on_request_loop():
+    loops = []
+
+    class Native(FakeProvider):
+        async def chat(self, **kwargs):
+            loops.append(asyncio.get_running_loop())
+            for token in ("hello", " world"):
+                kwargs["stream_callback"](token)
+            return {"content": "hello world"}
+
+    async def run():
+        frames = [f async for f in chat_service.stream_chat("alice", "", "hi")]
+        assert loops == [asyncio.get_running_loop()]
+        assert [f["content"] for f in frames if f["type"] == "delta"] == ["hello", " world"]
+        assert _terminal(frames)["status"] == "complete"
+
+    with patch("chat_service.get_provider", return_value=Native()):
+        asyncio.run(run())
+
+
+def test_stream_events_preserve_order_from_engine_thread():
+    async def run():
+        events = chat_service._StreamEvents()
+        data = ["first", {"__progress__": "working"}, "last"]
+        def publish():
+            for event in data:
+                events.put(event)
+        await asyncio.to_thread(publish)
+        assert [await events.read(1) for _ in data] == data
+
+    asyncio.run(run())
+
+
+def test_stop_during_silent_provider():
+    async def run():
+        closed = asyncio.Event()
+        stop = asyncio.Event()
+
+        class Silent(FakeProvider):
+            async def chat(self, **kwargs):
+                stop.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    closed.set()
+
+        with patch("chat_service.get_provider", return_value=Silent()):
+            frames = [f async for f in chat_service.stream_chat("alice", "", "hi", cancel_event=stop)]
+        assert _terminal(frames)["status"] == "cancelled"
+        assert closed.is_set()
+
+    asyncio.run(asyncio.wait_for(run(), 4))

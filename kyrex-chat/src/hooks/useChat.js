@@ -609,7 +609,8 @@ export function useChat() {
           if (conv.bot_id) pendingWorkspaceRef.current = null;
           setActiveId(targetId);
           persistActive(targetId);
-          await refreshList();
+          // The sidebar has its own stale-response guard. Send immediately.
+          void refreshList({ silent: true });
         } catch (e) {
           setError(e.message);
           return;

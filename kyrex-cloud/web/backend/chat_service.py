@@ -4989,6 +4989,39 @@ def desktop_voice_context(mode):
             'Answer questions directly. This hint grants no permissions.')
 
 
+class _StreamEvents:
+    """Keep provider events on-loop and marshal worker callbacks in order."""
+
+    def __init__(self):
+        self.loop = asyncio.get_running_loop()
+        self.owner = threading.get_ident()
+        self.events = asyncio.Queue()
+
+    def put(self, item):
+        if threading.get_ident() == self.owner:
+            self.events.put_nowait(item)
+        else:
+            try:
+                self.loop.call_soon_threadsafe(self.events.put_nowait, item)
+            except RuntimeError:
+                if not self.loop.is_closed():
+                    raise
+
+    def get_nowait(self):
+        try:
+            return self.events.get_nowait()
+        except asyncio.QueueEmpty:
+            raise _queue.Empty from None
+
+    async def read(self, seconds):
+        if not self.events.empty():
+            return self.events.get_nowait()
+        try:
+            return await asyncio.wait_for(self.events.get(), seconds)
+        except asyncio.TimeoutError:
+            raise _queue.Empty from None
+
+
 async def _turn_memory(user, recall_bot, query, history, current_id):
     """Read independent sources concurrently and preserve prompt order."""
     def saved():
@@ -6300,7 +6333,9 @@ async def stream_chat(
         if prior == len(local_history) or local_history[prior].get('content') == user_content:
             followup_turn = chat_followups.turn_context(user_content, local_history[:prior])
     memory_suffix = ""
-    if device_routes is None:
+    # A specialist bot without coordinator context receives only maps_context.
+    uses_memory = resolved_ws is None or not bot_cfg or coordinator_ctx is not None
+    if device_routes is None and uses_memory:
         recall_bot = None
         if (route == 'engine' and coordinator_ctx is not None and bot_binding
                 and coordinator_ctx["owner"] == user and not fitness_read_only
@@ -6751,9 +6786,11 @@ async def stream_chat(
         except EngineSessionError as exc:
             raise ChatUnavailable(f"engine session failed: {exc}")
 
-        persisted_dialogue = recent_conversation_messages(
-            bot_dialogue(user, conv) if bot_binding and not fitness_read_only else conv)
-        engine_session.conversation_context = [] if device_routes is not None else persisted_dialogue
+        if device_routes is not None:
+            engine_session.conversation_context = []
+        else:
+            engine_session.conversation_context = recent_conversation_messages(
+                bot_dialogue(user, conv) if bot_binding and not fitness_read_only else conv)
 
         if voice_reply:
             # Per-turn context already refreshes on reused engine sessions.
@@ -6900,53 +6937,30 @@ async def stream_chat(
             session_id=_opencode_session_for(user, conv),
         )
 
-        def _run_blocking() -> None:
-            outcome = _SENTINEL  # default: clean completion (no error)
+        async def _run_provider():
+            outcome = _SENTINEL
             try:
-                # The provider's chat() is async; run it in this thread's own loop.
-                loop = asyncio.new_event_loop()
-                asyncio.set_event_loop(loop)
-                try:
-                    interrupt = asyncio.Event()
-                    interrupt_handle[0] = (loop, interrupt)
-                    result = loop.run_until_complete(provider.chat(
-                        model=cfg["model"],
-                        messages=messages,
-                        tools=None,
-                        stream_callback=_on_token,
-                        interrupt_event=interrupt,
-                    ))
-                    # The provider swallows exceptions into error-prefixed content.
-                    content = (result or {}).get("content") or ""
-                    provider_final[0] = content
-                    if (result or {}).get("error") or _provider_error_content(content):
-                        outcome = _ERROR
-                        q.put({"__error__": (result or {}).get("error") or content})
-                    else:
-                        outcome = _SENTINEL
-                finally:
-                    interrupt_handle[0] = None
-                    loop.close()
-            except Exception as exc:  # an exception that escaped the provider layer
+                result = await provider.chat(
+                    model=cfg["model"], messages=messages, tools=None,
+                    stream_callback=_on_token, interrupt_event=interrupt,
+                )
+                content = (result or {}).get("content") or ""
+                provider_final[0] = content
+                if (result or {}).get("error") or _provider_error_content(content):
+                    outcome = _ERROR
+                    q.put({"__error__": (result or {}).get("error") or content})
+            except asyncio.CancelledError:
+                outcome = _CANCELLED
+                raise
+            except Exception as exc:
                 outcome = _ERROR
                 q.put({"__error__": safe_provider_error(exc)})
             finally:
-                # Always signal termination exactly once, carrying the outcome so
-                # the drainer knows whether this was a clean finish or a failure.
                 q.put({"__outcome__": outcome})
 
-    # Thread-safe bridge: the blocking engine/provider call runs in a worker
-    # thread. We use a stdlib queue.Queue (thread-safe, no cross-thread
-    # asyncio.Queue) drained by this coroutine via asyncio.to_thread.
-    q: _queue.Queue = _queue.Queue()
+    q = _StreamEvents()
     cancel = cancel_event if cancel_event is not None else asyncio.Event()
-
-    # Provider-facing interrupt event (pure-chat path only; created in the
-    # worker loop, set from the event-loop side). A list-of-one is used as a
-    # mutable handle into the worker thread since it must be created inside
-    # that same loop.
-    interrupt_handle: list = [None]
-    # Repo-aware path: the engine's authoritative chat_done content.
+    interrupt = asyncio.Event()
     engine_final: list = [None]
     provider_final: list = [None]
 
@@ -6954,31 +6968,21 @@ async def stream_chat(
         if text:
             q.put(text)
 
-    # Calendar delegation checks the current owner turn through ContextVars.
-    # Plain threading.Thread otherwise loses it and admits stale model tasks.
-    import contextvars
-    turn_context = contextvars.copy_context()
-    worker = threading.Thread(target=lambda: turn_context.run(_run_blocking), daemon=True,
-                              name=f"chat-{conversation_id[:12]}")
-    worker.start()
+    worker = provider_task = None
+    if engine_session is None:
+        provider_task = asyncio.create_task(_run_provider())
+    else:
+        import contextvars
+        turn_context = contextvars.copy_context()
+        worker = threading.Thread(target=lambda: turn_context.run(_run_blocking), daemon=True,
+                                  name=f"chat-{conversation_id[:12]}")
+        worker.start()
 
     def _request_cancel() -> None:
-        """Cooperatively stop the in-flight generation.
-
-        Repo-aware: sends the engine's interrupt control message; the bridge
-        cancels the active turn and emits chat_done + phase IDLE promptly.
-        Pure chat: sets the provider-facing asyncio.Event from the calling
-        thread; the provider checks it per chunk and stops producing tokens.
-        Neither can abort an in-flight HTTP request mid-flight, but both stop
-        token delivery immediately and let the worker unwind.
-        """
         if engine_session is not None:
             engine_session.interrupt()
-            return
-        h = interrupt_handle[0]
-        if h is not None:
-            loop, interrupt = h
-            loop.call_soon_threadsafe(interrupt.set)
+        else:
+            interrupt.set()
 
     full: list[str] = []
     workout_report = None
@@ -6994,19 +6998,15 @@ async def stream_chat(
     # between tokens. Kept short so a cancel or client disconnect is noticed
     # promptly even if the provider stalls mid-stream.
     POLL_SECONDS = 0.05
+    unwind_timeout = WORKER_JOIN_TIMEOUT if worker else min(0.5, WORKER_JOIN_TIMEOUT)
     try:
         # Bind the conversation even when the model emits no text deltas.
         # Final-only replies and empty-answer errors must remain reopenable.
         yield {"type": "conversation", "conversation_id": conversation_id}
         while True:
-            # Wait briefly for the next frame WITHOUT blocking the event loop:
-            # q.get() is a blocking stdlib call, so it must never run directly
-            # on the loop thread. Bridge it through asyncio.to_thread (worker
-            # thread) and await the result — the loop stays fully responsive
-            # during generation. The short timeout still lets us observe
-            # cancellation during provider silence without busy-spinning.
+            # A short timeout observes Stop even when the provider is silent.
             try:
-                token = await asyncio.to_thread(q.get, True, POLL_SECONDS)
+                token = await q.read(POLL_SECONDS)
             except _queue.Empty:
                 if cancel.is_set():
                     outcome = _CANCELLED
@@ -7018,10 +7018,10 @@ async def stream_chat(
                     # WORKER_JOIN_TIMEOUT, for the worker's terminal outcome so
                     # the client-visible cancelled state reflects a genuinely
                     # stopped turn. Late token frames are dropped.
-                    unwind_deadline = time.monotonic() + WORKER_JOIN_TIMEOUT
+                    unwind_deadline = time.monotonic() + unwind_timeout
                     while time.monotonic() < unwind_deadline and not finished:
                         try:
-                            late = await asyncio.to_thread(q.get, True, POLL_SECONDS)
+                            late = await q.read(POLL_SECONDS)
                         except _queue.Empty:
                             continue
                         if isinstance(late, dict) and (
@@ -7063,10 +7063,10 @@ async def stream_chat(
                 # Bounded wait for the worker to observe the interrupt (see
                 # the queue-empty branch above): the terminal must reflect a
                 # stopped turn, not merely a requested stop.
-                unwind_deadline = time.monotonic() + WORKER_JOIN_TIMEOUT
+                unwind_deadline = time.monotonic() + unwind_timeout
                 while time.monotonic() < unwind_deadline and not finished:
                     try:
-                        late = await asyncio.to_thread(q.get, True, POLL_SECONDS)
+                        late = await q.read(POLL_SECONDS)
                     except _queue.Empty:
                         continue
                     if isinstance(late, dict) and (
@@ -7235,14 +7235,14 @@ async def stream_chat(
         # request it so the engine/provider stops promptly.
         if not finished:
             _request_cancel()
-        # Bounded worker unwind. Never join for the full turn timeout and
-        # never block the event-loop thread: run the (capped) join on a
-        # worker thread. If finalization happens without a running loop
-        # (post-close GC), fall back to a bounded synchronous join — the GC
-        # thread can absorb the short wait. The cap keeps generator
-        # finalization bounded so no async_generator_athrow task is left
-        # pending while a long join drains.
-        try:
-            await asyncio.to_thread(worker.join, WORKER_JOIN_TIMEOUT)
-        except RuntimeError:
-            worker.join(timeout=WORKER_JOIN_TIMEOUT)
+        if provider_task is not None and not provider_task.done():
+            # Allow cooperative cleanup, then interrupt a stalled network read.
+            _, pending = await asyncio.wait({provider_task}, timeout=min(0.5, WORKER_JOIN_TIMEOUT))
+            if pending:
+                provider_task.cancel()
+                await asyncio.wait(pending, timeout=0.5)
+        if worker is not None:
+            try:
+                await asyncio.to_thread(worker.join, WORKER_JOIN_TIMEOUT)
+            except RuntimeError:
+                worker.join(timeout=WORKER_JOIN_TIMEOUT)
