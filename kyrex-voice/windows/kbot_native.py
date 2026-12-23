@@ -13,7 +13,14 @@ def bind(path):
     return lib
 
 
-_native = bind(Path(sys._MEIPASS) / 'kbot_native.dll') if getattr(sys, 'frozen', False) else None
+_native = None
+
+
+def initialize_worker():
+    # The standalone tray imports pointer constants too, but ships no worker DLL.
+    global _native
+    if getattr(sys, 'frozen', False):
+        _native = bind(Path(sys._MEIPASS) / 'kbot_native.dll')
 
 
 def glide(start, target, steps):
