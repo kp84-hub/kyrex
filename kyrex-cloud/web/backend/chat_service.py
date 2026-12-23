@@ -4989,6 +4989,35 @@ def desktop_voice_context(mode):
             'Answer questions directly. This hint grants no permissions.')
 
 
+async def _turn_memory(user, recall_bot, query, history, current_id):
+    """Read independent sources concurrently and preserve prompt order."""
+    def saved():
+        try:
+            if chat_privacy.settings(user)["share_saved_memory"]:
+                return chat_memory.context(user)
+        except chat_memory.MemoryError:
+            pass
+        return ""
+
+    def recall():
+        try:
+            # context checks its own privacy setting again under the user lock.
+            return chat_continuity.context(
+                user, recall_bot, query, history, _conversation_activity,
+                lambda owner, cid: _conv_path(owner, cid).is_file(), current_id=current_id)
+        except Exception:
+            import logging
+            logging.getLogger(__name__).warning("Coordinator recall unavailable")
+            return ""
+
+    if recall_bot:
+        memory, continuity = await asyncio.gather(
+            asyncio.to_thread(saved), asyncio.to_thread(recall))
+    else:
+        memory, continuity = await asyncio.to_thread(saved), ""
+    return ("\n\n" + memory if memory else "") + continuity
+
+
 async def stream_chat(
     user: str,
     conversation_id: str,
@@ -6270,30 +6299,18 @@ async def stream_chat(
                       and message.get('id') == turn_user_identity), len(local_history))
         if prior == len(local_history) or local_history[prior].get('content') == user_content:
             followup_turn = chat_followups.turn_context(user_content, local_history[:prior])
-    # A Firestore outage must not take ordinary chat, Gmail, or Bots down.
-    try:
-        saved_memory = (await asyncio.to_thread(chat_memory.context, user)
-                        if chat_privacy.settings(user)["share_saved_memory"] else "")
-    except chat_memory.MemoryError:
-        saved_memory = ""
-    memory_suffix = "\n\n" + saved_memory if saved_memory else ""
-    if (route == 'engine' and coordinator_ctx is not None and bot_binding
-            and coordinator_ctx["owner"] == user and not fitness_read_only
-            and not conv.get("workspace_id") and not conv.get("automation")):
-        try:
-            memory_suffix += await asyncio.to_thread(
-                chat_continuity.context, user, bot_binding, user_content, history,
-                _conversation_activity, lambda owner, cid: _conv_path(owner, cid).is_file(),
-                current_id=turn_user_identity)
-        except Exception:
-            # Optional recall must never block a turn or leak transcript content to logs.
-            import logging
-            logging.getLogger(__name__).warning("Coordinator recall unavailable")
+    memory_suffix = ""
+    if device_routes is None:
+        recall_bot = None
+        if (route == 'engine' and coordinator_ctx is not None and bot_binding
+                and coordinator_ctx["owner"] == user and not fitness_read_only
+                and not conv.get("workspace_id") and not conv.get("automation")):
+            recall_bot = bot_binding
+        memory_suffix = await _turn_memory(
+            user, recall_bot, user_content, history, turn_user_identity if recall_bot else None)
     maps_context = chat_maps.context(turn_location, resolved_ws is not None
         and chat_maps.bot_allowed(user, bot_binding), request=user_content) if maps_request else ''
-    if device_routes is not None:
-        memory_suffix = ''
-    elif resolved_ws is not None:
+    if device_routes is None and resolved_ws is not None:
         maps_context += chat_maps.history_context(conv)
     if maps_request and bot_cfg is not None:
         bot_cfg['maps_request'] = True
