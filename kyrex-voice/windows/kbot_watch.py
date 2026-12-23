@@ -4,10 +4,20 @@ import os
 import threading
 import kbot_cloud
 import kbot_capture
-from PIL import Image, ImageChops, ImageStat
+from PIL import Image, ImageChops
 
 import kbot_ui as ui
 from pointer_control import TargetError
+
+
+def changed(left, right):
+    if left.size != right.size or left.mode != right.mode:
+        return True
+    # Count once. A small high-contrast control can change without affecting
+    # the overall mean. This signal is only for local history, never approval.
+    hist = ImageChops.difference(left, right).convert('L').histogram()
+    return (sum(hist[96:]) >= 64 or sum(hist[48:]) >= 350
+            or sum(i*n for i, n in enumerate(hist)) >= left.width*left.height)
 
 
 class Watch:
@@ -39,10 +49,8 @@ class Watch:
         with self.lock:
             if self.closed.is_set():
                 return
-            if self.latest is not None and self.latest.size == image.size:
-                diff = ImageChops.difference(self.latest, image).convert('L')
-                if ImageStat.Stat(diff).mean[0] < 1 and sum(diff.histogram()[48:]) < 350:
-                    return
+            if self.latest is not None and not changed(self.latest, image):
+                return
             self.previous, self.latest = self.latest, image
             if self.previous:
                 self.turn.update(None, watch_state='cloud' if self.mode else 'changed')

@@ -201,6 +201,32 @@ def jpeg(image, quality=90):
     return out.getvalue()
 
 
+def marker(box, width, size, boxes, used):
+    """Choose a nearby label position without moving the actual hit box."""
+    x, y, r, b = box
+    candidates = [(x, y-18), (x, b), (r, y), (x-width, y),
+                  (r-width, y-18), (r-width, b), (r, y-18), (x-width, y-18),
+                  (r, b), (x-width, b), (r, b-18), (x-width, b-18),
+                  (x, y), (r-width, b-18)]
+
+    def overlap(tag, others):
+        l, t, right, bottom = tag
+        return sum(max(0, min(right, c)-max(l, a)) * max(0, min(bottom, d)-max(t, q))
+                   for a, q, c, d in others)
+
+    best = None
+    for left, top in candidates:
+        left = max(0, min(size[0]-width, left))
+        top = max(0, min(size[1]-18, top))
+        tag = (left, top, left+width, top+18)
+        cost = (overlap(tag, used), overlap(tag, boxes))
+        if best is None or cost < best[0]:
+            best = cost, tag
+        if cost == (0, 0):
+            break
+    return best[1]
+
+
 def scene(crop, choices):
     """Mark the actual Windows controls in place, retaining nearby text and layout."""
     from PIL import ImageDraw, ImageFont
@@ -211,16 +237,20 @@ def scene(crop, choices):
     pen = ImageDraw.Draw(view)
     font = ImageFont.load_default(size=14)
     boxes = []
-    for number, (l, t, r, b) in enumerate(choices, 1):
+    for l, t, r, b in choices:
         x, y, right, bottom = (round((l-ox)*sx), round((t-oy)*sy),
                                round((r-ox)*sx), round((b-oy)*sy))
         boxes.append((x, y, right, bottom))
         pen.rectangle(boxes[-1], outline='#ff3a88', width=2)
+    used = []
+    # Give top-edge controls first choice while preserving the original IDs.
+    for number, box in sorted(enumerate(boxes, 1), key=lambda entry: entry[1][1]):
         tag = str(number)
         w = round(pen.textlength(tag, font=font)) + 6
-        tx = min(view.width-w, x)
-        ty = y-18 if y >= 18 else bottom
-        pen.rectangle((tx, ty, tx+w, ty+17), fill='#a60046')
+        label = marker(box, w, view.size, boxes, used)
+        used.append(label)
+        tx, ty, end, bottom = label
+        pen.rectangle((tx, ty, end-1, bottom-1), fill='#a60046')
         pen.text((tx+3, ty), tag, fill='white', font=font)
     for quality in (90, 75, 55, 35):
         raw = jpeg(view, quality)

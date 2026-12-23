@@ -48,7 +48,7 @@ def stream(desktop, identity, turn, deliver, closed, *, once=False):
     if identity[1] == os.getpid():
         raise TargetError('I can’t capture Kbot itself.')
     capture = WindowsCapture(window_hwnd=identity[0], cursor_capture=False,
-                             minimum_update_interval=100 if once else 850)
+                             minimum_update_interval=100 if once else 500)
     done = threading.Event()
     state = {'last':-1.0, 'ok':False, 'failed':False}
     api = desktop.ui
@@ -61,7 +61,7 @@ def stream(desktop, identity, turn, deliver, closed, *, once=False):
                 done.set()
                 return
             now = time.monotonic()
-            if not once and now - state['last'] < .78:
+            if not once and now - state['last'] < .45:
                 return
             state['last'] = now
             if desktop.identity()[1] == os.getpid() and not once:
