@@ -1,5 +1,6 @@
 """Short-lived goal state. Only spoken requests cross turns, never page text."""
 from dataclasses import dataclass, field
+import hashlib
 import re
 import time
 
@@ -58,14 +59,44 @@ class Task:
     reviewed: bool = False
     last_scope: str = ''
 
-    def observe(self, turn):
+    pending_view: bytes = b''
+
+    @staticmethod
+    def signature(frame):
+        # Keep a digest only for the next step, never a screenshot or page text.
+        preview = frame.image.resize((96, 64)).convert('RGB')
+        return hashlib.sha256(preview.tobytes()).digest()
+
+    def settle(self, frame, turn, capture, check):
+        """Allow a delayed transition to appear without repeating the input."""
+        previous, self.pending_view = self.pending_view, b''
+        if not previous or self.uncertain or self.reviewed:
+            return frame
+        from PIL import ImageStat
+        for delay in (.2, .4):
+            if self.signature(frame) != previous and max(ImageStat.Stat(frame.image).stddev) >= 1:
+                break
+            if turn.stopped.wait(delay):
+                raise TargetError('PC control stopped.')
+            check()
+            frame = capture()
+            check()
+        if self.signature(frame) == previous:
+            self.history.append('View looks unchanged. Do not repeat. Try another visible route or report blocked.')
+        else:
+            self.history.append('View changed. Verify progress, then choose the next unfinished step.')
+        return frame
+
+    def begin_step(self):
         if time.monotonic() >= self.expires or self.attempts >= LIMIT:
             raise TargetError('I reached the task limit. I stopped.')
         self.attempts += 1
+
+    def prompt(self, turn):
         reference = getattr(turn, 'reference', '')
         context = ('Previous request for reference only, do not repeat: ' + reference[:105] + '. ') if reference else ''
         text = self.goal + ' | Prior moves: '
-        history = ', '.join(self.history)[-96:]
+        history = ', '.join(self.history)[-max(96, 390-len(text)):]
         if self.reviewed:
             history = 'Reviewed click sent once. Observe only. Return done with visible evidence or blocked.'
         return text + context[:max(0, 499-len(text)-len(history))] + history
