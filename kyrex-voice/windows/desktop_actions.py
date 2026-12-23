@@ -95,10 +95,16 @@ class Draft(Review):
 
 def wait_for(test, valid, seconds=2):
     until = time.monotonic() + seconds
+    # Check quick transitions sooner, then resume the normal polling rate.
+    interval = .015
     while valid() and time.monotonic() < until:
         if test():
             return True
-        time.sleep(.05)
+        remaining = until - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(interval, remaining))
+        interval = min(.05, interval * 2)
     return False
 
 
