@@ -334,6 +334,7 @@ class Controller:
         lead = deque(maxlen=5)
         frames = []
         attack = quiet = 0
+        clear_tail = True
         noise = .002
         with sd.RawInputStream(samplerate=16000, channels=1, dtype='int16', blocksize=1600) as mic:
             if not available():
@@ -364,12 +365,25 @@ class Controller:
                         lead.clear()
                     continue
                 frames.append(block)
-                quiet = 0 if voiced else quiet + 1
-                if quiet >= 9:
-                    return frames
+                # Each block is 100 ms. Keep the longer pause allowance for
+                # reviews, playback, soft endings and speakers who hesitate.
+                if voiced:
+                    if quiet >= 3:
+                        clear_tail = False
+                    quiet = 0
+                else:
+                    quiet += 1
+                    if rms >= .004:
+                        clear_tail = False
+                fast = clear_tail and not approval and not self.playback.enabled
+                if quiet >= (7 if fast else 9):
+                    # Retain 300 ms of padding for transcription. Reviews
+                    # always use the original, complete recording.
+                    return frames[:-4] if fast else frames
                 if len(frames) >= 300:
                     # Never dispatch a truncated instruction or its trailing fragment.
                     frames.clear()
+                    clear_tail = True
                     attack = quiet = 0
                     while available() and quiet < 10:
                         data, overflow = mic.read(1600)
