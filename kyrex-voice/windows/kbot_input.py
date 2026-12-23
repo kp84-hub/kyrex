@@ -3,6 +3,7 @@ import ctypes as c
 from ctypes import wintypes as w
 import re
 import time
+import kbot_native
 
 from desktop_actions import Action, wait_for
 import kbot_ui as ui
@@ -128,12 +129,10 @@ def idle(desktop):
 
 def glide(desktop, identity, turn, target):
     start = prior = cursor(desktop)
-    for i in range(1, 19):
+    for i, point in enumerate(kbot_native.glide(start, target, 18), 1):
         if cursor(desktop) != prior:
             raise TargetError('You have the pointer.')
-        f = i / 18
-        f = f * f * (3 - 2*f)
-        prior = tuple(round(a + (b-a)*f) for a, b in zip(start, target))
+        prior = point
         ui.ensure(desktop, identity, turn)
         if i == 18:
             guard(desktop, identity, turn, target)

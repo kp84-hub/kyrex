@@ -3,6 +3,7 @@ import ctypes as c
 from ctypes import wintypes as w
 import re
 import time
+import kbot_native
 
 SITES = {
     'facebook': 'https://www.facebook.com/', 'chatgpt': 'https://chatgpt.com/',
@@ -219,14 +220,12 @@ def glide(desktop, action, target, live, item, x, y, visual=False):
     if not ui.GetPhysicalCursorPos(c.byref(pos)):
         raise TargetError('Windows couldn’t read the pointer position.')
     start = previous = (pos.x, pos.y)
-    for step in range(1, 17):
+    for point in kbot_native.glide(start, (x, y), 16):
         if not live() or desktop.identity() != target or not visible() or not live():
             return 'I stopped moving the pointer.'
         if not ui.GetPhysicalCursorPos(c.byref(pos)) or (pos.x, pos.y) != previous:
             return 'You have the pointer.'
-        t = step / 16
-        t = t * t * (3 - 2 * t)
-        previous = (round(start[0] + t * (x - start[0])), round(start[1] + t * (y - start[1])))
+        previous = point
         if not ui.SetPhysicalCursorPos(*previous):
             raise TargetError('Windows declined the pointer move.')
         time.sleep(.012)

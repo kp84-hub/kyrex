@@ -4,6 +4,7 @@ from ctypes import wintypes as w
 import os
 import threading
 import time
+import kbot_native
 
 from PIL import Image
 from pointer_control import TargetError
@@ -69,12 +70,10 @@ def stream(desktop, identity, turn, deliver, closed, *, once=False):
             with ui._dpi_context(api, -3):
                 origin, size, _ = ui._geometry(api, handle)
                 box = region(api, handle, (frame.width, frame.height), origin, size)
-                l, t, r, b = box
                 # In watch mode retain just a reduced view. Avoid converting
                 # every pixel of a 4K window into a Python image on each event.
                 stride = 1 if once else max(1, max(size)//800)
-                pixels = frame.frame_buffer[t:b:stride, l:r:stride, :3]
-                image = Image.fromarray(pixels[:, :, ::-1].copy())
+                image = Image.fromarray(kbot_native.rgb(frame.frame_buffer, box, stride))
                 if (origin, size) != ui._geometry(api, handle)[:2]:
                     raise TargetError('The window moved.')
             ui.ensure(desktop, identity, turn)
