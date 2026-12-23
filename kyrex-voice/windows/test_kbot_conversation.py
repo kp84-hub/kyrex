@@ -25,7 +25,9 @@ def test_hands_free_idle_longer_than_follow_up_and_noise(monkeypatch):
     monkeypatch.setattr(sounddevice, 'RawInputStream', lambda **_: stream)
     controller = companion.Controller(Mock(), pc())
     result = controller.record_command(threading.Event(), 8, companion.ListeningConnection())
-    assert result == [silence]*3 + [voice]*4 + [silence]*9
+    # Clear speech ends after seven quiet blocks. Only three go to transcription.
+    assert stream.__enter__.return_value.read.call_count == len(blocks) - 2
+    assert result == [silence]*3 + [voice]*4 + [silence]*3
     assert stream.__exit__.called
 
 
