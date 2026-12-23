@@ -6333,7 +6333,9 @@ async def stream_chat(
         if prior == len(local_history) or local_history[prior].get('content') == user_content:
             followup_turn = chat_followups.turn_context(user_content, local_history[:prior])
     memory_suffix = ""
-    if device_routes is None:
+    # A specialist bot without coordinator context receives only maps_context.
+    uses_memory = resolved_ws is None or not bot_cfg or coordinator_ctx is not None
+    if device_routes is None and uses_memory:
         recall_bot = None
         if (route == 'engine' and coordinator_ctx is not None and bot_binding
                 and coordinator_ctx["owner"] == user and not fitness_read_only
@@ -6784,9 +6786,11 @@ async def stream_chat(
         except EngineSessionError as exc:
             raise ChatUnavailable(f"engine session failed: {exc}")
 
-        persisted_dialogue = recent_conversation_messages(
-            bot_dialogue(user, conv) if bot_binding and not fitness_read_only else conv)
-        engine_session.conversation_context = [] if device_routes is not None else persisted_dialogue
+        if device_routes is not None:
+            engine_session.conversation_context = []
+        else:
+            engine_session.conversation_context = recent_conversation_messages(
+                bot_dialogue(user, conv) if bot_binding and not fitness_read_only else conv)
 
         if voice_reply:
             # Per-turn context already refreshes on reused engine sessions.
