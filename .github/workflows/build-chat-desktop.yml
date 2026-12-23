@@ -116,9 +116,11 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python prepare_assets.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustc --crate-type cdylib -O kbot_native.rs -o kbot_native.dll
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m pytest -q .
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python -m PyInstaller --noconfirm --clean --onedir --name kbot-worker --add-data "wake;wake" --collect-all sherpa_onnx --collect-all sherpa_onnx_core --collect-all sounddevice --collect-all _sounddevice_data --collect-all comtypes kbot_worker.py
+          python -m PyInstaller --noconfirm --clean --onedir --name kbot-worker --add-binary "kbot_native.dll;." --add-data "wake;wake" --collect-all sherpa_onnx --collect-all sherpa_onnx_core --collect-all sounddevice --collect-all _sounddevice_data --collect-all comtypes kbot_worker.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./dist/kbot-worker/kbot-worker.exe --self-test
       - name: Build Windows installer

@@ -156,6 +156,8 @@ def wait_for_parent_close():
 
 
 def main():
+    import kbot_native
+    kbot_native.initialize_worker()
     if sys.argv[1:] == ['--self-test']:
         import sounddevice, comtypes
         from windows_capture import WindowsCapture
