@@ -11,6 +11,7 @@ import com.kyrex.chat.NativeSetup
 
 class IntegratedMessagesActivity : MainActivity() {
     private var pending: Uri? = null
+    override fun checkAppUpdates() = com.kyrex.chat.AppUpdates.check(this)
     override fun integratedChat() = true
     override fun connectIntegratedAccount() {
         if (integratedRuntime()?.ready() != true) {
