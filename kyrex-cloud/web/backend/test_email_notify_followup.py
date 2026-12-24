@@ -171,7 +171,7 @@ def _resy_tasks(store):
 def test_resy_texts_match_in_the_overwatcher_thread_and_deduplicate(setup):
     client, store, conv = setup
     phone, other_phone = _pair_phone("alice"), _pair_phone("bob")
-    _sync_phone(client, phone, [])
+    _sync_phone(client, phone, [{"id": "initial", "body": "Hello", "kind": "SMS"}])
     missing = send(setup, _RESY_REQUEST, request_id="resy-start")
     assert "sender number or short code" in missing and "public Resy restaurant link" in missing
     details = f"Here is the link {_RESY_URL} and sender 54321"
@@ -217,6 +217,8 @@ def test_resy_text_watch_requires_phone_sync_and_expires_on_repair(setup):
     assert "Connect and sync Messages" in send(setup, text, request_id="resy-unpaired")
     phone = _pair_phone("alice")
     _sync_phone(client, phone, [])
+    assert "Connect and sync Messages" in send(setup, text, request_id="resy-empty")
+    _sync_phone(client, phone, [{"id": "initial", "body": "Hello", "kind": "SMS"}])
     assert "Saved the Resy text alert" in send(setup, text, request_id="resy-paired")
     new_phone = _pair_phone("alice")
     _sync_phone(client, new_phone, [_opening()])
