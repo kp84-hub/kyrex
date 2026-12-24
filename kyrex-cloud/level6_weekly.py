@@ -162,6 +162,10 @@ class VisualPreview(IncompleteWeeklyPost):
     """Additional visual evidence for display only, never send or book."""
 
 
+class RecoveredWeek(VisualPreview):
+    """Host recovered six dated rows. Only eligible for a reviewed preview."""
+
+
 class UnverifiedWeekLabel(IncompleteWeeklyPost):
     """No Facebook title is usable without an unambiguous Monday."""
 
@@ -634,9 +638,51 @@ def run_weekly_preview(*, dispatch, glofox_read, today=None) -> tuple[list[str],
     return lines, conflicts
 
 
+def _visual_draft(dates, published, by_date):
+    """Reconcile all six dates against one Glofox snapshot before offering a draft."""
+    from glofox_api import SCHEDULED_CLASS_NAME, _workout_title_key
+
+    lines = []
+    for weekday, day in zip(WEEKDAYS, dates):
+        title, _, note = published[day].partition(" · ")
+        row = by_date.get(day)
+        if is_studio_closed(title):
+            if row is not None or note:
+                return None
+            lines.append(f"{weekday} {day} — {title}")
+            continue
+        if (not row or row.get("title_conflict") or not row.get("trainer_id")
+                or not row.get("event_id") or not (row.get("trainer_name") or "").strip()
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ,.&'’!+%():/–—-]{1,115}", title)
+                or re.search(r"\b(no classes|closed|verify|unavailable|cancelled|canceled)\b", title, re.I)):
+            return None
+        name = row["class_name"]
+        if name != SCHEDULED_CLASS_NAME and _workout_title_key(name) != _workout_title_key(title):
+            return None
+        slot = "8:30 AM"
+        if note:
+            if re.fullmatch(r"8:30 AM - class only", note, re.I):
+                slot += " only"
+            elif re.fullmatch(r"(?:1[0-2]|[1-9])(?::[0-5]\d)? [AP]M - meal packing event", note, re.I):
+                title += " · " + note
+            else:
+                return None
+        trainer = row["trainer_name"].strip()
+        if not trainer.isprintable() or len(trainer) > 120 or "`" in trainer:
+            return None
+        lines.append(f"{weekday} {day} — {slot} · {title} — trainer: {trainer}")
+    return lines
+
+
 def preview_glofox_schedule(*, glofox_read, week=None, today=None,
                             incomplete_post=None) -> tuple[list[str], int]:
-    """Show confirmed Glofox slots and same-week readable image titles."""
+    lines, count, _ = review_glofox_schedule(glofox_read=glofox_read, week=week, today=today,
+                                            incomplete_post=incomplete_post)
+    return lines, count
+
+
+def review_glofox_schedule(*, glofox_read, week=None, today=None, incomplete_post=None):
+    """Return display rows, readable count and optional reviewed draft rows."""
     from glofox_api import SCHEDULED_CLASS_NAME
 
     reference = _reference_day(today)
@@ -680,7 +726,14 @@ def preview_glofox_schedule(*, glofox_read, week=None, today=None,
             trainer = _preview_title(row.get("trainer_name") or "") or "Unverified in Glofox"
             detail = f"8:30 AM · {title} · Trainer {trainer}"
         lines.append(f"{weekday} {day} — {detail}")
-    return lines, len(published)
+    draft = None
+    if isinstance(incomplete_post, RecoveredWeek):
+        draft = _visual_draft(dates, published, by_date)
+        lines = [line.replace(" (Weekly Six)", "") if "(Glofox)" not in line else line
+                 for line in lines]
+        lines = [line.replace("8:30 AM · ", "", 1) if " · 8:30 AM - class only" in line else line
+                 for line in lines]
+    return lines, len(published), draft
 
 
 def _read_weekly_sources(*, dispatch, glofox_read, today, allow_unverified_trainers,
@@ -719,7 +772,7 @@ def _read_weekly_sources(*, dispatch, glofox_read, today, allow_unverified_train
                 and payload.get("page_url") == FACEBOOK_PAGE_URL):
             _assert_host_contract(result, payload)
             if error_code == "visual_preview":
-                raise VisualPreview(message, partial_week=payload.get("partial_week"),
+                raise RecoveredWeek(message, partial_week=payload.get("partial_week"),
                                     partial_workouts=payload.get("partial_workouts"))
             if error_code != "workout_rows_5":
                 # Never infer a Monday or reuse partial titles from an undated image.

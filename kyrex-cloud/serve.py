@@ -4207,6 +4207,7 @@ def _run_level6_facebook_message_task(ctx, chat_id, task_text, send,
             raise weekly.Level6Error("Browser Bot is unavailable")
         lines = []
         title_conflicts = []
+        visual_draft = None
         preview = task_text == LEVEL6_MESSAGE_PREVIEW_REQUEST
         if task_text == LEVEL6_MESSAGE_TEST_REQUEST:
             # Exact short test payload; the host's normal fixed-destination
@@ -4228,7 +4229,7 @@ def _run_level6_facebook_message_task(ctx, chat_id, task_text, send,
                     visual = isinstance(incomplete, weekly.VisualPreview)
                     date_unverified = isinstance(incomplete, weekly.UnverifiedWeekLabel)
                     try:
-                        lines, readable_names = weekly.preview_glofox_schedule(
+                        lines, readable_names, visual_draft = weekly.review_glofox_schedule(
                             glofox_read=glofox._week_0830_classes_for_dates, week=scheduled_week,
                             incomplete_post=incomplete)
                     except (weekly.Level6Error, glofox.GlofoxError):
@@ -4237,25 +4238,28 @@ def _run_level6_facebook_message_task(ctx, chat_id, task_text, send,
                                   else "OCR read 5 of 6 workout rows")
                         unavailable(f"{reason}, and the Glofox schedule could not be verified.")
                         return
-                    explanation = (
-                        "Recovered six rows from the image. Check special hours and source differences before relying on it."
-                        if visual else
-                        "Kyrex couldn't verify the week on the Facebook image, so no Facebook workouts are shown."
-                        if date_unverified else
-                        f"Kyrex matched {readable_names} of 6 workout titles to their dates in the Facebook image.")
-                    heading = "#L6Workout visual preview · Review required." if visual else "#L6Workout preview is incomplete."
-                    message = (f"{heading} {explanation} "
-                               "The 8:30 AM schedule is from Glofox. "
-                               "A group message draft requires a consistent read of the full workout week.\n\n"
-                               + ("```text\nLevel 6 — Visual workout preview\n\n" if visual else
-                                  "```text\nLevel 6 — Incomplete workout preview\n\n")
-                               + "\n".join(lines) + "\n```")
-                    if on_result is not None:
-                        on_result({"status": "no_changes", "mode": "level6_preview",
-                                   "preview_state": "source_incomplete", "message_text": "",
-                                   "lines": lines, "count": len(lines), "final_response": message})
-                    send(chat_id, message)
-                    return
+                    if visual_draft:
+                        lines = visual_draft
+                    else:
+                        explanation = (
+                            "Recovered six rows from the image. Check special hours and source differences before relying on it."
+                            if visual else
+                            "Kyrex couldn't verify the week on the Facebook image, so no Facebook workouts are shown."
+                            if date_unverified else
+                            f"Kyrex matched {readable_names} of 6 workout titles to their dates in the Facebook image.")
+                        heading = "#L6Workout visual preview · Review required." if visual else "#L6Workout preview is incomplete."
+                        message = (f"{heading} {explanation} "
+                                   "The 8:30 AM schedule is from Glofox. "
+                                   "A group message draft requires a consistent read of the full workout week.\n\n"
+                                   + ("```text\nLevel 6 — Visual workout preview\n\n" if visual else
+                                      "```text\nLevel 6 — Incomplete workout preview\n\n")
+                                   + "\n".join(lines) + "\n```")
+                        if on_result is not None:
+                            on_result({"status": "no_changes", "mode": "level6_preview",
+                                       "preview_state": "source_incomplete", "message_text": "",
+                                       "lines": lines, "count": len(lines), "final_response": message})
+                        send(chat_id, message)
+                        return
             else:
                 lines = weekly.run_weekly(
                     dispatch=capture, glofox_read=glofox._week_0830_classes_for_dates,
@@ -4287,6 +4291,9 @@ def _run_level6_facebook_message_task(ctx, chat_id, task_text, send,
                        "```text\n" + outgoing + "\n```\n\n"
                        "**Source differences**\n\n```text\n"
                        + "\n".join(title_conflicts) + "\n```")
+        elif preview and visual_draft:
+            message = ("#L6Workout visual draft · Nothing sent. Review the recovered workout names, "
+                       "special hours and recipients before sending.\n\n```text\n" + outgoing + "\n```")
         elif preview:
             message = "Preview only — nothing sent.\n\n```text\n" + outgoing + "\n```"
         else:

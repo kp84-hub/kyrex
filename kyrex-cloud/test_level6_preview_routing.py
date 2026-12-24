@@ -120,7 +120,7 @@ def test_target_selection_rejects_foreign_stopped_missing_and_ambiguous(monkeypa
 
 
 @pytest.mark.parametrize("scenario", [
-    "matched", "title_conflict", "duplicate", "strict_send", "holiday", "holiday_conflict",
+    "visual_match", "matched", "title_conflict", "duplicate", "strict_send", "holiday", "holiday_conflict",
     "incomplete_ocr", "incomplete_ocr_strict_send", "other_ocr_error",
     "incomplete_ocr_with_duplicate", "incomplete_ocr_with_titles",
     "incomplete_ocr_wrong_week", "incomplete_ocr_bad_date", "incomplete_ocr_one_title",
@@ -184,6 +184,13 @@ def test_workout_preview_from_queue_to_chat(monkeypatch, tmp_path, scenario):
             }
         elif scenario == "incomplete_ocr_all_titles":
             host_result["level6_weekly"]["partial_workouts"]["2026-11-18"] = "Deadlift"
+    if scenario == "visual_match":
+        host_result = {"status": "error", "level6_weekly": {
+            "error_code": "visual_preview", "marker": weekly.POST_MARKER,
+            "page_url": weekly.FACEBOOK_PAGE_URL, "partial_week": "2026-11-16",
+            "partial_workouts": {f"2026-11-{i}": name for i, name in enumerate([
+                "Back Squat", "Front Squat", "Deadlift · 8:30 AM - class only", "Studio closed",
+                "Clean & Jerk", "Lung Cancer White Out Workout · 5 PM - meal packing event"], 16)}}}
     if scenario.startswith("bad_week"):
         host_result = {"status": "error", "level6_weekly": {
             "error_code": "week_label_not_monday", "marker": weekly.POST_MARKER,
@@ -203,7 +210,7 @@ def test_workout_preview_from_queue_to_chat(monkeypatch, tmp_path, scenario):
         "trainers": ["coach"],
         "trainers_obj": [{"_id": "coach", "name": "Coach One"}],
     } for day in range(16, 22)]
-    if scenario in ("holiday", "incomplete_ocr"):
+    if scenario in ("holiday", "incomplete_ocr", "visual_match"):
         events = [event for event in events if event["_id"] != "event-19"]
     if scenario == "title_conflict":
         events[-1]["trainers"] = []
@@ -317,6 +324,13 @@ def test_workout_preview_from_queue_to_chat(monkeypatch, tmp_path, scenario):
     assert task["status"] == "done", task["error"]
     assert result["mode"] == "level6_preview"
     assert result["count"] == 6
+    if scenario == "visual_match":
+        draft = message["message_draft"]["text"]
+        assert draft == result["message_text"] and draft in reply
+        assert draft.count("8:30 AM") == 5 and draft.count("Trainer: Coach One") == 5
+        assert "8:30 AM only" in draft and "5 PM - meal packing event" in draft
+        assert "(Weekly Six)" not in draft and "Nothing sent" in reply
+        return
     assert "Monday 2026-11-16 — Back Squat" in reply
     if scenario == "holiday":
         draft = message["message_draft"]["text"]
