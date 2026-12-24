@@ -35,6 +35,7 @@ import java.util.Set;
 public class MainActivity extends Activity implements CompanionRuntime.Listener {
     protected boolean integratedChat() { return false; }
     protected void connectIntegratedAccount() { }
+    protected void checkAppUpdates() { }
     protected void openIntegratedChat() { }
     protected void forgetIntegratedConnection() { }
     protected void onRuntimeReady() { }
@@ -190,6 +191,7 @@ public class MainActivity extends Activity implements CompanionRuntime.Listener 
         if (integratedChat()) { guidedHome(); changed(); return; }
         text(content, integratedChat() ? "Messages" : "Kyrex Messages", 25);
         if (integratedChat()) button(content, "Back to Kyrex Chat", this::openIntegratedChat);
+        if (integratedChat()) button(content, "Check for updates", this::checkAppUpdates);
         text(content, integratedChat() ? "Connect Google Messages and confirm pairing on your phone, then link your Kyrex account. Your existing number and texting app stay in use." : "Connect Google Messages, confirm the emoji, then check a known message. Your existing phone number and texting app stay in use.", 16);
         status = text(content, runtime.state, 18);
         text(content, "Stay connected to Kyrex Chat", 21);
@@ -288,6 +290,7 @@ public class MainActivity extends Activity implements CompanionRuntime.Listener 
         int step = guidedStep();
         text(content, step == 5 ? "Messages connected" : "Connect Messages", 25);
         button(content, "Back to Kyrex Chat", this::openIntegratedChat);
+        if (integratedChat()) button(content, "Check for updates", this::checkAppUpdates);
         if (step <= 4) text(content, "Step " + step + " of 4", 15);
         status = text(content, runtime.state, 16);
         if (step == 1) {
