@@ -191,6 +191,7 @@ MODE_BOT = "bot"
 
 MAX_MESSAGE_CHARS = 32_000
 _UNFINISHED_ENGINE_OUTCOMES = {
+    "answer_missing": "I couldn’t generate a final answer to that question. Please try asking again.",
     "incomplete": "I couldn't verify the result. Check the task details before trying again.",
     "loop": "I couldn't verify an answer because the bot got stuck repeating a tool call.",
     "circuit_breaker": "I couldn't verify an answer because the bot's tool calls kept failing.",

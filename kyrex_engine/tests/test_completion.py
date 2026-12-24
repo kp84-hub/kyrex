@@ -912,3 +912,46 @@ def test_tui_round_guidance_is_transient(engine, monkeypatch, tmp_path):
     assert any(m["role"] == "tool" and "micLoopTranscribe" in m["content"] for m in seen)
     assert "Remaining rounds" not in str(engine.session.history)
     assert "recent workspace evidence" not in str(engine.session.history)
+
+
+@pytest.mark.parametrize("tool, prompt, answer", [
+    ("web_search", "Is there any opencode go llm I can use to make a video",
+     "The model list I found does not establish video support."),
+    ("query_memory", "My hobbies are working out and light reading",
+     "You enjoy working out and reading."),
+])
+def test_chat_read_returns_direct_answer(engine, monkeypatch, tool, prompt, answer):
+    monkeypatch.setenv("KYREX_SURFACE", "Kyrex Chat")
+    monkeypatch.setenv("KYREX_ALLOWED_TOOLS", tool)
+    monkeypatch.setattr(engine.tools, tool, lambda **kw: {"status": "ok", "content": "evidence"})
+    lookup = _tool_call(tool, {"query": "topic"})
+    lookup["content"] = "Let me check."
+    engine.provider = StubProvider([lookup, _text(answer)])
+    result, _ = _run(engine, prompt)
+    assert result == answer and engine.provider.calls == 2
+    assert engine.last_turn_had_tools and engine.last_turn_outcome == "answered"
+
+
+@pytest.mark.parametrize("case", ["write", "failed", "progress", "denied", "task", "claim", "tui"])
+def test_chat_read_never_clears_unverified_work(engine, monkeypatch, case):
+    monkeypatch.setenv("KYREX_SURFACE", "TUI" if case == "tui" else "Kyrex Chat")
+    monkeypatch.setenv("KYREX_ALLOWED_TOOLS", "query_memory" if case == "denied" else "web_search,run_command")
+    monkeypatch.setattr(engine.tools, "web_search", lambda **kw:
+                        {"error": "offline"} if case == "failed" else {"results": ["item"]})
+    monkeypatch.setattr(engine.tools, "run_command", lambda **kw: {"status": "ok"})
+    steps = [_tool_call("web_search", {"query": "topic"})]
+    if case == "write":
+        steps.insert(0, _tool_call("run_command", {"command": "fake"}, call_id="write"))
+    text = {"progress": "Let me check.", "claim": "I sent the message."}.get(case, "Here is the result.")
+    engine.provider = StubProvider(steps + [_text(text)])
+    engine._max_auto_continues = 1
+    _run(engine, "Book my class" if case == "task" else "What did you find?")
+    assert engine.last_turn_outcome == "incomplete"
+
+
+def test_chat_missing_answer_is_not_an_unverified_action(engine, monkeypatch):
+    monkeypatch.setenv("KYREX_SURFACE", "Kyrex Chat")
+    engine.provider = StubProvider([_tool_call("task_complete", {"summary": "Reported."}), _text("")])
+    _run(engine, "Which models support video?")
+    assert engine.provider.calls == 2
+    assert engine.last_turn_outcome == "answer_missing"
