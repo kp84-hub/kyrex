@@ -41,6 +41,35 @@ function CodeBlock({ lang, className, text }) {
     }
   };
 
+  const schedule = /^(?:#L6Workout|Level 6 — (?:Visual|Incomplete) workout preview)/.test(text)
+    && /^Monday \d{4}-\d{2}-\d{2} — /m.test(text);
+  const differences = /^\d{4}-\d{2}-\d{2} · Weekly Six:/m.test(text);
+  if (schedule || differences) {
+    const rows = text.split('\n').filter(line => line.trim() && !/^(#L6Workout|🏋️ Level 6 — Workout Week)$/.test(line));
+    return (
+      <section aria-label="Level 6 schedule" style={{ minWidth: 0, overflowWrap: 'anywhere', whiteSpace: 'normal' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <strong>{differences ? 'Source differences' : 'Level 6 · Workout week'}</strong>
+          <button type="button" className="code-block-copy" onClick={copy}>
+            {copied ? 'Copied' : 'Copy'}
+          </button>
+        </div>
+        {rows.map((line, index) => {
+          const day = line.match(/^(\w+) (\d{4}-\d{2}-\d{2}) — (.+)$/);
+          if (!day) return <div key={index} style={{ fontSize: '0.92em' }}>{line}</div>;
+          const [title, ...notes] = day[3].split(' · ');
+          return (
+            <div key={index} style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid #8885' }}>
+              <strong>{day[1]}</strong> <time dateTime={day[2]}>{day[2]}</time>
+              <div>{title}</div>
+              {notes.map((note, i) => <div key={i} style={{ fontWeight: /Conflict:|no classes/i.test(note) ? 700 : 400 }}>{note}</div>)}
+            </div>
+          );
+        })}
+      </section>
+    );
+  }
+
   return (
     <div className="code-block">
       <div className="code-block-bar">

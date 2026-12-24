@@ -6,6 +6,7 @@ on:
       - 'kyrex-cloud/level6_weekly.py'
       - 'browser-host/level6_post.py'
       - 'browser-host/test_level6*.py'
+      - 'browser-host/test_visual_week.py'
       - '.github/workflows/check-level6-capture.yml'
   workflow_dispatch:
 permissions:
@@ -24,6 +25,7 @@ jobs:
       - name: Check local OCR and strict weekly contract
         run: |
           python browser-host/test_level6_post.py
+          python -m pytest -q browser-host/test_visual_week.py
           python kyrex-cloud/test_level6_weekly.py
       - name: Capture moving and changing images in Chromium
         env:

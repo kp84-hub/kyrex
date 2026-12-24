@@ -4225,24 +4225,30 @@ def _run_level6_facebook_message_task(ctx, chat_id, task_text, send,
                     lines, title_conflicts = weekly.run_weekly_preview(
                         dispatch=capture, glofox_read=glofox._week_0830_classes_for_dates)
                 except weekly.IncompleteWeeklyPost as incomplete:
+                    visual = isinstance(incomplete, weekly.VisualPreview)
                     date_unverified = isinstance(incomplete, weekly.UnverifiedWeekLabel)
                     try:
                         lines, readable_names = weekly.preview_glofox_schedule(
                             glofox_read=glofox._week_0830_classes_for_dates, week=scheduled_week,
                             incomplete_post=incomplete)
                     except (weekly.Level6Error, glofox.GlofoxError):
-                        reason = ("The Facebook week date was unclear" if date_unverified
+                        reason = ("The recovered image or schedule could not be matched" if visual else
+                                  "The Facebook week date was unclear" if date_unverified
                                   else "OCR read 5 of 6 workout rows")
                         unavailable(f"{reason}, and the Glofox schedule could not be verified.")
                         return
                     explanation = (
+                        "Recovered six rows from the image. Check special hours and source differences before relying on it."
+                        if visual else
                         "Kyrex couldn't verify the week on the Facebook image, so no Facebook workouts are shown."
                         if date_unverified else
                         f"Kyrex matched {readable_names} of 6 workout titles to their dates in the Facebook image.")
-                    message = (f"#L6Workout preview is incomplete. {explanation} "
+                    heading = "#L6Workout visual preview · Review required." if visual else "#L6Workout preview is incomplete."
+                    message = (f"{heading} {explanation} "
                                "The 8:30 AM schedule is from Glofox. "
                                "A group message draft requires a consistent read of the full workout week.\n\n"
-                               "```text\nLevel 6 — Incomplete workout preview\n\n"
+                               + ("```text\nLevel 6 — Visual workout preview\n\n" if visual else
+                                  "```text\nLevel 6 — Incomplete workout preview\n\n")
                                + "\n".join(lines) + "\n```")
                     if on_result is not None:
                         on_result({"status": "no_changes", "mode": "level6_preview",
