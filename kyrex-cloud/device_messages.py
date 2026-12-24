@@ -106,9 +106,12 @@ class MessagesStore:
             clean.append(item)
         with self._db() as db:
             db.execute('BEGIN IMMEDIATE')
-            row = db.execute('SELECT owner FROM devices WHERE credential=?', (_hash(credential),)).fetchone()
+            row = db.execute('SELECT owner,synced_at FROM devices WHERE credential=?', (_hash(credential),)).fetchone()
             if not row:
                 raise MessagesError('Phone is not paired; pair again in Connections')
+            if not clean:
+                # Older companions may upload an empty result during reconnect.
+                return {'count': 0, 'synced_at': row[1]}
             blob = seal_tokens({'messages': clean})
             synced = time.time()
             db.execute('UPDATE devices SET snapshot=?, synced_at=? WHERE owner=?', (blob, synced, row[0]))

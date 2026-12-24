@@ -289,3 +289,14 @@ def test_natural_read_without_connection_returns_connector_setup(store, monkeypa
         return [frame async for frame in chat.stream_chat('alice', 'test', 'Read my Google Messages')]
 
     assert 'Connect Messages' in asyncio.run(run())[-1]['content']
+
+
+def test_empty_sync_keeps_history_and_timestamp(store):
+    token = upload(store)
+    before = store.search('alice')
+    result = store.sync(token, [], lambda *_: pytest.fail('empty sync triggered observer'))
+    assert result == {'count': 0, 'synced_at': before['synced_at']}
+    assert store.search('alice') == before
+    fresh = store.redeem(store.begin('bob')['pairing_code'])
+    assert store.sync(fresh, []) == {'count': 0, 'synced_at': None}
+    assert not store.view('bob')['connected']

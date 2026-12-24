@@ -24,6 +24,7 @@ public class CompanionRuntimeTest {
     private FakeLink link;
     private static class FakeRuntime extends CompanionRuntime {
         CountDownLatch snapshotStarted, releaseSnapshot;
+        String snapshot = "{\"messages\":[{\"body\":\"hello\"}]}";
         FakeRuntime() {
             super(RuntimeEnvironment.getApplication(), new Listener() {
                 public void changed() { }
@@ -35,7 +36,7 @@ public class CompanionRuntimeTest {
                 snapshotStarted.countDown();
                 if (!releaseSnapshot.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("Test snapshot timed out");
             }
-            return "{}";
+            return snapshot;
         }
     }
     private static class FakeLink extends CloudLink {
@@ -81,6 +82,15 @@ public class CompanionRuntimeTest {
         worker.submit(() -> { }).get(5, TimeUnit.SECONDS);
         shadowOf(Looper.getMainLooper()).idle();
     }
+    @Test public void emptySnapshotKeepsCloudHistoryAndReportsCounts() throws Exception {
+        ((FakeRuntime) runtime).snapshot = "{\"messages\":[],\"threads\":10,\"fetched\":4,\"skipped\":4}";
+        runtime.syncCloud(); finishSync();
+        assertEquals(0, link.syncs);
+        assertTrue(runtime.cloudState.contains("retrieved 4, skipped 4"));
+        assertTrue(runtime.cloudState.contains("Cloud history unchanged"));
+        assertTrue(runtime.linked());
+    }
+
     @Test public void periodicSnapshotsContinueAcrossSeveralIntervalsWithoutNewMessages() throws Exception {
         runtime.syncCloud(); finishSync(); assertEquals(1, link.syncs);
         for (int expected = 2; expected <= 5; expected++) {

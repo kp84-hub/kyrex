@@ -34,9 +34,13 @@ func limited(value string, n int) string {
 }
 func snapshotRow(c *gmproto.Conversation, m *gmproto.Message) (snapshotMessage, bool) {
 	id := googleMessageID(m)
+	if id == "" && m.GetAnotherMessageID().GetAnotherID() != "" {
+		id = "alt:" + m.GetAnotherMessageID().GetAnotherID()
+	}
 	conversationID := googleConversationID(c)
 	messageConversationID := googleMessageConversationID(m)
-	if id == "" || conversationID == "" || (messageConversationID != "" && messageConversationID != conversationID) {
+	if id == "" || conversationID == "" || (messageConversationID != "" && messageConversationID != conversationID &&
+		messageConversationID != c.GetSomeKindOfGroupID().GetConversationID()) {
 		return snapshotMessage{}, false
 	}
 	var body strings.Builder
@@ -89,13 +93,21 @@ func (b *Bridge) Snapshot() (string, error) {
 	}
 	rows := []snapshotMessage{}
 	seen := map[string]bool{}
+	fetched, missingIDs := 0, 0
 	for _, c := range conversations {
 		id := googleConversationID(c)
 		if id == "" {
+			missingIDs++
 			continue
 		}
 		page, err := boundedCall(ctx, 20*time.Second, func() (*gmproto.ListMessagesResponse, error) {
-			return b.client.FetchMessages(id, 10, nil)
+			result, fetchErr := b.client.FetchMessages(id, 10, nil)
+			// Some threads expose separate legacy and group conversation IDs.
+			alt := c.GetSomeKindOfGroupID().GetConversationID()
+			if fetchErr == nil && len(result.GetMessages()) == 0 && alt != "" && alt != id && ctx.Err() == nil {
+				return b.client.FetchMessages(alt, 10, nil)
+			}
+			return result, fetchErr
 		})
 		if err != nil {
 			return "", errors.New("Phone snapshot incomplete. Reconnect and sync again; previous cloud snapshot kept.")
@@ -104,6 +116,7 @@ func (b *Bridge) Snapshot() (string, error) {
 		if len(messages) > 10 {
 			messages = messages[:10]
 		}
+		fetched += len(messages)
 		for _, m := range messages {
 			row, ok := snapshotRow(c, m)
 			key := row.ConversationID + "\x00" + row.ID
@@ -117,6 +130,9 @@ func (b *Bridge) Snapshot() (string, error) {
 	if ctx.Err() != nil {
 		return "", errors.New("Phone sync timed out; previous cloud snapshot kept.")
 	}
-	data, err := json.Marshal(map[string]any{"messages": rows})
+	data, err := json.Marshal(map[string]any{
+		"messages": rows, "threads": len(conversations), "missing_ids": missingIDs,
+		"fetched": fetched, "skipped": fetched - len(rows),
+	})
 	return string(data), err
 }
