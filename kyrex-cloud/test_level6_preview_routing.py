@@ -237,7 +237,8 @@ def test_workout_preview_from_queue_to_chat(monkeypatch, tmp_path, scenario):
     assert store.pending_approvals_for_task(task_id) == []
     if (result or {}).get("preview_state") == "source_incomplete":
         copyable_preview = "\n".join(result["lines"])
-        assert reply.endswith(f"```text\nLevel 6 — Incomplete workout preview\n\n{copyable_preview}\n```")
+        label = "Visual" if scenario == "holiday_conflict" else "Incomplete"
+        assert reply.endswith(f"```text\nLevel 6 — {label} workout preview\n\n{copyable_preview}\n```")
     if scenario.startswith("bad_week"):
         assert "message_draft" not in message and "Wrong workout" not in reply
         if scenario != "bad_week":
@@ -305,8 +306,12 @@ def test_workout_preview_from_queue_to_chat(monkeypatch, tmp_path, scenario):
         assert "message_draft" not in message
         return
     if scenario == "holiday_conflict":
-        assert task["status"] == "failed"
-        assert "Glofox lists an 8:30 class on the published closure date 2026-11-19" in reply
+        import workout_message_followup
+        assert task["status"] == "done"
+        assert result["preview_state"] == "source_incomplete" and not result["message_text"]
+        assert "Thursday 2026-11-19 — NO CLASSES - STUDIO CLOSED · Conflict: Glofox lists an 8:30 AM class" in reply
+        assert workout_message_followup.has_workout_context("Send it", [message])
+        assert workout_message_followup.latest_draft([message]) is None
         assert "message_draft" not in message
         return
     assert task["status"] == "done", task["error"]
