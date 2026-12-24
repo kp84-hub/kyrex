@@ -282,3 +282,19 @@ func TestSendAcknowledgementWithoutCompletedEchoIsUnverified(t *testing.T) {
 		t.Fatal("missing echo accepted or raw error exposed")
 	}
 }
+
+func TestSnapshotAlternateIDs(t *testing.T) {
+	c := sendConversation()
+	c.SomeKindOfGroupID = &gmproto.SomeKindOfGroupID{ConversationID: "group"}
+	m := message("", "hello")
+	m.AnotherMessageID = &gmproto.AnotherMessageID{AnotherID: "123"}
+	m.ConversationID = "group"
+	row, ok := snapshotRow(c, m)
+	if !ok || row.ID != "alt:123" || row.ConversationID != c.ConversationID || row.Body != "hello" {
+		t.Fatal("alternate IDs lost")
+	}
+	m.ConversationID = "unrelated"
+	if _, ok := snapshotRow(c, m); ok {
+		t.Fatal("accepted unrelated thread")
+	}
+}
