@@ -364,12 +364,24 @@ class CompanionRuntime {
                 catch (Exception e) { ui(token, () -> { recovery.disconnected(); scheduleConnectionCheck(5000); }); throw e; }
                 if (token != generation || destroyed) throw new IllegalStateException("Phone connection changed. Sync again after reconnecting.");
                 if (cloudLink == null || !linked.token.equals(cloudLink.token)) throw new IllegalStateException("Kyrex account link changed. Previous cloud snapshot kept.");
-                int count = linked.sync(snapshot);
+                JSONObject batch = new JSONObject(snapshot);
+                int ready = batch.getJSONArray("messages").length();
+                String stats = "Threads " + batch.optInt("threads") + " (missing ID " + batch.optInt("missing_ids")
+                        + "), retrieved " + batch.optInt("fetched", ready) + ", skipped " + batch.optInt("skipped") + ".";
+                if (ready == 0) {
+                    throw new IllegalStateException("No texts imported. " + stats + " Cloud history unchanged. Retrying automatically.");
+                }
+                batch.remove("threads");
+                batch.remove("missing_ids");
+                batch.remove("fetched");
+                batch.remove("skipped");
+                int count = linked.sync(batch.toString());
+                if (count != ready) throw new IllegalStateException("Sync incomplete. Imported " + count + ". " + stats);
                 main.post(() -> { if (!destroyed) {
                     cloudBusy = false;
                     if (token == generation && cloudLink != null && linked.token.equals(cloudLink.token) && !cloudRejected) {
                         lastCloudSyncAt = System.currentTimeMillis(); lastCloudSyncCount = count;
-                        setCloudState("Synced " + count + " text messages to " + linked.origin + " at " + java.text.DateFormat.getTimeInstance().format(new java.util.Date()) + ". Ask Kyrex Chat: Show my texts.");
+                        setCloudState("Synced " + count + " text messages to " + linked.origin + " at " + java.text.DateFormat.getTimeInstance().format(new java.util.Date()) + ". " + stats + " Ask Kyrex Chat: Show my texts.");
                     }
                     scheduleCloudSync();
                 } });
