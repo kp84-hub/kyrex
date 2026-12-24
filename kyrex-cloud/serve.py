@@ -4243,7 +4243,7 @@ def _run_level6_facebook_message_task(ctx, chat_id, task_text, send,
                         "Kyrex couldn't verify the week on the Facebook image, so no Facebook workouts are shown."
                         if date_unverified else
                         f"Kyrex matched {readable_names} of 6 workout titles to their dates in the Facebook image.")
-                    heading = "Visual preview · Review required" if visual else "#L6Workout preview is incomplete."
+                    heading = "#L6Workout visual preview · Review required." if visual else "#L6Workout preview is incomplete."
                     message = (f"{heading} {explanation} "
                                "The 8:30 AM schedule is from Glofox. "
                                "A group message draft requires a consistent read of the full workout week.\n\n"
