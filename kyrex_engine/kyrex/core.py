@@ -4,6 +4,7 @@ import sys
 import time
 import inspect
 import threading
+import re
 import asyncio
 from pathlib import Path
 from threading import Timer
@@ -178,6 +179,44 @@ _INTERNAL_CONTROL_MARKER_PREFIXES = (
     "[!] Max recursion depth reached",
     "[Model produced reasoning but no display content",
 )
+
+
+def _successful_chat_read(name, args, result):
+    """Only explicitly supported built-in lookups can finish as conversation."""
+    if name == "fitness_profile":
+        if not isinstance(args, dict) or args.get("action", "get") != "get" or args.get("values"):
+            return False
+    elif name not in {"web_search", "query_memory", "github_read", "fitness_read", "budget_read"}:
+        return False
+    return (isinstance(result, dict) and bool(result)
+            and not result.get("error") and not result.get("errors")
+            and result.get("ok") is not False and result.get("success") is not False
+            and result.get("status") in (None, "ok", "success", "done", "complete", "no_changes"))
+
+
+def _chat_question(prompt):
+    """Keep progress narration and requests for effects on the task path."""
+    if not isinstance(prompt, str) or not prompt.strip():
+        return False
+    if re.search(r"\b(?:send|book|reserve|schedule|cancel|delete|pay|buy|submit|publish|"
+                 r"deploy|install|execute|save|update|edit|commit|merge|approve|delegate)\b", prompt, re.I):
+        return False
+    if re.match(r"^(?:(?:can|could|would|will) you\s+)?(?:please\s+)?(?:complete|create|make|generate|run|add|change|start|set|do|post|upload)\b",
+                prompt.strip(), re.I):
+        return False
+    return True
+
+
+def _direct_chat_answer(prompt, content):
+    if not isinstance(content, str) or not _chat_question(prompt):
+        return False
+    return not re.search(
+        r"^(?:i will|i[’']ll|let me|one moment|hold on|working on|checking|searching|looking up|"
+        r"i(?:['’]ll| will| am|['’]m| need to| can) (?:now |just )?"
+        r"(?:check|look|search|verify|try|fetch|find|pull|go|review|run|use|working))\b"
+        r"|\b(?:sent|booked|scheduled|paid|submitted|published|deleted|deployed|saved|updated|"
+        r"created|uploaded|approved|purchased|cancelled|canceled|task complete)\b",
+        content.strip(), re.I)
 
 
 def _content_is_meaningful(content) -> bool:
@@ -762,6 +801,11 @@ class PlaneExecute:
             # evidence across turns.
             self._meaningful_toolless_streak = 0
 
+            # Unresolved calls stay counted across every round, including denied,
+            # malformed and mixed batches. A later lookup cannot clear a write.
+            chat_read_turn = (os.environ.get("KYREX_SURFACE") == "Kyrex Chat"
+                              and not is_recursing and not steered)
+            unresolved_calls = 0
             collected_content = []
             collected_reasoning = []
             last_tool_call_fingerprint = None
@@ -951,6 +995,10 @@ class PlaneExecute:
                     else:
                         collected_content.append(f"\n[Task Complete: {task_complete_summary}]")
                     end_reason = "incomplete" if completion_answer_failed else "complete"
+                    if (completion_answer_failed and chat_read_turn and not unresolved_calls
+                            and not active_tool_calls and _chat_question(user_input)):
+                        # No executable work is pending. Never report a task success.
+                        end_reason = "answer_missing"
                     break
 
                 # Native completion for providers that end a turn with an
@@ -976,6 +1024,11 @@ class PlaneExecute:
                     # content and there is nothing left to execute.
                     if not self.last_turn_had_tools:
                         self._meaningful_toolless_streak = 0
+                        end_reason = "answered"
+                        break
+                    if (chat_read_turn and not unresolved_calls
+                            and _direct_chat_answer(user_input, content)):
+                        collected_content = [content]
                         end_reason = "answered"
                         break
                     # A tool-using turn stopped on a tool-less round WITHOUT
@@ -1004,6 +1057,7 @@ class PlaneExecute:
                     # an unverified stop (not a terminal answer), which the
                     # bridge may safely auto-continue.
                     self.last_turn_had_tools = True
+                    unresolved_calls += len(tool_calls)
 
                 # Loop detection: fingerprint the tool calls to catch repeated identical actions
                 fingerprint = json.dumps([{
@@ -1115,7 +1169,8 @@ class PlaneExecute:
                         timer = Timer(_TOOL_TIMEOUT, _timeout_handler, args=[func_name, result_holder, completed_event])
                         timer.start()
 
-                        if ext_registry.get_tool(func_name):
+                        extension = ext_registry.get_tool(func_name)
+                        if extension:
                             thread = threading.Thread(target=_run_tool_with_timeout, args=(ext_registry.execute, func_name, args, result_holder))
                             thread.start()
                             # Interrupt-aware wait: poll every 100ms instead of blocking
@@ -1148,6 +1203,8 @@ class PlaneExecute:
                         if "error" in result_holder:
                             raise TimeoutError(result_holder["error"])
                         result = result_holder.get("result")
+                        if chat_read_turn and not extension and _successful_chat_read(func_name, args, result):
+                            unresolved_calls -= 1
                         any_success = True
                         consecutive_failures = 0
 
