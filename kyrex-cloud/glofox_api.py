@@ -125,6 +125,10 @@ class GlofoxDataError(GlofoxError):
     """Semantically invalid data: duplicates, unresolvable trainers."""
 
 
+class PublishedClosureConflict(GlofoxDataError):
+    """The studio announced a closure but a class remains listed."""
+
+
 # ---------------------------------------------------------------------------
 # Internal HTTP helpers — deliberately NOT a generalized client.
 # ---------------------------------------------------------------------------
@@ -742,7 +746,7 @@ def _resolve_0830_rows(
             continue
         day = start.date().isoformat()
         if day in closed:
-            raise GlofoxDataError(f"Glofox lists an 8:30 class on the published closure date {day}")
+            raise PublishedClosureConflict(f"Glofox lists an 8:30 class on the published closure date {day}")
         name = event["name"]
         published_name = published_names.get(day)
         if (not schedule_only and name != SCHEDULED_CLASS_NAME
