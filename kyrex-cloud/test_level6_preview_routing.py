@@ -268,7 +268,7 @@ def test_workout_preview_from_queue_to_chat(monkeypatch, tmp_path, scenario):
         if scenario == "incomplete_ocr_with_titles":
             assert "matched 5 of 6 workout titles" in reply
             assert "Monday 2026-11-16 — 8:30 AM · Back Squat (Weekly Six) · Trainer Coach One" in reply
-            assert "Thursday 2026-11-19 — 8:30 AM · Studio closed (Weekly Six) · Glofox lists a class" in reply
+            assert "Thursday 2026-11-19 — Studio closed · Conflict: Glofox lists an 8:30 AM class" in reply
             assert "Metcon (Weekly Six) · Lung Cancer White Out Workout! (Glofox)" in reply
         else:
             assert "(Weekly Six)" not in reply
