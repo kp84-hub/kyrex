@@ -87,7 +87,7 @@ STUDIO_CLOSED = "No classes - studio closed"
 
 def is_studio_closed(workout: str) -> bool:
     """Only an explicit whole-day closure can replace a scheduled workout."""
-    return bool(re.fullmatch(r"(?:no classes(?:\s*[-–—:]\s*studio closed)?|studio closed)",
+    return bool(re.fullmatch(r"(?:no classes(?:\s*[-–—:]\s*(?:studio closed|merry christmas!?|happy holidays!?|happy new year!?|happy thanksgiving!?|thanksgiving))?|studio closed)",
                              " ".join(workout.split()), re.IGNORECASE))
 
 
@@ -156,6 +156,10 @@ class IncompleteWeeklyPost(Level6Error):
             return {}
         return {day: cleaned for day, title in workouts.items()
                 if (cleaned := clean_workout_name(title))}
+
+
+class VisualPreview(IncompleteWeeklyPost):
+    """Additional visual evidence for display only, never send or book."""
 
 
 class UnverifiedWeekLabel(IncompleteWeeklyPost):
@@ -644,6 +648,8 @@ def preview_glofox_schedule(*, glofox_read, week=None, today=None,
         raise Level6Error("The requested Glofox preview week is outside the current schedule window.")
     dates = [(monday + timedelta(days=i)).isoformat() for i in range(6)]
     published = incomplete_post.workouts_for_week(monday, dates) if incomplete_post else {}
+    if isinstance(incomplete_post, VisualPreview) and len(published) != 6:
+        raise Level6Error("The recovered image does not match the requested week.")
     rows = glofox_read(dates, allow_unverified_trainers=True, schedule_only=True)
     if not rows:
         raise Level6Error("Glofox lists no 8:30 AM classes for the preview week.")
@@ -654,7 +660,10 @@ def preview_glofox_schedule(*, glofox_read, week=None, today=None,
     for weekday, day in zip(WEEKDAYS, dates):
         row = by_date.get(day)
         facebook_title = published.get(day)
-        if row is None:
+        if facebook_title and is_studio_closed(facebook_title):
+            detail = facebook_title + (" · Conflict: Glofox lists an 8:30 AM class. Verify with Level 6."
+                                       if row else " · No Glofox class")
+        elif row is None:
             detail = "No 8:30 AM class listed in Glofox"
             if facebook_title:
                 detail = f"{facebook_title} (Weekly Six) · {detail}"
@@ -662,9 +671,7 @@ def preview_glofox_schedule(*, glofox_read, week=None, today=None,
             glofox_title = _preview_title(row["class_name"])
             if glofox_title.casefold() == SCHEDULED_CLASS_NAME.casefold():
                 glofox_title = ""
-            if facebook_title and is_studio_closed(facebook_title):
-                title = f"{facebook_title} (Weekly Six) · Glofox lists a class"
-            elif facebook_title and glofox_title and facebook_title.casefold() != glofox_title.casefold():
+            if facebook_title and glofox_title and facebook_title.casefold() != glofox_title.casefold():
                 title = f"{facebook_title} (Weekly Six) · {glofox_title} (Glofox)"
             elif facebook_title:
                 title = f"{facebook_title} (Weekly Six)"
@@ -705,12 +712,15 @@ def _read_weekly_sources(*, dispatch, glofox_read, today, allow_unverified_train
         # malformed-newest), so the surfaced error tells the reader WHICH
         # fail-closed condition was hit without exposing any host detail.
         message = _host_failure_message(error_code, result.get("errors"))
-        if (error_code in {"workout_rows_5", "week_label_not_monday", "week_label_invalid",
+        if (error_code in {"visual_preview", "workout_rows_5", "week_label_not_monday", "week_label_invalid",
                            "week_label_missing", "week_label_ambiguous"}
                 and result.get("status") == "error"
                 and payload.get("marker") == POST_MARKER
                 and payload.get("page_url") == FACEBOOK_PAGE_URL):
             _assert_host_contract(result, payload)
+            if error_code == "visual_preview":
+                raise VisualPreview(message, partial_week=payload.get("partial_week"),
+                                    partial_workouts=payload.get("partial_workouts"))
             if error_code != "workout_rows_5":
                 # Never infer a Monday or reuse partial titles from an undated image.
                 raise UnverifiedWeekLabel(message)
@@ -753,9 +763,17 @@ def _read_weekly_sources(*, dispatch, glofox_read, today, allow_unverified_train
         if len(closed_dates) == len(six.days):
             raise Level6Error("the weekly post has no workout classes")
         preview_options["closed_dates"] = closed_dates
-    rows = glofox_read(
-        list(published_workouts), published_workouts=published_workouts,
-        allow_unverified_trainers=allow_unverified_trainers,
-        **preview_options,
-    )
+    from glofox_api import PublishedClosureConflict
+    try:
+        rows = glofox_read(
+            list(published_workouts), published_workouts=published_workouts,
+            allow_unverified_trainers=allow_unverified_trainers,
+            **preview_options,
+        )
+    except PublishedClosureConflict as exc:
+        if not report_title_conflicts:
+            raise
+        raise VisualPreview("The published closure conflicts with Glofox.",
+                            partial_week=six.days[0].iso,
+                            partial_workouts=published_workouts) from exc
     return six, rows
