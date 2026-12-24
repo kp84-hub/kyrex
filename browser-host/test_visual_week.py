@@ -64,3 +64,32 @@ class VisualWeek(unittest.TestCase):
         self.assertEqual(read.call_args.kwargs["closed_dates"], ("2026-12-25",))
         with self.assertRaises(glofox.PublishedClosureConflict):
             weekly.run_weekly(**args)
+
+    def test_reviewable_christmas_draft(self):
+        week, titles = host._validate_visual_week(poster(), ())
+        source = weekly.RecoveredWeek("review", partial_week=week, partial_workouts=titles)
+        rows = [dict(date=day, class_name=glofox.SCHEDULED_CLASS_NAME, event_id=day,
+                     trainer_id="1", trainer_name="Coach One")
+                for day in titles if day != "2026-12-25"]
+
+        def review():
+            return weekly.review_glofox_schedule(glofox_read=lambda *a, **kw: rows,
+                                                  today=date(2026, 12, 23), incomplete_post=source)[2]
+
+        draft = review()
+        self.assertEqual(len(draft), 6)
+        self.assertEqual(draft[3].count("8:30 AM"), 1)
+        self.assertIn("8:30 AM only", draft[3])
+        self.assertNotIn("trainer:", draft[4])
+        self.assertIn("5 PM - meal packing event", draft[5])
+        self.assertNotIn("Weekly Six", str(draft))
+        for field, value in (("trainer_id", None), ("trainer_name", ""), ("class_name", "Yoga")):
+            original = rows[0][field]
+            rows[0][field] = value
+            self.assertIsNone(review())
+            rows[0][field] = original
+        rows.append(dict(rows[0], date="2026-12-25"))
+        self.assertIsNone(review())
+        rows.pop()
+        titles["2026-12-26"] = "Metabolic Meltdown · Meal packing event - verify time"
+        self.assertIsNone(review())
