@@ -16,7 +16,9 @@ import java.util.concurrent.Executors
 import javax.net.ssl.HttpsURLConnection
 
 internal object AppUpdates {
-    private const val FEED = "https://api.github.com/repos/kp84-hub/kyrex/releases/tags/android-chat"
+    internal val nextInstall = BuildConfig.APPLICATION_ID == "com.kyrex.chat.next"
+    private val channel = if (nextInstall) "android-next" else "android-chat"
+    private val FEED = "https://api.github.com/repos/kp84-hub/kyrex/releases/tags/$channel"
     private const val MAX = 200 * 1024 * 1024
     private val worker = Executors.newSingleThreadExecutor()
     private fun prefs(c: Context) = c.getSharedPreferences("app_updates", Context.MODE_PRIVATE)
@@ -107,7 +109,7 @@ internal object AppUpdates {
                 if (!file.exists()) {
                     val temp = File.createTempFile("kyrex", ".part", file.parentFile)
                     try {
-                        temp.outputStream().use { read(BuildConfig.SOURCE_URL + "/releases/download/android-chat/" + update.second, MAX, it) }
+                        temp.outputStream().use { read(BuildConfig.SOURCE_URL + "/releases/download/$channel/" + update.second, MAX, it) }
                         require(temp.renameTo(file))
                     } finally { temp.delete() }
                 }
