@@ -47,6 +47,7 @@ jobs:
         run: python3 kyrex-voice-android/prepare_assets.py
       - name: Restore retained test signing key when configured
         id: key
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         env:
           KEYSTORE_B64: ${{ secrets.KYREX_CHAT_ANDROID_KEYSTORE_B64 }}
         run: |
