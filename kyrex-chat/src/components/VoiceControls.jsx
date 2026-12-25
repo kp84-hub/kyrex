@@ -139,7 +139,7 @@ export default function VoiceControls({ voiceRelay, activeId, onConversation, on
         </header>
         <div className="voice-experience">
           {compact ? <div className="voice-orb-space" aria-hidden="true"><VoiceCore phase={state.phase} level={level} /></div>
-            : <Wave phase={state.phase} level={level} />
+            : <Wave phase={state.phase} level={level} />}
           <div className="voice-copy">
             <h2 className="voice-status" role="status">{state.phase === 'stopped' && !state.error ? 'Ready' : status}</h2>
             {!compact && (state.phase === 'recording' ? partial : state.transcript) &&
