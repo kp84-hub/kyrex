@@ -31,7 +31,7 @@ export default function AndroidHealthSetup({ request }) {
       if (!response.ok) throw new Error('Phone connection could not be authorized. Sign in and start setup again.');
       const value = await response.json();
       if (value.state !== request.state || value.expires_at * 1000 <= Date.now()) throw new Error('Connection expired. Start setup again.');
-      androidNativeIntent(capability, value);
+      androidNativeIntent(capability, value, request.next === true);
       setResult(value);
       clearAndroidHealthSetup(window.sessionStorage);
     } catch (e) { setError(e.message); }
@@ -47,7 +47,7 @@ export default function AndroidHealthSetup({ request }) {
       : !owner ? <a className="connection-btn" href="/auth/login">Sign in with GitHub</a>
       : result ? <>
         <p>Return to Kyrex to finish {label} setup. This link expires in two minutes.</p>
-        <a className="connection-btn" href={androidNativeIntent(capability, result)}>Return to Kyrex</a>
+        <a className="connection-btn" href={androidNativeIntent(capability, result, request.next === true)}>Return to Kyrex</a>
       </> : <>
         <p>Connect this phone to <strong>{owner}</strong>. {capability === 'health' ? 'This replaces the previous phone’s health upload permission and preserves your synced history. Automatic sync stays off until you enable it.'
           : capability === 'messages' ? 'This replaces the previous Messages upload permission and preserves saved texts and send receipts. Complete any confirmed pending send before switching. Background connection and sending require separate consent on this phone.'
