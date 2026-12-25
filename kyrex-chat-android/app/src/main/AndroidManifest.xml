@@ -37,6 +37,14 @@
         <activity android:name="com.kyrex.pairing.IntegratedMessagesActivity" android:exported="true" android:launchMode="singleTop" android:configChanges="orientation|screenSize|keyboardHidden">
             <intent-filter><action android:name="android.intent.action.VIEW" /><category android:name="android.intent.category.DEFAULT" /><category android:name="android.intent.category.BROWSABLE" /><data android:scheme="kyrex-chat" android:host="messages" /></intent-filter>
         </activity>
+        <activity android:name=".UpdatesActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="kyrex-chat" android:host="updates" android:path="/start" />
+            </intent-filter>
+        </activity>
         <activity android:name=".LicensesActivity" android:exported="true">
             <intent-filter><action android:name="android.intent.action.VIEW" /><category android:name="android.intent.category.DEFAULT" /><category android:name="android.intent.category.BROWSABLE" /><data android:scheme="kyrex-chat" android:host="licenses" /></intent-filter>
         </activity>
