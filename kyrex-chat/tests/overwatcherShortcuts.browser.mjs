@@ -9,7 +9,7 @@ const chief = {id: 'owner-assistant', name: 'My assistant', manageable: true, co
   available: true, status: 'running'};
 const day = 'Plan my day', texts = 'Check messages';
 try {
-  for (const scenario of ['day', 'texts', 'already open', 'paused', 'mismatch', 'draft', 'late draft', 'superseded']) {
+  for (const scenario of ['default', 'day', 'texts', 'already open', 'paused', 'mismatch', 'draft', 'late draft', 'superseded']) {
     const page = await browser.newPage({viewport: {width: 390, height: 844}, serviceWorkers: 'block'});
     const errors = [], opens = [], posts = [];
     const current = scenario === 'already open' ? target : ordinary;
@@ -52,14 +52,27 @@ try {
       }
       return route.fulfill({json});
     });
-    await page.goto('http://localhost/');
+    await page.goto('http://localhost/' + (scenario === 'default' ? '' : '?conversation=' + current));
     const picker = page.getByLabel('Select Bot', {exact: true});
     await picker.locator('option[value="owner-assistant"]').waitFor({state: 'attached'});
     const label = scenario === 'day' ? day : texts;
     const shortcut = page.getByRole('button', {name: label, exact: true});
     await shortcut.waitFor();
     if (scenario === 'draft') await page.locator('.composer-input').fill('Keep my draft');
-    if (scenario === 'superseded' || scenario === 'late draft') {
+    if (scenario === 'default') {
+      assert.equal(await picker.inputValue(), chief.id);
+      assert.equal(await picker.locator('option:checked').textContent(), 'Kyrex');
+      assert.equal(await picker.locator('option[value=""]').count(), 0);
+      assert.equal(posts.length, 0);
+      await page.locator('.composer-input').fill('Check my calendar for tomorrow');
+      await page.locator('.composer-input').press('Enter');
+      await page.getByText('Shortcut completed.', {exact: true}).waitFor();
+      assert.deepEqual(opens, ['/api/bots/owner-assistant/conversation']);
+      assert.equal(posts.length, 1);
+      assert.equal(posts[0].conversation_id, target);
+      assert.equal(posts[0].message, 'Check my calendar for tomorrow');
+      assert.ok(!posts[0].workspace_id);
+    } else if (scenario === 'superseded' || scenario === 'late draft') {
       const opening = page.waitForRequest('**/bots/owner-assistant/conversation');
       await shortcut.click();
       await opening;

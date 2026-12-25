@@ -67,8 +67,8 @@ export default function Onboarding({ state, onState, onComplete, onAdvanced }) {
     </form>}
     {step === 'finish' && <div>
       <p role="status">Connection verified: <strong>{selected?.name}</strong> · {state.model}</p>
-      <p>We’ll create your Overwatcher with this provider and model, then open a welcome conversation. You can connect services and set up voice afterward.</p>
-      <button className="send-btn" disabled={busy} onClick={() => act('complete')}>{busy ? 'Preparing your assistant…' : 'Create Overwatcher and open Chat'}</button>
+      <p>Kyrex will use this provider and model to answer questions and delegate tasks to your bots. You can connect services and set up voice afterward.</p>
+      <button className="send-btn" disabled={busy} onClick={() => act('complete')}>{busy ? 'Preparing your assistant…' : 'Open Kyrex Chat'}</button>
       <button type="button" className="onboarding-secondary" disabled={busy} onClick={() => { onState({ ...state, step: 'model', verified: false }); setError(''); }}>Change model</button>
     </div>}
     {error && <p className="message-error" role="alert">{error}</p>}

@@ -6,6 +6,7 @@ export default function BotPicker({ bots = [], activeBotId = null, onSelectBot, 
   // The active conversation's binding is never mutated. A bound Bot that vanished
   // server-side is still shown (as unavailable) so the current conversation
   // stays visibly attributed to it.
+  const hasHome = bots.some(b => b.isHome);
   const boundBot =
     bots.find((b) => b.id === activeBotId) ||
     (activeBotId ? { id: activeBotId, name: `${activeBotId} (unavailable)` } : null);
@@ -26,7 +27,7 @@ export default function BotPicker({ bots = [], activeBotId = null, onSelectBot, 
   const handleBotSelect = (e) => {
     if (e.target.selectedIndex < 0) return;
     const value = e.target.value || null;
-    if (disabled || !onSelectBot) return;
+    if (disabled || !onSelectBot || (hasHome && !value)) return;
     if (value === activeBotId) return; // unchanged — never a no-op new chat
     if (value && !bots.some((b) => b.id === value && botUsable(b))) return;
     onSelectBot(value);
@@ -45,7 +46,8 @@ export default function BotPicker({ bots = [], activeBotId = null, onSelectBot, 
           : 'Pick a running Bot to open its chat (paused/stopped Bots are disabled — start them in Bot settings)'
       }
     >
-      <option value="">Kyrex</option>
+      {!hasHome && <option value="">Kyrex</option>}
+      {hasHome && !activeBotId && <option value="" disabled>Earlier chat</option>}
       {bots.map((b) => {
         const usable = botUsable(b);
         const why = usable ? '' : botReason(b);

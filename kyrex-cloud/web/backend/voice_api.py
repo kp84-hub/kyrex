@@ -72,12 +72,12 @@ def voice_conversation(user):
                and bot.get('status') == 'running' and serve.coordinator_granted(bot)]
     if len(matches) != 1:
         raise HTTPException(409, 'Start one owned Overwatcher before using voice.')
-    existing = VoiceDevices().view(user).get('conversation_id')
-    conv = chat_service.get_conversation(user, existing) if existing else None
-    if conv and conv.get('bot_id') == matches[0]['id']:
-        return existing
+    # A saved voice thread can be an older conversation for the same Bot.
+    # Use Chat's pinned coordinator thread, keeping the original task IDs intact.
+    devices = VoiceDevices()
     cid = chat_service.open_bot_conversation(user, matches[0]['id'])['conversation_id']
-    VoiceDevices().remember(user, cid)
+    if devices.view(user).get('conversation_id') != cid:
+        devices.remember(user, cid)
     return cid
 
 
@@ -194,7 +194,10 @@ async def pair(request: Request):
 
 @router.get('/api/voice/session')
 def session(request: Request):
-    user, cid, _ = identity(request)
+    user, cid, client = identity(request)
+    if client.startswith('device:'):
+        # Refresh an existing pairing at session start, after device authorization.
+        cid = voice_conversation(user)
     conv = chat_service.get_conversation(user, cid)
     if not conv:
         raise HTTPException(409, 'Voice conversation was removed. Open Voice in Chat again.')

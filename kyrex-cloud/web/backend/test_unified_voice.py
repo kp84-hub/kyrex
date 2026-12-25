@@ -21,6 +21,31 @@ from voice_speech import VoiceSpeech, SpeechError
 from task_store import CloudTaskStore
 
 
+def test_voice_reuses_chat_primary_even_with_an_older_thread(tmp_path, monkeypatch):
+    import serve
+    monkeypatch.setenv('KYREX_DATA_DIR', str(tmp_path))
+    monkeypatch.setenv('WEB_SESSION_SECRET', 'test-only-encryption-secret')
+    devices = VoiceDevices()
+    devices.remember('alice', 'old')
+    devices.remember('bob', 'other')
+    registry = {'chief': dict(id='chief', owner='alice', status='running'),
+                'other': dict(id='other', owner='bob', status='running')}
+    monkeypatch.setattr(chat_service.bots, 'load_bots', lambda: registry)
+    monkeypatch.setattr(serve, 'coordinator_granted', lambda bot: True)
+    monkeypatch.setattr(chat_service, 'get_conversation', lambda user, cid: {'bot_id': 'chief'})
+    def opened(user, bot):
+        assert (user, bot) == ('alice', 'chief')
+        return {'conversation_id': 'primary', 'bot_id': bot}
+    monkeypatch.setattr(chat_service, 'open_bot_conversation', opened)
+    assert api.voice_conversation('alice') == 'primary'
+    assert devices.view('alice')['conversation_id'] == 'primary'
+    assert devices.view('bob')['conversation_id'] == 'other'
+    registry['other']['owner'] = 'alice'
+    with pytest.raises(HTTPException) as exc:
+        api.voice_conversation('alice')
+    assert exc.value.status_code == 409
+
+
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     import voice_speech_providers

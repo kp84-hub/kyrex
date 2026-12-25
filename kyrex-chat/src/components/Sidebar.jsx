@@ -5,7 +5,7 @@ export default function Sidebar({
   conversations,
   activeId,
   onSelect,
-  onNew,
+  onNew, homeId,
   coordinatorName, historyHidden, onToggleHistory,
   onOpenBot,
   onDelete,
@@ -114,9 +114,9 @@ export default function Sidebar({
           {historyHidden ? 'Show earlier messages' : `Fresh view · ${coordinatorName}`}
         </button>
       )}
-      <button type="button" className="new-chat-btn" onClick={onNew}>
-        <span className="new-chat-plus" aria-hidden="true">+</span> {coordinatorName ? 'New Chat without Bot' : 'New Chat'}
-      </button>
+      {onNew && <button type="button" className="new-chat-btn" onClick={onNew}>
+        {homeId ? 'Open Kyrex' : <><span className="new-chat-plus" aria-hidden="true">+</span> {coordinatorName ? 'New Chat without Bot' : 'New Chat'}</>}
+      </button>}
       <nav className="conversation-list">
         {conversations.length === 0 ? (
           <div className="conversation-empty">No conversations yet</div>
