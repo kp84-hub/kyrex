@@ -36,6 +36,7 @@
 .kyrex-wave .wave-thread:nth-of-type(2) { animation-duration: 3.7s; animation-delay: -2s; }
 .kyrex-wave .wave-thread:nth-of-type(3) { animation-duration: 2.7s; opacity: .7; }
 .kyrex-wave[data-phase="speaking"] .wave-thread { animation-duration: 1.2s; }
+.kyrex-wave[data-phase="stopped"] .wave-thread { animation: none; }
 .kyrex-wave[data-phase="paused"] .wave-thread { animation-play-state: paused; opacity: .48; }
 @keyframes ripple { from { transform: scale(.96,.76) translateX(-2%); } to { transform: scale(1.1,1.08) translateX(3%); } }
 @media (prefers-reduced-motion: reduce) {
