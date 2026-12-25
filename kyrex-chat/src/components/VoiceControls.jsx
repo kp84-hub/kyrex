@@ -6,7 +6,7 @@ import VoiceCore from './VoiceCore.jsx';
 import VoiceIcon from './VoiceIcon.jsx';
 import VoiceModeButton from './VoiceModeButton.jsx';
 
-const labels = { stopped: 'Voice off', starting: 'Starting voice…', loading: 'Loading wake detection…', listening: 'Listening for Kyrex', resuming: 'Resuming wake listening…', recording: 'Listening', paused: 'Paused', transcribing: 'Recognizing your request…', working: 'Kyrex is working…', synthesizing: 'Preparing the reply…', speaking: 'Speaking the reply', interrupting: 'Interrupting the reply…', followup_wait: 'Preparing to listen again…', followup: 'Listening for your follow-up'  };
+const labels = { stopped: 'Voice off', starting: 'Starting voice…', loading: 'Loading wake detection…', listening: 'Listening for Kyrex', resuming: 'Resuming wake listening…', recording: 'Speak after the tone', paused: 'Paused', transcribing: 'Recognizing your request…', working: 'Kyrex is working…', synthesizing: 'Preparing the reply…', speaking: 'Speaking the reply', interrupting: 'Interrupting the reply…', followup_wait: 'Preparing to listen again…', followup: 'Listening for your follow-up'  };
 export default function VoiceControls({ voiceRelay, activeId, onConversation, onResult, onPhaseChange, compact = false, disabled = false, triggerContainer }) {
   const [state, setState] = useState({ phase: 'stopped' });
   const [partial, setPartial] = useState('');
@@ -28,7 +28,7 @@ export default function VoiceControls({ voiceRelay, activeId, onConversation, on
     if (!open || compact || state.phase !== 'recording') return;
     const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     const track = client.current?.mic?.stream?.getAudioTracks()?.[0];
-    if (!track || !Recognition?.available || !('processLocally' in Recognition.prototype)) return;
+    if (track?.readyState !== 'live' || !Recognition?.available || !('processLocally' in Recognition.prototype)) return;
     let cancelled = false, speech;
     const lang = navigator.language || 'en-US';
     (async () => {
@@ -141,7 +141,7 @@ export default function VoiceControls({ voiceRelay, activeId, onConversation, on
           {compact ? <div className="voice-orb-space" aria-hidden="true"><VoiceCore phase={state.phase} level={level} /></div>
             : <Wave phase={state.phase} level={level} />}
           <div className="voice-copy">
-            <h2 className="voice-status" role="status">{state.phase === 'stopped' && !state.error ? 'Ready' : status}</h2>
+            <h2 className="voice-status" role="status">{state.phase === 'stopped' && !state.error ? 'Ready' : !compact && state.phase === 'recording' ? 'Listening' : status}</h2>
             {!compact && (state.phase === 'recording' ? partial : state.transcript) &&
               <p className="voice-caption" dir="auto">{state.phase === 'recording' ? partial : state.transcript}</p>}
             {state.phase === 'elsewhere' && <p className="voice-device-notice">Switching will stop listening on that device.</p>}
