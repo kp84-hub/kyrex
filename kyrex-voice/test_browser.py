@@ -328,15 +328,15 @@ def main():
         assert len(speech_requests[0]) <= 180
         # Full-size Voice uses an animated SVG during playback. Check the
         # rendered transform, not just the presence of an animation class.
-        wave = page.locator('.voice-panel .kyrex-wave .wave-thread').first
-        assert wave.is_visible()
+        ribbon = page.locator('.voice-panel .kyrex-wave .wave-thread').first
+        assert ribbon.is_visible()
         page.evaluate("""window.waveTransform = () => getComputedStyle(
             document.querySelector('.voice-panel .kyrex-wave .wave-thread')).transform;
             window.beforeSpeechFrame = waveTransform()""")
         page.wait_for_function("waveTransform() !== beforeSpeechFrame")
         def assert_wave_still():
-            assert wave.is_visible()
-            assert wave.evaluate("""async el => {
+            assert ribbon.is_visible()
+            assert ribbon.evaluate("""async el => {
               await new Promise(requestAnimationFrame);
               const before = waveTransform();
               await new Promise(resolve => setTimeout(resolve, 120));
