@@ -61,7 +61,7 @@ internal object AppUpdates {
 
     fun check(a: Activity, manual: Boolean = true) {
         val p = prefs(a)
-        if (manual) android.widget.Toast.makeText(a, "Checking Kyrex updates…", 0).show()
+        if (manual) android.widget.Toast.makeText(a, "Checking Kyrex updates…", android.widget.Toast.LENGTH_SHORT).show()
         worker.execute {
             val result = runCatching {
                 val bytes = java.io.ByteArrayOutputStream()
@@ -98,7 +98,7 @@ internal object AppUpdates {
 
     private fun download(a: Activity, update: Pair<Int, String>, done: () -> Unit) {
         val wait = AlertDialog.Builder(a).setMessage("Downloading and verifying Kyrex…")
-            .setCancelable(false).setNegativeButton("Cancel", null).show()
+            .setCancelable(false).setNegativeButton("Hide", null).show()
         worker.execute {
             val file = File(a.cacheDir, "updates/" + update.second)
             val result = runCatching {
@@ -165,7 +165,7 @@ internal object AppUpdates {
 
     private fun open(a: Activity, intent: Intent) {
         runCatching { a.startActivity(intent) }.onFailure {
-            android.widget.Toast.makeText(a, "Android couldn’t open this screen.", 1).show()
+            android.widget.Toast.makeText(a, "Android couldn’t open this screen.", android.widget.Toast.LENGTH_LONG).show()
         }
     }
 }
