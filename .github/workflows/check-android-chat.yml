@@ -64,7 +64,33 @@ jobs:
           KYREX_CHAT_ORIGIN: ${{ vars.KYREX_ANDROID_CHAT_ORIGIN || 'https://chat.kyrex.dev' }}
         run: |
           export KYREX_BUILD_CODE=$((10000 + GITHUB_RUN_NUMBER))
-          gradle --no-daemon -PkyrexChatOrigin="$KYREX_CHAT_ORIGIN" :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+          gradle --no-daemon -PkyrexChatOrigin="$KYREX_CHAT_ORIGIN" :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleNext :app:lintNext
+      - name: Verify parallel install identity, routing and shared signer
+        run: |
+          set -euo pipefail
+          cd kyrex-chat-android/app/build/outputs/apk
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/apksigner" verify --print-certs next/app-next.apk > next-cert.txt
+          "$tools/apksigner" verify --print-certs debug/app-debug.apk > original-cert.txt
+          diff <(grep 'certificate SHA-256 digest:' original-cert.txt) <(grep 'certificate SHA-256 digest:' next-cert.txt)
+          apkanalyzer manifest print next/app-next.apk > next.xml
+          python - <<'PY'
+          from xml.etree import ElementTree as ET
+          root = ET.parse("next.xml").getroot()
+          ns = "{http://schemas.android.com/apk/res/android}"
+          assert root.get("package") == "com.kyrex.chat.next"
+          app = root.find("application")
+          assert app.get(ns+"label") == "Kyrex Next"
+          assert app.get(ns+"debuggable") != "true"
+          assert "com.kyrex.chat.next.updates" in {p.get(ns+"authorities") for p in app.findall("provider")}
+          schemes = {d.get(ns+"scheme") for d in app.iter("data")}
+          assert "kyrex-next" in schemes and "kyrex-chat" not in schemes
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kyrex-Next
+          path: kyrex-chat-android/app/build/outputs/apk/next/app-next.apk
+          retention-days: 14
       - name: Record public signing fingerprint
         run: |
           python - <<'PY'
@@ -160,4 +186,22 @@ jobs:
             gh release create android-chat --target "$GITHUB_SHA" --title "Kyrex Android updates" --prerelease --notes "Integrated Android test builds. Install the highest numbered APK." "$asset"
           else
             gh release upload android-chat "$asset" --clobber
+          fi
+      - uses: actions/download-artifact@v4
+        with:
+          name: Kyrex-Next
+      - name: Publish the separate Kyrex Next channel
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          code=$((10000 + GITHUB_RUN_NUMBER))
+          hash=$(sha256sum app-next.apk | cut -d' ' -f1)
+          asset="Kyrex-$code-$hash.apk"
+          mv app-next.apk "$asset"
+          if ! gh release view android-next >/dev/null 2>&1; then
+            gh release create android-next --target "$GITHUB_SHA" --title "Kyrex Next for Android" --prerelease --notes "Install the highest numbered APK alongside Kyrex. Keep your current app. Open Messages in Next to check texts before transferring the cloud link." "$asset"
+          else
+            gh release upload android-next "$asset" --clobber
           fi
