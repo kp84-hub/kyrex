@@ -56,6 +56,24 @@ try {
     page.on('pageerror', error => errors.push(error.message));
     await page.addInitScript(id => localStorage.setItem('kyrex-chat.activeConversationId', id), cid);
     await page.goto(base + (compact ? '/?surface=kbot' : '/'));
+    if (!compact) {
+      await page.locator('.chat-welcome .kyrex-wave').waitFor();
+      const shot = async view => {
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        if (process.env.KYREX_WAVE_SCREENSHOTS)
+          await page.screenshot({path: 'wave-' + view + '-' + width + '.png'});
+      };
+      await shot('chat');
+      await page.getByRole('button', {name: 'Voice controls'}).click();
+      await page.locator('.voice-panel .kyrex-wave').waitFor();
+      const size = await page.locator('.voice-panel').boundingBox();
+      assert.equal(size.width, width);
+      assert.equal(size.height, height);
+      await shot('voice');
+      await page.getByRole('button', {name: 'Switch to keyboard'}).click();
+      assert.ok(await page.locator('.composer-input').evaluate(el => el === document.activeElement));
+      await page.getByRole('button', {name: 'Attachments and settings'}).click();
+    }
     await page.getByRole('button', { name: 'Attach images', exact: true }).waitFor();
     await page.locator('input[type=file]').setInputFiles({ name: 'Kbot.png', mimeType: 'image/png', buffer: pixels });
     await page.getByAltText('Attached image 1', { exact: true }).waitFor();
