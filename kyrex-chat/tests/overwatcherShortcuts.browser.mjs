@@ -9,7 +9,7 @@ const chief = {id: 'owner-assistant', name: 'My assistant', manageable: true, co
   available: true, status: 'running'};
 const day = 'Plan my day', texts = 'Check messages';
 try {
-  for (const scenario of ['day', 'texts', 'already open', 'paused', 'mismatch', 'draft', 'superseded']) {
+  for (const scenario of ['day', 'texts', 'already open', 'paused', 'mismatch', 'draft', 'late draft', 'superseded']) {
     const page = await browser.newPage({viewport: {width: 390, height: 844}, serviceWorkers: 'block'});
     const errors = [], opens = [], posts = [];
     const current = scenario === 'already open' ? target : ordinary;
@@ -38,8 +38,12 @@ try {
       if (path === '/api/conversations/' + target) json = bound;
       if (path.endsWith('/conversation')) {
         opens.push(path);
-        if (scenario === 'superseded') await delay;
-        json = scenario === 'mismatch' ? initial : bound;
+        if (path === '/api/bots/decoy/conversation') {
+          json = {conversation_id: 'c'.repeat(32), bot_id: 'decoy', messages: []};
+        } else {
+          if (scenario === 'superseded' || scenario === 'late draft') await delay;
+          json = scenario === 'mismatch' ? initial : bound;
+        }
       }
       if (path === '/api/chat') {
         posts.push(req.postDataJSON());
@@ -55,16 +59,27 @@ try {
     const shortcut = page.getByRole('button', {name: label, exact: true});
     await shortcut.waitFor();
     if (scenario === 'draft') await page.locator('.composer-input').fill('Keep my draft');
-    if (scenario === 'superseded') {
+    if (scenario === 'superseded' || scenario === 'late draft') {
       const opening = page.waitForRequest('**/bots/owner-assistant/conversation');
       await shortcut.click();
       await opening;
+      if (scenario === 'superseded') {
+        await picker.selectOption('decoy');
+        await page.waitForFunction(() => document.querySelector('.bot-picker').value === 'decoy'
+          && localStorage.getItem('kyrex-chat.activeConversationId') === 'c'.repeat(32));
+      } else {
+        await page.locator('.composer-input').fill('Still typing');
+      }
       const response = page.waitForResponse('**/bots/owner-assistant/conversation');
-      await picker.selectOption('decoy');
-      await page.getByText('The Bot conversation could not be verified.').waitFor();
       release();
       await (await response).finished();
+      if (scenario === 'late draft') {
+        await page.getByText(/Finish or clear your draft/).waitFor();
+        assert.equal(await page.locator('.composer-input').inputValue(), 'Still typing');
+      }
       await page.waitForLoadState('networkidle');
+      assert.equal(await picker.inputValue(), scenario === 'superseded' ? 'decoy' : '');
+      assert.equal(posts.length, 0);
     } else if (['mismatch', 'paused', 'draft'].includes(scenario)) {
       await shortcut.click();
       await page.locator('.banner-text').waitFor();
