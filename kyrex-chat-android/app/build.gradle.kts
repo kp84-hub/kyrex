@@ -14,7 +14,7 @@ android {
     buildFeatures { buildConfig = true }
     defaultConfig {
         applicationId = "com.kyrex.chat"; minSdk = 28; targetSdk = 35
-        versionCode = 5; versionName = "0.5"
+        versionCode = System.getenv("KYREX_BUILD_CODE")?.toInt() ?: 6; versionName = "0.6"
         ndk { abiFilters += "arm64-v8a" }
         buildConfigField("String", "CHAT_ORIGIN", "\"$chatOrigin\"")
         manifestPlaceholders["chatOrigin"] = chatOrigin

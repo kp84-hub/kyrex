@@ -10,6 +10,8 @@ permissions:
   contents: read
 jobs:
   android:
+    outputs:
+      retained: ${{ steps.key.outputs.retained }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -44,10 +46,13 @@ jobs:
       - name: Prepare verified offline Voice assets
         run: python3 kyrex-voice-android/prepare_assets.py
       - name: Restore retained test signing key when configured
+        id: key
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         env:
           KEYSTORE_B64: ${{ secrets.KYREX_CHAT_ANDROID_KEYSTORE_B64 }}
         run: |
           if [ -n "$KEYSTORE_B64" ]; then
+            echo "retained=true" >> "$GITHUB_OUTPUT"
             umask 077
             printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/kyrex-chat-signing.keystore"
             printf 'KYREX_CHAT_ANDROID_KEYSTORE=%s\n' "$RUNNER_TEMP/kyrex-chat-signing.keystore" >> "$GITHUB_ENV"
@@ -57,7 +62,9 @@ jobs:
         env:
           # Public deployment configuration. The app contains no user secret.
           KYREX_CHAT_ORIGIN: ${{ vars.KYREX_ANDROID_CHAT_ORIGIN || 'https://chat.kyrex.dev' }}
-        run: gradle --no-daemon -PkyrexChatOrigin="$KYREX_CHAT_ORIGIN" :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+        run: |
+          export KYREX_BUILD_CODE=$((10000 + GITHUB_RUN_NUMBER))
+          gradle --no-daemon -PkyrexChatOrigin="$KYREX_CHAT_ORIGIN" :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
       - name: Record public signing fingerprint
         run: |
           python - <<'PY'
@@ -78,7 +85,7 @@ jobs:
             kyrex-chat-android/app/build/test-results/
       - uses: actions/upload-artifact@v4
         with:
-          name: Kyrex-Chat-Android-v0.5
+          name: Kyrex-Chat-Android-v0.6
           path: |
             kyrex-chat-android/app/build/outputs/apk/debug/app-debug.apk
             kyrex-chat-android/app/build/outputs/apk/debug/signing-fingerprint.txt
@@ -127,3 +134,30 @@ jobs:
           node --import ./tests/jsdomSetup.mjs --import ./dev/jsx-loader-register.mjs tests/messagesConnector.test.mjs
           node --import ./tests/jsdomSetup.mjs --import ./dev/jsx-loader-register.mjs tests/connectionsHub.test.mjs
           npm run build
+
+  publish-update:
+    needs: [android, handoff]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.android.outputs.retained == 'true'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    concurrency: kyrex-android-feed
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Kyrex-Chat-Android-v0.6
+      - name: Publish verified main build to the Android update channel
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          code=$((10000 + GITHUB_RUN_NUMBER))
+          hash=$(sha256sum app-debug.apk | cut -d' ' -f1)
+          asset="Kyrex-$code-$hash.apk"
+          mv app-debug.apk "$asset"
+          if ! gh release view android-chat >/dev/null 2>&1; then
+            gh release create android-chat --target "$GITHUB_SHA" --title "Kyrex Android updates" --prerelease --notes "Integrated Android test builds. Install the highest numbered APK." "$asset"
+          else
+            gh release upload android-chat "$asset" --clobber
+          fi

@@ -165,3 +165,26 @@ Controlled HTTP/SQLite/Robolectric/Go tests establish code behavior and build
 compatibility. They do not establish real Google pairing, microphone/wake
 accuracy, Health Connect availability or successful phone migration; complete
 the acceptance checks on the actual phone before retiring working companions.
+
+## In-app updates (0.6 and newer)
+
+From a trusted Bash workstation with JDK 17, GitHub CLI authenticated as a
+repository administrator and the merged main branch checked out, run
+`bash kyrex-chat-android/setup-updates.sh`. Pass the path to the original
+Android debug-format keystore as the first argument if available. Without
+one, the helper generates a new identity in ~/.kyrex/android. This cannot
+replace an existing installation signed by a different key. Never uninstall
+to resolve a mismatch without planning for loss of local data and pairing.
+The helper leaves an existing repository secret untouched. For an existing
+secret, run Check integrated Android Chat on main manually if needed.
+
+Enabling the retained key publishes passing main builds as public test APKs
+on the [Android prerelease](https://github.com/kp84-hub/kyrex/releases/tag/android-chat).
+Keep the signing file private and backed up. Install the highest numbered APK
+once. Android will require matching signatures for updates. The app checks
+GitHub on launcher opens at most every six hours after a successful check,
+offers cached updates on the next launch and defers declined offers for a day.
+For an immediate check open Messages → Check for updates. Confirm Download,
+allow installs from Kyrex if prompted, then return to Check for updates and
+confirm Install. The system installer makes the final decision. No Messages
+data or Kyrex credentials are sent to GitHub.
