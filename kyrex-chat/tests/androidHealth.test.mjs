@@ -16,6 +16,16 @@ clearAndroidHealthSetup(storage);
 assert.equal(readAndroidHealthSetup({ search: '' }, storage), null);
 assert.throws(() => androidHealthIntent({ code: 'evil#Intent', state: request.state }));
 
+const nextRequest = readAndroidHealthSetup({ search: '?android_app=next&android_device=messages&' + new URLSearchParams(request) }, storage);
+assert.equal(nextRequest.next, true);
+assert.match(androidNativeIntent('messages'), /scheme=kyrex-next;package=com\.kyrex\.chat\.next;end$/);
+assert.equal(readAndroidHealthSetup({ search: '' }, storage).next, true);
+clearAndroidHealthSetup(storage);
+readAndroidHealthSetup({ search: '?android_app=other' }, storage);
+assert.match(androidNativeIntent('messages'), /scheme=kyrex-chat;package=com\.kyrex\.chat;end$/);
+assert.match(androidNativeIntent('messages', { state: request.state, code: request.challenge }, nextRequest.next),
+  /scheme=kyrex-next;package=com\.kyrex\.chat\.next;end$/);
+
 let signedIn = false;
 let responseState = request.state;
 const calls = [];
