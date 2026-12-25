@@ -348,6 +348,43 @@ class CompanionRuntime {
         cloudHandler.postDelayed(autoSync, delay);
     }
 
+    private static String snapshotStats(JSONObject batch, int count) {
+        return "Threads " + batch.optInt("threads") + " (missing ID " + batch.optInt("missing_ids")
+                + "), retrieved " + batch.optInt("fetched", count) + ", skipped " + batch.optInt("skipped") + ".";
+    }
+
+    // Inspect locally before a native grant would revoke another phone's upload token.
+    // Neither the rows nor credentials cross the callback boundary.
+    private boolean checkingTexts;
+    void checkLocalTexts(java.util.function.BiConsumer<Integer, String> callback) {
+        if (destroyed || checkingTexts || !ready() || cloudBusy || sendBusy) {
+            callback.accept(0, "Wait for Messages to connect and finish any active sync, then try again.");
+            return;
+        }
+        checkingTexts = true;
+        final int token = generation;
+        final Bridge connection = bridge;
+        worker.execute(() -> {
+            int count = 0;
+            String detail;
+            try {
+                JSONObject batch = new JSONObject(readSnapshot(connection));
+                count = batch.getJSONArray("messages").length();
+                detail = snapshotStats(batch, count);
+            } catch (Exception failure) {
+                detail = "Couldn’t read recent messages. Open Google Messages and try again.";
+            }
+            final int total = count;
+            final String stats = detail;
+            main.post(() -> {
+                checkingTexts = false;
+                if (destroyed) return;
+                if (token != generation || !ready()) callback.accept(0, "Connection changed. Try again.");
+                else callback.accept(total, stats);
+            });
+        });
+    }
+
     void syncCloud() {
         if (cloudRejected) return;
         if (!canHandleCommands()) return;
@@ -366,8 +403,7 @@ class CompanionRuntime {
                 if (cloudLink == null || !linked.token.equals(cloudLink.token)) throw new IllegalStateException("Kyrex account link changed. Previous cloud snapshot kept.");
                 JSONObject batch = new JSONObject(snapshot);
                 int ready = batch.getJSONArray("messages").length();
-                String stats = "Threads " + batch.optInt("threads") + " (missing ID " + batch.optInt("missing_ids")
-                        + "), retrieved " + batch.optInt("fetched", ready) + ", skipped " + batch.optInt("skipped") + ".";
+                String stats = snapshotStats(batch, ready);
                 if (ready == 0) {
                     throw new IllegalStateException("No texts imported. " + stats + " Cloud history unchanged. Retrying automatically.");
                 }
