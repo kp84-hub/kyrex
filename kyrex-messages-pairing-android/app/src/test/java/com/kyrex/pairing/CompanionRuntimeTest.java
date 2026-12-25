@@ -82,6 +82,24 @@ public class CompanionRuntimeTest {
         worker.submit(() -> { }).get(5, TimeUnit.SECONDS);
         shadowOf(Looper.getMainLooper()).idle();
     }
+    @Test public void localCheckDoesNotUploadOrRevealTexts() throws Exception {
+        java.util.List<Integer> counts = new java.util.ArrayList<>();
+        runtime.checkLocalTexts((count, stats) -> {
+            assertFalse(stats.contains("hello"));
+            counts.add(count);
+        });
+        finishSync();
+        ((FakeRuntime) runtime).snapshot = "{\"messages\":[],\"threads\":10,\"fetched\":5,\"skipped\":5}";
+        runtime.checkLocalTexts((count, stats) -> {
+            assertTrue(stats.contains("retrieved 5, skipped 5"));
+            counts.add(count);
+        });
+        finishSync();
+        assertEquals(java.util.Arrays.asList(1, 0), counts);
+        assertEquals(0, link.syncs);
+        assertTrue(runtime.linked());
+    }
+
     @Test public void emptySnapshotKeepsCloudHistoryAndReportsCounts() throws Exception {
         ((FakeRuntime) runtime).snapshot = "{\"messages\":[],\"threads\":10,\"fetched\":4,\"skipped\":4}";
         runtime.syncCloud(); finishSync();
