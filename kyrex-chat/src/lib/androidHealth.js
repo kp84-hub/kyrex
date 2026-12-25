@@ -41,3 +41,10 @@ export function androidNativeIntent(capability, result = null) {
   if (!proof.test(result.code || '') || !proof.test(result.state || '')) throw new Error('Invalid phone connection.');
   return `intent://${capability}/complete?code=${encodeURIComponent(result.code)}&state=${encodeURIComponent(result.state)}#Intent;scheme=kyrex-chat;package=com.kyrex.chat;end`;
 }
+
+// Older builds do not handle /updates. Keep their fallback on the signed release channel.
+export function androidUpdateIntent() {
+  const release = 'https://github.com/kp84-hub/kyrex/releases/tag/android-chat';
+  return 'intent://updates/start#Intent;scheme=kyrex-chat;package=com.kyrex.chat;' +
+    'S.browser_fallback_url=' + encodeURIComponent(release) + ';end';
+}
