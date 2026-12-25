@@ -49,6 +49,7 @@ export default function App() {
     refreshList,
     newChat,
     openBot,
+    runOverwatcherShortcut,
     removeConversation,
     send,
     stop,
@@ -309,6 +310,12 @@ export default function App() {
   });
   const reviewBot = bots.find(bot => bot.id === activeBotId && (bot.repository_available === true
     || (bot.repository_available === undefined && bot.role?.id === 'developer')));
+  const starterAgent = budgetConversation ? 'budget' : reviewBot ? 'developer'
+    : activeBotId && !coordinator ? 'custom' : null;
+  function handleStarter(prompt) {
+    if (starterAgent) return promptRef.current?.fill(prompt);
+    return runOverwatcherShortcut(prompt, setup?.bot_id, () => promptRef.current?.isEmpty());
+  }
   const lastDeveloperResult = messages.findLast(message => message.developer_result && !message.streaming
     && !isActiveActivity(message.task?.status) && message.content);
   useEffect(() => {
@@ -487,8 +494,8 @@ export default function App() {
           )}
           {worksheetOpen ? <BudgetWorksheet key={activeId} refreshing={isGenerating} /> : <MessageList compact={kbotMode}
             onPrompt={!needsAuth && isConversationReady && !pendingCoordinator && !previewConversation
-              ? prompt => promptRef.current?.(prompt) : undefined}
-            agent={budgetConversation ? 'budget' : reviewBot ? 'developer' : activeBotId && !coordinator ? 'custom' : null}
+              ? handleStarter : undefined}
+            agent={starterAgent}
             messages={visibleMessages}
             conversationId={activeId}
             suggestionFocus={suggestionFocus?.cid === activeId ? suggestionFocus : null}

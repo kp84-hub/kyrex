@@ -492,7 +492,7 @@ export function useChat() {
     [refreshList, providers]
   );
 
-  const openBot = useCallback(async (botId) => {
+  const openBot = useCallback(async (botId, beforeSwitch) => {
     if (!botId) return newChat();
     if (conversationBindingRef.current.botId === botId && activeIdRef.current) return;
     const revision = ++transcriptRevisionRef.current;
@@ -506,9 +506,10 @@ export function useChat() {
       const conv = await openBotConversation(botId);
       if (revision !== transcriptRevisionRef.current || activeIdRef.current !== sourceId) return;
       if (!conv.conversation_id || conv.bot_id !== botId) throw new Error('The Bot conversation could not be verified.');
-      await loadConversation(conv.conversation_id, Array.isArray(conv.messages) ? conv : undefined);
+      if (beforeSwitch) beforeSwitch(conv);
+      const loaded = await loadConversation(conv.conversation_id, Array.isArray(conv.messages) ? conv : undefined);
       refreshList({ silent: true });
-      return conv;
+      return loaded;
     } catch (e) {
       if (revision === transcriptRevisionRef.current && activeIdRef.current === sourceId) {
         setError(e.message);
@@ -938,6 +939,47 @@ export function useChat() {
     [activeId, isGenerating, refreshList, refreshBots, refreshMessages]
   );
 
+  const shortcutRunning = useRef(false);
+  async function runOverwatcherShortcut(prompt, configuredId, composerEmpty) {
+    if (shortcutRunning.current || !isConversationReady || isGenerating || streamRef.current) return;
+    // The account's setup points at its Overwatcher. A display name alone
+    // never makes a shared, paused or unrelated Bot a valid destination.
+    const owned = bots.filter(bot => bot.coordinator && bot.manageable);
+    const target = configuredId ? owned.find(bot => bot.id === configuredId)
+      : owned.length === 1 ? owned[0] : null;
+    if (!target?.id || target.status !== 'running' || target.available === false) {
+      setError('The Overwatcher is unavailable. Check its status in Bots and try again.');
+      return;
+    }
+    const draftWarning = 'Finish or clear your draft before using this shortcut.';
+    if (!composerEmpty()) { setError(draftWarning); return; }
+
+    shortcutRunning.current = true;
+    try {
+      let id = activeIdRef.current;
+      if (!id || conversationBindingRef.current.botId !== target.id) {
+        const opened = await openBot(target.id, conv => {
+          if (!composerEmpty()) throw new Error(draftWarning);
+          if (!Array.isArray(conv.messages) || conv.conversation_id === id) {
+            throw new Error('Could not verify the Overwatcher conversation. Try again.');
+          }
+        });
+        if (!opened) return; // Opening failed, or navigation superseded the tap.
+        id = opened.conversation_id;
+        // React may not have committed the new transcript when openBot resolves.
+        if (opened.messages.some(m => hasPendingCoordinator(m) || m.workout_pending)) {
+          setError('The Overwatcher is still working. Try this shortcut when it finishes.');
+          return;
+        }
+      }
+      const binding = conversationBindingRef.current;
+      if (!id || binding.id !== id || binding.botId !== target.id || streamRef.current) return;
+      await send(prompt, [], [], null, id);
+    } finally {
+      shortcutRunning.current = false;
+    }
+  }
+
   const stop = useCallback(async () => {
     const s = streamRef.current;
     if (!s) {
@@ -1021,6 +1063,7 @@ export function useChat() {
     refreshMessages,
     newChat,
     openBot,
+    runOverwatcherShortcut,
     removeConversation,
     send,
     stop,

@@ -25,7 +25,8 @@ export default function EmptyState({ onPrompt, agent, hour = new Date().getHours
       <h1 className="empty-title">{name ? greeting + ', ' + name : 'How can I help?'}</h1>
       <p className="empty-sub">What’s on your mind?</p>
       {onPrompt && <div className="starter-actions">{actions.map(([label, prompt], i) =>
-        <button key={label} type="button" onClick={() => onPrompt(prompt)}>
+        <button key={label} type="button" onClick={() => onPrompt(prompt)}
+          title={agent ? undefined : 'Run with the Overwatcher'}>
           <svg width="18" height="18" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.7" fill="none" strokeLinecap="round" aria-hidden="true">
             {agent ? <path d={i ? 'M5 6h14M5 12h14M5 18h9' : 'M3 18l6-7 4 4 8-10M15 5h6v6'} />
               : i ? <><rect x="2" y="5" width="20" height="14" rx="3"/><path d="m3 6 9 7 9-7"/></>

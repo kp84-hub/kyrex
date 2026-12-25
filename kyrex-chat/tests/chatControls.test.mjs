@@ -66,14 +66,16 @@ await act(async () => root.render(React.createElement(MessageList, {messages:[],
 assert.equal(div.querySelector('.empty-state'), null, 'Do not show the welcome prompt during a reply');
 const promptRef = React.createRef();
 await act(async () => root.render(React.createElement(React.Fragment, null,
-  React.createElement(MessageList, { messages: [], onPrompt: value => promptRef.current(value) }),
+  React.createElement(MessageList, { messages: [], agent: 'developer', onPrompt: value => promptRef.current.fill(value) }),
   React.createElement(Composer, { ...props, promptRef }))));
 const starters = div.querySelectorAll('.starter-actions button');
 assert.equal(starters.length, 2);
+assert.equal(promptRef.current.isEmpty(), true);
 await act(async () => starters[0].click());
-assert.match(div.querySelector('textarea').value, /calendar today/);
+assert.equal(promptRef.current.isEmpty(), false);
+assert.match(div.querySelector('textarea').value, /Review the current changes/);
 await act(async () => starters[1].click());
-assert.match(div.querySelector('textarea').value, /calendar today/, 'Preserve the active draft');
-assert.deepEqual(sent, ['Keep this draft'], 'Prompts never send on tap');
+assert.match(div.querySelector('textarea').value, /Review the current changes/, 'Preserve the active draft');
+assert.deepEqual(sent, ['Keep this draft'], 'Specialist suggestions stay editable');
 await act(async () => root.unmount());
 console.log('Compact chat controls preserve drafts, model saving, Bot boundaries, Stop and empty-state behavior: passed');
