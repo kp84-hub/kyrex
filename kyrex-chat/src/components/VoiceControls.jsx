@@ -1,21 +1,56 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { VoiceClient } from '../lib/voiceClient.js';
+import Wave from './Wave.jsx';
 import VoiceCore from './VoiceCore.jsx';
 import VoiceIcon from './VoiceIcon.jsx';
 import VoiceModeButton from './VoiceModeButton.jsx';
 
-const labels = { stopped: 'Voice off', starting: 'Starting voice…', loading: 'Loading wake detection…', listening: 'Listening for Kyrex', resuming: 'Resuming wake listening…', recording: 'Speak after the tone', transcribing: 'Recognizing your request…', working: 'Kyrex is working…', synthesizing: 'Preparing the reply…', speaking: 'Speaking the reply', interrupting: 'Interrupting the reply…', followup_wait: 'Preparing to listen again…', followup: 'Listening for your follow-up'  };
+const labels = { stopped: 'Voice off', starting: 'Starting voice…', loading: 'Loading wake detection…', listening: 'Listening for Kyrex', resuming: 'Resuming wake listening…', recording: 'Speak after the tone', paused: 'Paused', transcribing: 'Recognizing your request…', working: 'Kyrex is working…', synthesizing: 'Preparing the reply…', speaking: 'Speaking the reply', interrupting: 'Interrupting the reply…', followup_wait: 'Preparing to listen again…', followup: 'Listening for your follow-up'  };
 export default function VoiceControls({ voiceRelay, activeId, onConversation, onResult, onPhaseChange, compact = false, disabled = false, triggerContainer }) {
   const [state, setState] = useState({ phase: 'stopped' });
+  const [partial, setPartial] = useState('');
   const [open, setOpen] = useState(false);
   const panelId = useId();
   const container = useRef(null), trigger = useRef(null), panel = useRef(null);
   const callbacks = useRef({ onConversation, onResult, onPhaseChange }); callbacks.current = { onConversation, onResult, onPhaseChange };
   const client = useRef(null);
+  const keyboard = () => {
+    if (!['stopped', 'elsewhere'].includes(state.phase)) client.current?.stop();
+    setOpen(false);
+    const input = trigger.current?.closest('.composer')?.querySelector('textarea');
+    (input || trigger.current)?.focus();
+  };
+  // Interim captions are display-only. Require an installed local recognizer
+  // and reuse the live track. Never use a second cloud transcription service.
+  useEffect(() => {
+    setPartial('');
+    if (!open || compact || state.phase !== 'recording') return;
+    const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const track = client.current?.mic?.stream?.getAudioTracks()?.[0];
+    if (track?.readyState !== 'live' || !Recognition?.available || !('processLocally' in Recognition.prototype)) return;
+    let cancelled = false, speech;
+    const lang = navigator.language || 'en-US';
+    (async () => {
+      if (await Recognition.available({ langs: [lang], processLocally: true }) !== 'available'
+          || cancelled || track.readyState !== 'live') return;
+      speech = new Recognition();
+      speech.lang = lang;
+      speech.processLocally = true;
+      if (!speech.processLocally) return;
+      speech.interimResults = true;
+      speech.continuous = true;
+      speech.onresult = event => {
+        if (!cancelled) setPartial(Array.from(event.results, row => row[0].transcript).join(' ').trim());
+      };
+      speech.start(track);
+    })().catch(() => {}); // The normal voice turn supplies the final text.
+    return () => { cancelled = true; if (speech) { speech.onresult = null; try { speech.abort(); } catch {} } };
+  }, [open, compact, state.phase]);
   const minimize = () => { setOpen(false); trigger.current?.focus(); };
   useEffect(() => {
-    const voice = new VoiceClient({ onState: update => { setState(previous => ({ ...previous, ...update })); if (update.phase) callbacks.current.onPhaseChange?.(update.phase); },
+    const voice = new VoiceClient({ onState: update => { setState(previous => ({ ...previous, ...update,
+        ...(['stopped', 'starting', 'recording', 'followup', 'listening'].includes(update.phase) ? { transcript: '' } : {}) })); if (update.phase) callbacks.current.onPhaseChange?.(update.phase); },
       onConversation: cid => callbacks.current.onConversation?.(cid), onResult: cid => callbacks.current.onResult?.(cid) });
     client.current = voice;
     const leave = () => { voice.visibilityChanged(document.hidden); };
@@ -80,11 +115,15 @@ export default function VoiceControls({ voiceRelay, activeId, onConversation, on
   const level = Math.max(0, Math.min(100, Number(state.level) || 0));
   const interruptible = ['working', 'synthesizing', 'speaking'].includes(state.phase);
   const controls = <div className="voice-controls" ref={container}>
+    {!compact && !active && <button type="button" className="voice-talk" aria-label="Start voice conversation"
+      disabled={disabled} onClick={() => { setOpen(true); if (state.phase === 'stopped') start(false); }}>
+      <VoiceIcon />
+    </button>}
     <button ref={trigger} type="button" className={`voice-trigger${active ? ' is-active' : ''}`}
       disabled={disabled && !active} aria-label={compact && !active ? "Talk to Kbot" : "Voice controls"} aria-haspopup="dialog"
       aria-expanded={open} aria-controls={panelId} title={status}
       onClick={() => { if (compact && state.phase === 'stopped') { setOpen(true); start(false); } else setOpen(value => !value); }}>
-      <VoiceIcon width="18" height="18" />
+      <VoiceIcon name={compact ? 'mic' : 'wave'} width={compact ? 18 : 22} height={compact ? 18 : 22} />
       <span>{active ? 'Voice on' : 'Voice'}</span>
     </button>
     <span role="status" className="sr-only">{status}</span>
@@ -95,24 +134,34 @@ export default function VoiceControls({ voiceRelay, activeId, onConversation, on
     {open && createPortal(<div className="voice-surface" data-compact={compact || undefined}>
       <div className="voice-scrim" aria-hidden="true" />
       <section ref={panel} id={panelId} className="voice-panel" data-phase={state.phase} role="dialog" aria-modal="true" aria-label="Voice options">
-        <header className="voice-panel-heading"><span><span className="voice-brand-dot" />Kyrex <span className="voice-wordmark-detail">Voice</span></span>
+        <header className="voice-panel-heading"><span>{compact ? <span className="voice-brand-dot" /> : <img width="32" height="32" src="/icons/icon-192.png?v=extension-logo" alt="" />}Kyrex <span className="voice-wordmark-detail">Voice</span></span>
           <button type="button" className="voice-minimize" aria-label="Minimize voice" title="Back to Chat. Listening stays on." onClick={minimize}><VoiceIcon name="close" /></button>
         </header>
         <div className="voice-experience">
-          <div className="voice-orb-space" aria-hidden="true"><VoiceCore phase={state.phase} level={level} /></div>
+          {compact ? <div className="voice-orb-space" aria-hidden="true"><VoiceCore phase={state.phase} level={level} /></div>
+            : <Wave phase={state.phase} level={level} />}
           <div className="voice-copy">
-            <h2 className="voice-status" role="status">{state.phase === 'stopped' && !state.error ? 'Ready' : status}</h2>
+            <h2 className="voice-status" role="status">{state.phase === 'stopped' && !state.error ? 'Ready' : !compact && state.phase === 'recording' ? 'Listening' : status}</h2>
+            {!compact && (state.phase === 'recording' ? partial : state.transcript) &&
+              <p className="voice-caption" dir="auto">{state.phase === 'recording' ? partial : state.transcript}</p>}
             {state.phase === 'elsewhere' && <p className="voice-device-notice">Switching will stop listening on that device.</p>}
           </div>
           {state.error && <p role="alert" className="voice-error">{state.error}</p>}
         </div>
         <div className="voice-actions">
+          {!compact && state.phase === 'stopped' && <button type="button" className="voice-wake" aria-label="Start wake listening"
+            title="Listen for Kyrex" disabled={disabled} onClick={() => start(true)}><VoiceIcon name="wake" width="24" height="24" /></button>}
+          {!compact && <button type="button" className="voice-keyboard" aria-label="Switch to keyboard"
+            title="End voice and type" onClick={keyboard}><VoiceIcon name="keyboard" width="24" height="24" /></button>}
+          {!compact && ['recording', 'paused'].includes(state.phase) &&
+            <button type="button" className="voice-primary voice-pause" aria-label={state.phase === 'paused' ? 'Resume recording' : 'Pause recording'}
+              onClick={() => client.current.toggleCapturePause()}><VoiceIcon name={state.phase === 'paused' ? 'play' : 'pause'} width="27" height="27" /></button>}
           {state.phase === 'elsewhere' ? <button type="button" className="voice-primary" disabled={disabled} onClick={() => start(client.current.wake, true)}><VoiceIcon name="mic" />Use this browser</button>
             : !active ? <VoiceModeButton disabled={disabled} onSelect={wake => start(wake)} /> : <>
               {state.phase === 'listening' && <VoiceModeButton disabled={disabled} onSelect={wake => { if (!wake) client.current.capture(); }} />}
-              {state.phase === 'recording' && <button type="button" className="voice-primary" onClick={() => client.current.finishCapture()}><VoiceIcon name="check" />Done speaking</button>}
+              {state.phase === 'recording' && <button type="button" className="voice-primary voice-finish" title="Done speaking" onClick={() => client.current.finishCapture()}><VoiceIcon name="check" />Done speaking</button>}
               {interruptible && <button type="button" className="voice-primary" onClick={() => client.current.interrupt()}><VoiceIcon name="pause" />Interrupt reply</button>}
-              <button type="button" className="voice-stop" onClick={() => client.current.stop()}><VoiceIcon name="stop" />Stop voice</button>
+              <button type="button" className="voice-stop" title="Stop voice" onClick={() => client.current.stop()}><VoiceIcon name="stop" />Stop voice</button>
             </>}
         </div>
         {active && <meter className="sr-only" min="0" max="100" value={level} aria-label="Microphone activity" />}

@@ -106,6 +106,7 @@ export default function App() {
   // the conversation sits idle still moves the card to its final result. The
   // poll stops as soon as every delegation is terminal (no idle refresh loop).
   const [delegations, setDelegations] = useState([]);
+  const promptRef = useRef(null);
   const voiceRelay = useRef(null);
   const [replyRefresh, setReplyRefresh] = useState(0);
   const deferredDelegationRefresh = useRef(null);
@@ -485,6 +486,9 @@ export default function App() {
               onQueued={async id => { await refreshMessages(id); await refreshList({ silent: true }); }} />
           )}
           {worksheetOpen ? <BudgetWorksheet key={activeId} refreshing={isGenerating} /> : <MessageList compact={kbotMode}
+            onPrompt={!needsAuth && isConversationReady && !pendingCoordinator && !previewConversation
+              ? prompt => promptRef.current?.(prompt) : undefined}
+            agent={budgetConversation ? 'budget' : reviewBot ? 'developer' : activeBotId && !coordinator ? 'custom' : null}
             messages={visibleMessages}
             conversationId={activeId}
             suggestionFocus={suggestionFocus?.cid === activeId ? suggestionFocus : null}
@@ -512,7 +516,7 @@ export default function App() {
             onOpenBudgetWorksheet={openBudgetWorksheet}
             onReviewDeveloperChanges={reviewBot ? openWorkspaceReview : undefined}
           />}
-          <Composer compact={kbotMode} conversationId={activeId} onSend={send} onStop={stop} isGenerating={isGenerating || pendingCoordinator} isConversationReady={isConversationReady} providers={providers} activeProvider={activeProvider} activeModel={activeModel} activeBotId={activeBotId} onChangeProvider={changeProvider} workspaces={workspaces} activeWorkspaceId={activeWorkspaceId} onAttachWorkspace={attachWorkspace} voiceAnchorRef={setVoiceAnchor} />
+          <Composer promptRef={promptRef} compact={kbotMode} conversationId={activeId} onSend={send} onStop={stop} isGenerating={isGenerating || pendingCoordinator} isConversationReady={isConversationReady} providers={providers} activeProvider={activeProvider} activeModel={activeModel} activeBotId={activeBotId} onChangeProvider={changeProvider} workspaces={workspaces} activeWorkspaceId={activeWorkspaceId} onAttachWorkspace={attachWorkspace} voiceAnchorRef={setVoiceAnchor} />
           {reviewBot && workspaceReview?.botId === reviewBot.id && workspaceReview.conversationId === activeId &&
             <DeveloperChanges botId={reviewBot.id} report={workspaceReview.report}
               onClose={() => setWorkspaceReview(null)} onRepositorySettings={() => {

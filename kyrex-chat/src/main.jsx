@@ -8,6 +8,7 @@ import './App.css';
 import { isKbotSurface } from './lib/kbotSurface.js';
 if (isKbotSurface()) document.documentElement.dataset.kbot = 'true';
 import './BotRights.css';
+import './Wave.css';
 
 // Keep development unregistered; production always checks for the latest worker.
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
