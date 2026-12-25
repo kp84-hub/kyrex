@@ -1,10 +1,9 @@
-import React, { createContext, useContext } from 'react';
+import React, { useContext } from 'react';
+import { AccountProfile, preferredName } from '../lib/accountProfile.js';
 import Wave from './Wave.jsx';
 
-export const AccountName = createContext('');
-
 export default function EmptyState({ onPrompt, agent, hour = new Date().getHours() }) {
-  const first = useContext(AccountName)?.trim().split(/\s+/)[0];
+  const first = preferredName(useContext(AccountProfile)?.account).split(/\s+/)[0];
   const name = first && first.length <= 24 && !first.includes('@') ? first : '';
   const greeting = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
   const actions = agent === 'developer' ? [

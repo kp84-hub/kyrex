@@ -7,6 +7,13 @@ import VoiceIcon from './VoiceIcon.jsx';
 import VoiceModeButton from './VoiceModeButton.jsx';
 
 const labels = { stopped: 'Voice off', starting: 'Starting voice…', loading: 'Loading wake detection…', listening: 'Listening for Kyrex', resuming: 'Resuming wake listening…', recording: 'Speak after the tone', paused: 'Paused', transcribing: 'Recognizing your request…', working: 'Kyrex is working…', synthesizing: 'Preparing the reply…', speaking: 'Speaking the reply', interrupting: 'Interrupting the reply…', followup_wait: 'Preparing to listen again…', followup: 'Listening for your follow-up'  };
+// Keep the more detailed status for screen readers and the compact Kbot surface.
+const voiceHeadings = {
+  recording: 'Listening', followup: 'Listening',
+  transcribing: 'Thinking', working: 'Thinking', synthesizing: 'Thinking',
+  speaking: 'Speaking',
+};
+
 export default function VoiceControls({ voiceRelay, activeId, onConversation, onResult, onPhaseChange, compact = false, disabled = false, triggerContainer }) {
   const [state, setState] = useState({ phase: 'stopped' });
   const [partial, setPartial] = useState('');
@@ -113,6 +120,8 @@ export default function VoiceControls({ voiceRelay, activeId, onConversation, on
     ? (state.device ? `Voice is listening on ${state.device}.` : 'Voice is listening on another device.')
     : (state.phase === 'working' && state.progress) || labels[state.phase];
   const level = Math.max(0, Math.min(100, Number(state.level) || 0));
+  const heading = state.phase === 'stopped' && !state.error ? 'Ready'
+    : compact ? status : (voiceHeadings[state.phase] || status);
   const interruptible = ['working', 'synthesizing', 'speaking'].includes(state.phase);
   const controls = <div className="voice-controls" ref={container}>
     {!compact && !active && <button type="button" className="voice-talk" aria-label="Start voice conversation"
@@ -141,7 +150,7 @@ export default function VoiceControls({ voiceRelay, activeId, onConversation, on
           {compact ? <div className="voice-orb-space" aria-hidden="true"><VoiceCore phase={state.phase} level={level} /></div>
             : <Wave phase={state.phase} level={level} />}
           <div className="voice-copy">
-            <h2 className="voice-status" role="status">{state.phase === 'stopped' && !state.error ? 'Ready' : !compact && state.phase === 'recording' ? 'Listening' : status}</h2>
+            <h2 className="voice-status" role="status">{heading}</h2>
             {!compact && (state.phase === 'recording' ? partial : state.transcript) &&
               <p className="voice-caption" dir="auto">{state.phase === 'recording' ? partial : state.transcript}</p>}
             {state.phase === 'elsewhere' && <p className="voice-device-notice">Switching will stop listening on that device.</p>}
@@ -160,7 +169,11 @@ export default function VoiceControls({ voiceRelay, activeId, onConversation, on
             : !active ? <VoiceModeButton disabled={disabled} onSelect={wake => start(wake)} /> : <>
               {state.phase === 'listening' && <VoiceModeButton disabled={disabled} onSelect={wake => { if (!wake) client.current.capture(); }} />}
               {state.phase === 'recording' && <button type="button" className="voice-primary voice-finish" title="Done speaking" onClick={() => client.current.finishCapture()}><VoiceIcon name="check" />Done speaking</button>}
-              {interruptible && <button type="button" className="voice-primary" onClick={() => client.current.interrupt()}><VoiceIcon name="pause" />Interrupt reply</button>}
+              {interruptible && <button type="button" className="voice-primary voice-interrupt"
+                title="Interrupt reply" aria-label="Interrupt reply" onClick={() => client.current.interrupt()}>
+                <VoiceIcon name="pause" width={compact ? 18 : 27} height={compact ? 18 : 27} />
+                <span className={compact ? undefined : 'sr-only'}>Interrupt reply</span>
+              </button>}
               <button type="button" className="voice-stop" title="Stop voice" onClick={() => client.current.stop()}><VoiceIcon name="stop" />Stop voice</button>
             </>}
         </div>

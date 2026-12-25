@@ -119,6 +119,24 @@ def test_legacy_migration_keeps_owner_paths_and_persistent_identity(env):
     with pytest.raises(main.HTTPException): api.github_owner({'login': 'operator', 'id': 101})
 
 
+def test_preferred_name_keeps_login_and_existing_preferences(env):
+    _, client, _ = env
+    original = accounts.get('operator')
+    other = adult()
+    result = post(client, '/api/account/profile', {'name': '  Morgan  '}, 'PUT')
+    assert result.status_code == 200
+    assert result.json()['account']['name'] == 'Morgan'
+    assert client.get('/api/me').json()['username'] == 'operator'
+    assert accounts.get('operator')['profile'] == {**original['profile'], 'name': 'Morgan'}
+    assert accounts.get(other['owner'])['profile'] == other['profile']
+    assert accounts.save_profile(other['owner'], {'name': 'Sam'})['profile']['timezone'] == 'Europe/Rome'
+    assert post(client, '/api/account/profile', {'name': '  '}, 'PUT').status_code == 400
+    accounts.invite('pending@example.test')
+    pending = accounts.admit('email', 'pending@example.test', verified_email='pending@example.test')
+    with pytest.raises(accounts.AccountError):
+        accounts.save_profile(pending['owner'], {'name': 'Sam'})
+
+
 def test_invitation_required_and_verified_provider_subject_is_unique(env):
     with pytest.raises(accounts.AccountError): accounts.admit('email', 'new@example.test', verified_email='new@example.test')
     a = adult()

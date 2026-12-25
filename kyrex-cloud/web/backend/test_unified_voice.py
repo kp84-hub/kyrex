@@ -522,6 +522,22 @@ class ProviderResponse:
     def close(self):self.closed=True
 
 
+@pytest.mark.parametrize('heard,expected', [
+    ('Hello, Carex.', 'Hello, Kyrex.'),
+    ('Hey carex!', 'Hey Kyrex!'),
+    ('Hello, Kyrex.', 'Hello, Kyrex.'),
+    ('Buy Carex soap.', 'Buy Carex soap.'),
+    ('Text Jo: Hello, Carex.', 'Text Jo: Hello, Carex.'),
+    ('Hello, Carex customer service.', 'Hello, Carex customer service.'),
+])
+def test_direct_assistant_greeting_only(monkeypatch, heard, expected):
+    import voice_speech_providers as providers
+    response = ProviderResponse(json.dumps({'text': heard}).encode())
+    monkeypatch.setattr(providers, 'post', lambda *args, **kwargs: response)
+    assert providers.transcribe('groq', 'test', 'whisper-large-v3', wav()) == {'text': expected}
+    assert response.closed
+
+
 def test_transcription_is_bounded_and_never_executes_chat(client,monkeypatch):
     headers=claim(client,browser());calls=[]
     client.post('/api/connections/voice/settings',headers={'x-owner':'alice'},json={'engine':'openai','voice':'cedar','api_key':'test-only-api-key-1234567890'})
@@ -534,6 +550,7 @@ def test_transcription_is_bounded_and_never_executes_chat(client,monkeypatch):
     assert result.json()=={'text':'Show my calendar'}
     assert len(calls)==1 and calls[0][0]=='https://api.openai.com/v1/audio/transcriptions'
     assert calls[0][1]['allow_redirects'] is False
+    assert 'Kyrex' in calls[0][1]['data']['prompt']
     assert calls[0][1]['files']['file'][1]==wav()
     assert client.post('/api/voice/transcribe',headers={**headers,'Content-Type':'audio/wav'},content=b'x'*1_000_001).status_code==413
     assert len(calls)==1
@@ -632,6 +649,7 @@ def test_groq_transcription_uses_chosen_model_without_executing_chat(client, mon
     assert result.json() == {'text': 'Show my calendar'}
     assert calls[0][0] == 'https://api.groq.com/openai/v1/audio/transcriptions'
     assert calls[0][1]['data']['model'] == 'whisper-large-v3-turbo'
+    assert 'Kyrex' in calls[0][1]['data']['prompt']
     assert calls[0][1]['files']['file'] == ('command.wav', wav(), 'audio/wav')
     assert calls[0][1]['allow_redirects'] is False and response.closed
 

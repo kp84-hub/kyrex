@@ -1,4 +1,6 @@
 /* The compact Kbot window keeps its own controls and dimensions. */
+html:not([data-kbot]) { color-scheme: dark; background-color: #060a10; }
+.app:not(.kbot-app):has(.chat-welcome), body:has(.voice-surface:not([data-compact])) { background-color: #060a10; }
 .app:not(.kbot-app) > .main:has(.chat-welcome) {
   background: radial-gradient(ellipse at 50% 32%, #08111f55, transparent 66%), #060a10;
 }
@@ -89,12 +91,12 @@
 .voice-surface:not([data-compact]) .voice-copy { width: 92%; max-width: 540px; }
 .voice-caption { color: #abb8ca; font-size: clamp(18px, 5vw, 24px); line-height: 1.4; max-height: 18dvh; overflow: auto; overflow-wrap: anywhere; margin: 14px 0 0; text-wrap: balance; }
 .voice-surface:not([data-compact]) .voice-actions { align-items: center; gap: 18px; padding: 0 12px; }
-.voice-surface:not([data-compact]) .voice-actions button:is(.voice-stop, .voice-wake, .voice-keyboard, .voice-finish, .voice-pause) {
+.voice-surface:not([data-compact]) .voice-actions button:is(.voice-stop, .voice-wake, .voice-keyboard, .voice-finish, .voice-pause, .voice-interrupt) {
   flex: none; padding: 0; width: 58px; height: 58px; font-size: 0; gap: 0; border-radius: 50%; background: #101823; color: #e8f2ff;
 }
 .voice-surface .voice-keyboard { order: 3; }
 .voice-surface:not([data-compact]) .voice-stop { order: -2; }
-.voice-surface:not([data-compact]) .voice-actions .voice-primary:is(.voice-pause, .voice-mode-launcher) {
+.voice-surface:not([data-compact]) .voice-actions .voice-primary:is(.voice-pause, .voice-interrupt, .voice-mode-launcher) {
   width: 72px; height: 72px; background: linear-gradient(#148eff,#005df5); color: white; border: 1px solid #419dff; box-shadow: 0 5px 24px #006fff4d;
 }
 .voice-surface:not([data-compact]) .voice-mode { width: 80px; }
@@ -119,4 +121,4 @@
 
 .voice-surface:not([data-compact]) .voice-mode-hint { position: absolute; top: 100%; }
 .voice-surface:not([data-compact]) .voice-actions:has(.voice-mode) { margin-bottom: 22px; }
-.voice-surface:not([data-compact]) .voice-actions .voice-primary:not(.voice-mode-launcher, .voice-pause, .voice-finish) { max-width: 142px; }
+.voice-surface:not([data-compact]) .voice-actions .voice-primary:not(.voice-mode-launcher, .voice-pause, .voice-interrupt, .voice-finish) { max-width: 142px; }
