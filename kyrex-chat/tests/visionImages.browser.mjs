@@ -11,12 +11,14 @@ let messages = [];
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   if (url.pathname === '/auth/options') {
-    res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ enabled: false })); return;
+    res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ enabled: true })); return;
   }
   if (url.pathname.startsWith('/api/')) {
     let data = { bots: [], providers: [], workspaces: [], delegations: [], relayed: [] };
+    if (url.pathname === '/api/me') data = { authenticated: true };
+    if (url.pathname === '/api/account') data = { account: { name: 'Alex Example', complete: true } };
     if (url.pathname === '/api/chat/onboarding') data = { required: false };
-    if (url.pathname === '/api/bots') data = { bots: [{ id: 'chief', name: 'The Overwatcher', status: 'running', available: true }] };
+    if (url.pathname === '/api/bots') data = { bots: [{ id: 'chief', name: 'The Overwatcher', status: 'running', available: true, coordinator: true, manageable: true }] };
     if (url.pathname === '/api/conversations') data = { conversations: [{ conversation_id: cid, title: 'Kbot image', bot_id: 'chief' }] };
     if (url.pathname === `/api/conversations/${cid}`) data = { conversation_id: cid, bot_id: 'chief', messages };
     if (url.pathname === `/api/conversations/${cid}/images`) {
@@ -61,8 +63,10 @@ try {
       const shot = async view => {
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
         if (process.env.KYREX_WAVE_SCREENSHOTS)
-          await page.screenshot({path: 'wave-' + view + '-' + width + '.png'});
+          await page.screenshot({animations: 'disabled', path: 'wave-' + view + '-' + width + '.png'});
       };
+      assert.match(await page.locator('.chat-welcome h1').innerText(), /^Good (morning|afternoon|evening), Alex$/);
+      await page.getByRole('button', {name: 'Check messages', exact: true}).waitFor();
       await shot('chat');
       await page.getByRole('button', {name: 'Voice controls'}).click();
       await page.locator('.voice-panel .kyrex-wave').waitFor();
