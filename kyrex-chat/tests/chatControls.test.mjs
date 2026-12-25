@@ -20,6 +20,8 @@ const props = { onSend: text => sent.push(text), onStop: () => stopped++, provid
 
 await act(async () => root.render(React.createElement(Composer, props)));
 assert.equal(div.querySelector('input[aria-label="Model ID"]'), null);
+await act(async () => button('Attachments and settings').click());
+assert.equal(button('Attachments and settings').getAttribute('aria-expanded'), 'true');
 await input('textarea', 'Keep this draft');
 await act(async () => button('Change conversation model').click());
 assert.equal(div.querySelector('textarea').value, 'Keep this draft');
@@ -62,5 +64,16 @@ await act(async () => root.render(React.createElement(MessageList, {messages:[],
 assert.match(div.textContent, /How can I help\?/);
 await act(async () => root.render(React.createElement(MessageList, {messages:[],delegations:[],isGenerating:true})));
 assert.equal(div.querySelector('.empty-state'), null, 'Do not show the welcome prompt during a reply');
+const promptRef = React.createRef();
+await act(async () => root.render(React.createElement(React.Fragment, null,
+  React.createElement(MessageList, { messages: [], onPrompt: value => promptRef.current(value) }),
+  React.createElement(Composer, { ...props, promptRef }))));
+const starters = div.querySelectorAll('.starter-actions button');
+assert.equal(starters.length, 2);
+await act(async () => starters[0].click());
+assert.match(div.querySelector('textarea').value, /calendar today/);
+await act(async () => starters[1].click());
+assert.match(div.querySelector('textarea').value, /calendar today/, 'Preserve the active draft');
+assert.deepEqual(sent, ['Keep this draft'], 'Prompts never send on tap');
 await act(async () => root.unmount());
 console.log('Compact chat controls preserve drafts, model saving, Bot boundaries, Stop and empty-state behavior: passed');
