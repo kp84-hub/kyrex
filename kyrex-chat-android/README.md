@@ -188,3 +188,24 @@ For an immediate check open Messages → Check for updates. Confirm Download,
 allow installs from Kyrex if prompted, then return to Check for updates and
 confirm Install. The system installer makes the final decision. No Messages
 data or Kyrex credentials are sent to GitHub.
+
+## Parallel installation for old test builds
+
+If Android cannot update a legacy test APK, leave it installed. After the signed
+main workflow publishes, use the highest numbered APK in the
+[Kyrex Next channel](https://github.com/kp84-hub/kyrex/releases/tag/android-next).
+Do not install a pull request artifact on the phone. CI test keys may differ
+from the retained main signing key. The Next variant is non-debuggable and has
+a separate package (com.kyrex.chat.next), provider, callback scheme and feed.
+Keep using this channel for subsequent in-place updates. Original Kyrex updates
+continue independently. Neither app can silently copy the other's pairing.
+
+Deploy the matching Chat web client before connecting. Open Next and tap Set up
+Messages, or use Connections → Messages. Pair Google Messages, then tap Link
+Kyrex account. The first link checks counts locally. If nothing is readable,
+leave the old app linked and use the counts to diagnose the issue. If successful,
+continue only when ready to switch. Approving the account link and completing
+the handoff revokes the old Messages upload token. Verify Sync now and Show my
+texts before retiring the old app. To move back, link Messages again in the old
+app. Background sync and sending require separate opt-in. Health and Voice
+can stay on the old app until explicitly connected in Next.
