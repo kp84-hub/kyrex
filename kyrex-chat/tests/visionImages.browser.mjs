@@ -8,6 +8,7 @@ const cid = 'a'.repeat(32), iid = 'b'.repeat(32), root = resolve('dist');
 const pixels = await readFile(resolve('../kyrex-desktop/public/companion.png'));
 const posts = [], errors = [];
 let messages = [];
+let profile = { owner: 'example-handle', name: 'example-handle', kind: 'independent', complete: true };
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   if (url.pathname === '/auth/options') {
@@ -16,7 +17,14 @@ const server = createServer(async (req, res) => {
   if (url.pathname.startsWith('/api/')) {
     let data = { bots: [], providers: [], workspaces: [], delegations: [], relayed: [] };
     if (url.pathname === '/api/me') data = { authenticated: true };
-    if (url.pathname === '/api/account') data = { account: { name: 'Alex Example', complete: true } };
+    if (url.pathname === '/api/account') data = { account: profile };
+    if (url.pathname === '/api/account/profile') {
+      assert.equal(req.method, 'PUT');
+      let body = ''; for await (const chunk of req) body += chunk;
+      assert.deepEqual(JSON.parse(body), { name: 'Alex Example' });
+      profile = { ...profile, name: JSON.parse(body).name };
+      data = { account: profile };
+    }
     if (url.pathname === '/api/chat/onboarding') data = { required: false };
     if (url.pathname === '/api/bots') data = { bots: [{ id: 'chief', name: 'The Overwatcher', status: 'running', available: true, coordinator: true, manageable: true }] };
     if (url.pathname === '/api/conversations') data = { conversations: [{ conversation_id: cid, title: 'Kbot image', bot_id: 'chief' }] };
@@ -65,6 +73,16 @@ try {
         if (process.env.KYREX_WAVE_SCREENSHOTS)
           await page.screenshot({animations: 'disabled', path: 'wave-' + view + '-' + width + '.png'});
       };
+      if (width === 390) {
+        assert.equal(await page.locator('.chat-welcome h1').innerText(), 'How can I help?');
+        await page.getByRole('button', {name: 'Toggle conversation list'}).click();
+        await page.getByRole('button', { name: 'Settings', exact: true }).click();
+        await page.getByLabel('Preferred name', {exact: true}).fill('Alex Example');
+        await page.getByRole('button', {name: 'Save name', exact: true}).click();
+        await page.getByText('Preferred name saved.', {exact: true}).waitFor();
+        await page.locator('.provider-settings .settings-close').first().click();
+        await page.locator('.chat-welcome').waitFor();
+      }
       assert.match(await page.locator('.chat-welcome h1').innerText(), /^Good (morning|afternoon|evening), Alex$/);
       await page.getByRole('button', {name: 'Check messages', exact: true}).waitFor();
       await shot('chat');

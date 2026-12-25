@@ -347,7 +347,14 @@ def main():
         page.emulate_media(reduced_motion='reduce')
         assert_wave_still()
         page.emulate_media(reduced_motion='no-preference')
-        page.get_by_role('button', name='Interrupt reply', exact=True).click()
+        assert page.locator('.voice-status').inner_text() == 'Speaking'
+        interrupt = page.get_by_role('button', name='Interrupt reply', exact=True)
+        assert interrupt.evaluate("""el => {
+            const box = el.getBoundingClientRect();
+            return box.width === box.height && box.width >= 44 &&
+              getComputedStyle(el).borderRadius === '50%' && box.right <= innerWidth;
+        }""")
+        interrupt.click()
         page.wait_for_function("document.querySelector('.voice-controls [role=status]')?.textContent === 'Speak after the tone'")
         assert len(chat_requests) == len(interrupts) == len(claims) == 1
         assert len(speech_requests) == 2, 'Interruption must not start a third speech segment'

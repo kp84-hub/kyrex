@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useContext, useEffect, useState } from 'react';
+import { AccountProfile, preferredName } from '../lib/accountProfile.js';
 import { accountRequest } from '../lib/api.js';
 
 function Member({ member, profiles, onRefresh, act, busy, onReview }) {
@@ -35,6 +36,8 @@ function Member({ member, profiles, onRefresh, act, busy, onReview }) {
 }
 
 export default function FamilySettings({ profiles = [] }) {
+  const profile = useContext(AccountProfile);
+  const [draftName, setDraftName] = useState(() => preferredName(profile?.account));
   const [options, setOptions] = useState(null), [account, setAccount] = useState(null), [members, setMembers] = useState([]);
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('');
   const [name, setName] = useState(''), [age, setAge] = useState('under13'), [consent, setConsent] = useState(false);
@@ -64,6 +67,21 @@ export default function FamilySettings({ profiles = [] }) {
   if (!options) return error ? <p role="alert">{error}</p> : null;
   return <section className="family-settings" aria-label="Account and family settings">
     <h3>Account</h3><p>Signed in as {account?.account?.name}. Connections and personal data belong to your account.</p>
+    {profile?.account.kind === 'independent' && <form onSubmit={event => {
+      event.preventDefault();
+      act(async () => {
+        const result = await accountRequest('/api/account/profile', 'PUT', { name: draftName.trim() });
+        profile.setAccount(result.account);
+        setAccount(current => ({ ...current, account: result.account }));
+        setDraftName(result.account.name);
+        setNotice('Preferred name saved.');
+      });
+    }}>
+      <label>Preferred name<input autoComplete="nickname" required maxLength={80}
+        disabled={busy} value={draftName} onChange={e => setDraftName(e.target.value)} /></label>
+      <button className="onboarding-secondary" disabled={busy || !draftName.trim() ||
+        draftName.trim() === preferredName(profile.account)}>Save name</button>
+    </form>}
     {options.google && <a className="onboarding-secondary" href="/auth/google/login?link=true">Link Google sign-in</a>}
     {options.github && <a className="onboarding-secondary" href="/auth/login?link=true">Link GitHub sign-in</a>}
     {options.email && <details><summary>Add email sign-in to this account</summary><form onSubmit={e => { e.preventDefault(); act(async () => {

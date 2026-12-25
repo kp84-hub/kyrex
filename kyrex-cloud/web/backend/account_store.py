@@ -160,18 +160,25 @@ def save_profile(owner, value):
     name, timezone = value.get('name'), value.get('timezone')
     if not isinstance(name, str) or not 1 <= len(name.strip()) <= 80 or not name.isprintable():
         raise AccountError('Enter a name of 1–80 characters.')
-    try:
-        if not isinstance(timezone, str) or len(timezone) > 100: raise ValueError()
-        ZoneInfo(timezone)
-    except (ValueError, ZoneInfoNotFoundError):
-        raise AccountError('Choose a valid timezone.') from None
+    rename = set(value) == {'name'}
+    if not rename:
+        try:
+            if not isinstance(timezone, str) or len(timezone) > 100: raise ValueError()
+            ZoneInfo(timezone)
+        except (ValueError, ZoneInfoNotFoundError):
+            raise AccountError('Choose a valid timezone.') from None
     with database() as db:
         account = _account(db.execute('SELECT * FROM accounts WHERE owner=?', (owner,)).fetchone())
         if not account or account['kind'] != 'independent':
             raise AccountError('This profile is managed by a parent.')
         if value.get('adult') is not True and not account['profile'].get('adult'):
             raise AccountError('Independent sign-up currently requires an adult. A parent can create a managed account.')
-        profile = {**account['profile'], 'name': name.strip(), 'timezone': timezone, 'adult': True, 'complete': True}
+        profile = {**account['profile'], 'name': name.strip()}
+        if rename:
+            if profile.get('complete') is not True:
+                raise AccountError('Finish account setup before changing your name.')
+        else:
+            profile.update(timezone=timezone, adult=True, complete=True)
         db.execute('UPDATE accounts SET profile=? WHERE owner=?', (json.dumps(profile), owner))
     return get(owner)
 
