@@ -1,12 +1,20 @@
 const proof = /^[A-Za-z0-9_-]{43,128}$/;
+const appKey = 'kyrex.android.app';
+function currentApp() {
+  try { return window.sessionStorage.getItem(appKey); } catch { return null; }
+}
 const pendingKey = 'kyrex.android.health.setup.v1';
 
 export function readAndroidHealthSetup(location, storage) {
   const params = new URLSearchParams(location.search);
   let value = null;
   try {
+    if (params.has('android_app') || params.has('android_health') || params.has('android_device')) {
+      if (params.get('android_app') === 'next') storage.setItem(appKey, 'next');
+      else storage.removeItem(appKey);
+    }
     if (params.get('android_health') === '1' || params.has('android_device')) {
-      value = { challenge: params.get('challenge'), state: params.get('state'),
+      value = { next: params.get('android_app') === 'next', challenge: params.get('challenge'), state: params.get('state'),
         capability: params.get('android_health') === '1' ? 'health' : params.get('android_device') };
       if (typeof value.challenge !== 'string' || value.challenge.length !== 43 ||
           !proof.test(value.challenge) || typeof value.state !== 'string' || !proof.test(value.state) ||
@@ -35,9 +43,11 @@ export function androidHealthIntent(result = null) {
   return androidNativeIntent('health', result);
 }
 
-export function androidNativeIntent(capability, result = null) {
+export function androidNativeIntent(capability, result = null, next = currentApp() === 'next') {
   if (!['health', 'voice', 'messages', 'licenses'].includes(capability)) throw new Error('Unsupported phone settings.');
-  if (!result) return `intent://${capability}/start#Intent;scheme=kyrex-chat;package=com.kyrex.chat;end`;
+  const target = next === true ? 'scheme=kyrex-next;package=com.kyrex.chat.next;end'
+    : 'scheme=kyrex-chat;package=com.kyrex.chat;end';
+  if (!result) return `intent://${capability}/start#Intent;${target}`;
   if (!proof.test(result.code || '') || !proof.test(result.state || '')) throw new Error('Invalid phone connection.');
-  return `intent://${capability}/complete?code=${encodeURIComponent(result.code)}&state=${encodeURIComponent(result.state)}#Intent;scheme=kyrex-chat;package=com.kyrex.chat;end`;
+  return `intent://${capability}/complete?code=${encodeURIComponent(result.code)}&state=${encodeURIComponent(result.state)}#Intent;${target}`;
 }
