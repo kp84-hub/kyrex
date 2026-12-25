@@ -76,7 +76,7 @@ try {
       if (width === 390) {
         assert.equal(await page.locator('.chat-welcome h1').innerText(), 'How can I help?');
         await page.getByRole('button', {name: 'Toggle conversation list'}).click();
-        await page.locator('.sidebar-settings').click();
+        await page.getByRole('button', { name: 'Settings', exact: true }).click();
         await page.getByLabel('Preferred name', {exact: true}).fill('Alex Example');
         await page.getByRole('button', {name: 'Save name', exact: true}).click();
         await page.getByText('Preferred name saved.', {exact: true}).waitFor();
