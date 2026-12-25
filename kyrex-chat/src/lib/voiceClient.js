@@ -223,7 +223,7 @@ export class VoiceClient {
     });
   }
   samples(samples) {
-    if (!samples.length) return;
+    if (!samples.length || this.phase === 'paused') return;
     // Render microphone feedback at 10 Hz without dropping any detector or
     // command audio. Per-audio-block React updates compete with wake inference
     // on phones, particularly when the voice panel is open.
@@ -327,6 +327,13 @@ export class VoiceClient {
     if (this.wake) { this.pending = new Float32Array(); this.state('listening', { error: null }); this.worker.postMessage({ type: 'resume' }); }
     else return this.stop();
   }
+  toggleCapturePause() {
+    if (!['recording', 'paused'].includes(this.phase) || !this.recording) return;
+    const resume = this.phase === 'paused';
+    for (const track of this.mic?.stream?.getAudioTracks() || []) track.enabled = resume;
+    this.state(resume ? 'recording' : 'paused', { level: 0 });
+  }
+
   finishCapture() {
     if (this.phase !== 'recording') return Promise.resolve();
     const pending = this.runCapturedTurn(); this.pendingTurn = pending;
