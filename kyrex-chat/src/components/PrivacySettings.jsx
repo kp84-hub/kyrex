@@ -34,7 +34,7 @@ export default function PrivacySettings() {
         <input type="checkbox" checked={settings?.chat_continuity ?? false}
           disabled={!settings?.share_saved_memory || saving}
           onChange={e => save({ share_saved_memory: true, chat_continuity: e.target.checked })} />
-        Recall earlier Overwatcher chats
+        Recall earlier Kyrex chats
       </label>
       <p>Include excerpts from earlier chats with the same coordinator in model requests.
         Turning either switch off deletes the extra notes and search index. Original chats

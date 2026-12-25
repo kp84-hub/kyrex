@@ -36,6 +36,9 @@ export default function App() {
   const [voicePhase, setVoicePhase] = useState('stopped');
   const [voiceAnchor, setVoiceAnchor] = useState(null);
   const installState = useAppInstall();
+  const [setup, setSetup] = useState(null), [setupError, setSetupError] = useState('');
+  const homeId = setup?.bot_id || null;
+  const booted = useRef(false);
   const {
     conversations,
     activeId,
@@ -49,13 +52,14 @@ export default function App() {
     refreshList,
     newChat,
     openBot,
+    runOverwatcherShortcut,
     removeConversation,
     send,
     stop,
     pendingCoordinator,
     retry,
     respondApproval,
-    bootstrap,
+    bootstrap, reopenHome,
     dismissError,
     workspaces,
     activeWorkspaceId,
@@ -68,7 +72,7 @@ export default function App() {
     activeProvider,
     activeModel,
     changeProvider,
-  } = useChat();
+  } = useChat(homeId);
 
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -82,7 +86,6 @@ export default function App() {
   const budgetConversation = activeConv?.automation === 'budget-worksheet';
   const previewConversation = activeConv?.automation === 'level6-weekly-preview';
   const worksheetOpen = budgetConversation && worksheetConversation === activeId;
-  const [setup, setSetup] = useState(null), [setupError, setSetupError] = useState('');
   const [setupLoading, setSetupLoading] = useState(true);
   const refreshSetup = useCallback(async () => {
     setSetupLoading(true); setSetupError('');
@@ -96,6 +99,7 @@ export default function App() {
   useEffect(() => { refreshSetup(); }, [refreshSetup]);
   const setupRequired = setupLoading || Boolean(setupError) || setup?.required !== false;
   const finishSetup = async next => {
+    booted.current = true;
     await Promise.all([refreshProviders(), refreshBots(), refreshList({ silent: true })]);
     if (next.conversation_id) await loadConversation(next.conversation_id);
     else if (next.bot_id) await openBot(next.bot_id);
@@ -203,11 +207,22 @@ export default function App() {
     if (new URLSearchParams(window.location.search).get('settings') === 'budget') setSettingsOpen(true);
   }, []);
 
-  // Restore the conversation list (and the previously selected conversation)
-  // after a browser refresh.
+  // Wait for the account's coordinator ID. A settings refresh must not
+  // interrupt a specialist chat or reopen a previously viewed notification.
   useEffect(() => {
+    if (setupRequired || booted.current) return;
+    booted.current = true;
     bootstrap();
-  }, [bootstrap]);
+  }, [bootstrap, setupRequired]);
+
+  // Only presentation changes. Tasks, memory, reviews and replies continue
+  // to use the original coordinator and its server-side conversation.
+  const home = homeId && bots.find(bot => bot.id === homeId);
+  const chatBots = homeId ? [
+    { ...(home || { id: homeId, available: false }), name: 'Kyrex', isHome: true },
+    ...bots.filter(bot => bot.id !== homeId),
+  ] : bots;
+  const selectedBot = activeBotId || (!activeId ? homeId : null);
 
   // Selecting a conversation also closes the mobile drawer.
   const selectConversation = (id) => {
@@ -225,7 +240,7 @@ export default function App() {
   // A fresh view keeps the coordinator binding, pending work and transcript intact.
   const [hiddenHistory, setHiddenHistory] = useState(null);
   useEffect(() => { setHiddenHistory(null); }, [activeId]);
-  const coordinator = bots.find(bot => bot.id === activeBotId && bot.coordinator && bot.manageable);
+  const coordinator = chatBots.find(bot => bot.id === activeBotId && bot.coordinator && bot.manageable);
   const freshView = coordinator && hiddenHistory?.id === activeId && hiddenHistory;
   const toggleHistory = () => {
     setHiddenHistory(freshView ? null : {
@@ -236,7 +251,8 @@ export default function App() {
 
   const startNewChat = async () => {
     if (setupRequired) return;
-    await newChat();
+    if (homeId) await reopenHome();
+    else await newChat();
     setSidebarOpen(false);
   };
 
@@ -309,6 +325,12 @@ export default function App() {
   });
   const reviewBot = bots.find(bot => bot.id === activeBotId && (bot.repository_available === true
     || (bot.repository_available === undefined && bot.role?.id === 'developer')));
+  const starterAgent = budgetConversation ? 'budget' : reviewBot ? 'developer'
+    : activeBotId && !coordinator ? 'custom' : null;
+  function handleStarter(prompt) {
+    if (starterAgent) return promptRef.current?.fill(prompt);
+    return runOverwatcherShortcut(prompt, setup?.bot_id, () => promptRef.current?.isEmpty());
+  }
   const lastDeveloperResult = messages.findLast(message => message.developer_result && !message.streaming
     && !isActiveActivity(message.task?.status) && message.content);
   useEffect(() => {
@@ -382,6 +404,7 @@ export default function App() {
 
   const notificationControls = !setupRequired && !needsAuth && <NotificationCenter compact={kbotMode} onOpenConversation={async (cid, suggestion) => {
     setSettingsOpen(false); setBotsOpen(false); setConnectionsOpen(false); setSidebarOpen(false);
+    setHiddenHistory(null);
     await refreshList({ silent: true });
     const conversation = await loadConversation(cid);
     if (suggestion && conversation?.conversation_id === cid) setSuggestionFocus({ cid, id: suggestion });
@@ -393,7 +416,8 @@ export default function App() {
         conversations={conversations}
         activeId={activeId}
         onSelect={selectConversation}
-        onNew={startNewChat}
+        onNew={homeId && activeBotId === homeId ? null : startNewChat}
+        homeId={homeId}
         coordinatorName={coordinator?.name}
         historyHidden={Boolean(freshView)}
         onToggleHistory={isConversationReady && !isGenerating && !pendingCoordinator
@@ -403,7 +427,7 @@ export default function App() {
         onSettings={() => { setSettingsOpen(true); setBotsOpen(false); setConnectionsOpen(false); setSidebarOpen(false); }}
         onBots={() => { setBotsOpen(true); setSettingsOpen(false); setConnectionsOpen(false); setSidebarOpen(false); }}
         onConnections={() => { setConnectionsOpen(true); setSettingsOpen(false); setBotsOpen(false); setSidebarOpen(false); }}
-        bots={bots}
+        bots={chatBots}
         activityLines={activityLines}
         open={sidebarOpen}
       />
@@ -414,16 +438,16 @@ export default function App() {
       />
       <main className="main">
         {kbotMode ? <KbotHeader phase={phase}
-          bots={bots}
-          activeBotId={activeBotId}
+          bots={chatBots}
+          activeBotId={selectedBot}
           onSelectBot={openSelectedBot}
           botPickerDisabled={setupRequired || needsAuth}
-          botName={bots.find(bot => bot.id === activeBotId)?.name || (activeBotId ? activeBotId : 'Kyrex')}
+          botName={chatBots.find(bot => bot.id === activeBotId)?.name || (activeBotId ? activeBotId : 'Kyrex')}
           conversationId={activeId}
           onHistory={() => setSidebarOpen(value => !value)} /> : <ChatHeader
           onToggleSidebar={() => setSidebarOpen((o) => !o)}
-          bots={bots}
-          activeBotId={activeBotId}
+          bots={chatBots}
+          activeBotId={selectedBot}
           onSelectBot={openSelectedBot}
           notificationControls={notificationControls}
           isWorking={headerWorking}
@@ -433,7 +457,11 @@ export default function App() {
         />}
         {!setupRequired && <VoiceControls voiceRelay={voiceRelay} activeId={activeId} disabled={needsAuth} compact={kbotMode} triggerContainer={voiceAnchor}
           onPhaseChange={kbotMode ? setVoicePhase : undefined}
-          onConversation={async cid => { await refreshList({ silent: true }); loadConversation(cid); }}
+          onConversation={async cid => {
+            setHiddenHistory(null);
+            refreshList({ silent: true });
+            if (cid !== activeId) await loadConversation(cid);
+          }}
           onResult={async cid => { setReplyRefresh(value => value + 1); await refreshList({ silent: true }); refreshMessages(cid); }} />}
         {kbotMode && notificationControls}
         {/* Provider configuration errors are surfaced through this banner.
@@ -487,8 +515,8 @@ export default function App() {
           )}
           {worksheetOpen ? <BudgetWorksheet key={activeId} refreshing={isGenerating} /> : <MessageList compact={kbotMode}
             onPrompt={!needsAuth && isConversationReady && !pendingCoordinator && !previewConversation
-              ? prompt => promptRef.current?.(prompt) : undefined}
-            agent={budgetConversation ? 'budget' : reviewBot ? 'developer' : activeBotId && !coordinator ? 'custom' : null}
+              ? handleStarter : undefined}
+            agent={starterAgent}
             messages={visibleMessages}
             conversationId={activeId}
             suggestionFocus={suggestionFocus?.cid === activeId ? suggestionFocus : null}

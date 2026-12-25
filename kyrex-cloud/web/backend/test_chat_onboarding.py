@@ -206,6 +206,16 @@ def test_existing_assistant_is_not_reconfigured_or_restarted(client, monkeypatch
     assert post(client, 'complete').status_code == 200 and bots.get_bot('existing') == bot
 
 
+def test_running_coordinator_takes_priority_over_paused_one(monkeypatch):
+    registry = {key: dict(id=key, status=status, owner='alice')
+                for key, status in [('first', 'paused'), ('second', 'running')]}
+    monkeypatch.setattr(bots, 'load_bots', lambda: registry)
+    monkeypatch.setattr(serve, 'coordinator_granted', lambda bot: True)
+    monkeypatch.setattr(setup.bot_provider, 'resolve_bot_provider', lambda user, bot: None)
+    assert setup.existing_overwatcher('alice')['id'] == 'second'
+    assert setup.existing_overwatcher('bob') is None
+
+
 def test_manual_model_fallback_and_bounded_tests(client, monkeypatch):
     configure(client)
     monkeypatch.setattr(setup, 'request_profile', lambda *a, **k: (_ for _ in ()).throw(setup.SetupError('catalog unavailable')))

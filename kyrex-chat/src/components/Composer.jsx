@@ -174,15 +174,18 @@ export default function Composer({ promptRef, compact = false, conversationId, o
     el.style.height = Math.min(el.scrollHeight, compact ? 90 : 240) + 'px';
   };
 
-  useImperativeHandle(promptRef, () => prompt => {
-    if (isGenerating || !isConversationReady) return;
-    // A suggestion never submits a turn or replaces an existing draft.
-    if (!text && !images.length) {
-      setText(prompt);
-      requestAnimationFrame(autoResize);
-    }
-    taRef.current?.focus();
-  });
+  useImperativeHandle(promptRef, () => ({
+    // Check again after a Bot opens in case the user started a draft mid-request.
+    isEmpty: () => !text && !images.length && !location && !locating && !sendingRef.current,
+    fill(prompt) {
+      if (isGenerating || !isConversationReady) return;
+      if (!text && !images.length) {
+        setText(prompt);
+        requestAnimationFrame(autoResize);
+      }
+      taRef.current?.focus();
+    },
+  }));
 
   const applyModel = async () => {
     const model = modelDraft.trim();

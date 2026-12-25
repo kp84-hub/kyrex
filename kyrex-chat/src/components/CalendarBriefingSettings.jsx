@@ -54,7 +54,7 @@ export default function CalendarBriefingSettings() {
   return <details className="email-automation-settings" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary><strong>Calendar Briefing</strong>{view && <span className="email-automation-status">{view.settings.enabled ? 'Enabled' : 'Paused'}</span>}</summary>
     {open && <>
-      <p>Get a morning agenda in The Overwatcher and alerts for changes in the next 48 hours.</p>
+      <p>Get a morning agenda in Kyrex and alerts for changes in the next 48 hours.</p>
       {!form && !error && <p role="status">Loading Calendar Briefing…</p>}
       {form && <form className="email-automation-form" onSubmit={save}>
         <label><span><input type="checkbox" checked={form.enabled} disabled={busy}
