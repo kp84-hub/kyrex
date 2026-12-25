@@ -16,6 +16,7 @@ import java.util.concurrent.Executors
 import javax.net.ssl.HttpsURLConnection
 
 internal object AppUpdates {
+    const val releaseCertificate = "43:3A:5D:D5:89:14:9D:22:A2:B1:CA:D8:16:61:07:39:08:89:5D:C9:34:03:9A:6B:10:5F:49:C1:E8:5D:BE:BA"
     private const val FEED = "https://api.github.com/repos/kp84-hub/kyrex/releases/tags/android-chat"
     private const val MAX = 200 * 1024 * 1024
     private val worker = Executors.newSingleThreadExecutor()
@@ -140,10 +141,10 @@ internal object AppUpdates {
                     val dialog = AlertDialog.Builder(a).setTitle("Kyrex update")
                         .setOnCancelListener { done() }.setNegativeButton("Close") { _, _ -> done() }
                     when {
-                        error is SecurityException -> dialog.setMessage("Signing key mismatch. Keep your installed app and pairing. Contact the build owner.")
+                        error is SecurityException -> dialog.setMessage("Signing key mismatch. Keep your installed app and pairing. Open Connections → Check for updates to see your certificate.")
                         error != null -> dialog.setMessage("Download or verification failed. Your app is unchanged. Try again later.")
                         !a.packageManager.canRequestPackageInstalls() -> dialog
-                            .setMessage("Allow installs from Kyrex, then return and tap Check for updates in Messages.")
+                            .setMessage("Allow installs from Kyrex, then return to Kyrex Chat and check for updates again.")
                             .setPositiveButton("Settings") { _, _ ->
                                 open(a, Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + a.packageName)))
                                 if (a is ChatActivity) a.finish() else done()
