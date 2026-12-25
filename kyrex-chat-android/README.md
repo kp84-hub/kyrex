@@ -184,7 +184,20 @@ Keep the signing file private and backed up. Install the highest numbered APK
 once. Android will require matching signatures for updates. The app checks
 GitHub on launcher opens at most every six hours after a successful check,
 offers cached updates on the next launch and defers declined offers for a day.
-For an immediate check open Messages → Check for updates. Confirm Download,
+For an immediate check open Connections → Check for updates in Kyrex Chat. The same check is available in Messages. Confirm Download,
 allow installs from Kyrex if prompted, then return to Check for updates and
 confirm Install. The system installer makes the final decision. No Messages
 data or Kyrex credentials are sent to GitHub.
+
+### Updating an older test installation
+
+Kyrex Chat uses one Android package, `com.kyrex.chat`. Updates, Voice, Messages
+and Health share this package. The release workflow checks the public signing
+fingerprint against build 10555 and only stages retained-key APKs. Pull request
+builds run tests but do not offer a temporary-key Chat APK for installation.
+
+A phone without the update screen can follow the Connections link to the
+official release page in supported browsers. An earlier build signed by a
+different key cannot be replaced in place with this APK. Do not remove it or
+clear data to diagnose an unsuccessful install. Identify the original signer
+and locate the original signing key before planning a migration.
