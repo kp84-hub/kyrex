@@ -17,6 +17,8 @@ android {
         versionCode = System.getenv("KYREX_BUILD_CODE")?.toInt() ?: 6; versionName = "0.6"
         ndk { abiFilters += "arm64-v8a" }
         buildConfigField("String", "CHAT_ORIGIN", "\"$chatOrigin\"")
+        manifestPlaceholders["appLabel"] = "Kyrex"
+        manifestPlaceholders["phoneScheme"] = "kyrex-chat"
         manifestPlaceholders["chatOrigin"] = chatOrigin
         resValue("string", "asset_statements", """[{"relation":["delegate_permission/common.handle_all_urls"],"target":{"namespace":"web","site":"$chatOrigin"}}]""".replace("\"", "\\\""))
         buildConfigField("String", "SOURCE_URL", "\"https://github.com/kp84-hub/kyrex\"")
@@ -36,6 +38,16 @@ android {
     sourceSets.getByName("test").java.srcDir("../../kyrex-messages-pairing-android/app/src/test/java")
     System.getenv("KYREX_CHAT_ANDROID_KEYSTORE")?.let {
         signingConfigs.getByName("debug").storeFile = file(it)
+    }
+    // A separate permanent install for phones with an incompatible old test key.
+    buildTypes.create("next") {
+        applicationIdSuffix = ".next"
+        versionNameSuffix = "-next"
+        isDebuggable = false
+        signingConfig = signingConfigs.getByName("debug")
+        matchingFallbacks += listOf("release")
+        manifestPlaceholders["appLabel"] = "Kyrex Next"
+        manifestPlaceholders["phoneScheme"] = "kyrex-next"
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
