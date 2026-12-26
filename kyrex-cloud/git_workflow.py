@@ -20,6 +20,8 @@ rather than re-implementing the NDJSON protocol — same reasoning as not vendor
 a second copy of kyrex_engine: one source of truth for "how we talk to the engine."
 """
 import argparse
+import tempfile
+from contextlib import ExitStack
 import json
 import os
 import re
@@ -355,6 +357,47 @@ def workspace_start_request(task, base):
     return (match.group('followup') or '').strip() if match else None
 
 
+def base_inspection(task):
+    """Choose the source view only. Never authorize a write from task text."""
+    text = ' '.join(task.casefold().split())
+    if re.search(r'\b(?:uncommitted|unstaged|staged|untracked|working (?:tree|copy)|'
+                 r'local (?:checkout|files?|work|changes?|branch|commits?|diff)|'
+                 r'(?:my|our|this|current|feature) (?:branch|changes?|diff|pr)|'
+                 r'git (?:status|diff)|pull request|pr #?\d+|on branch)\b', text):
+        return False
+    text = re.sub(r"\b(?:do not|don't|don’t|without|no)\s+(?:edit|change|modify|write|commit|push|deploy)\w*\b", "", text)
+    if re.search(r'\b(?:fix|implement|refactor|edit|patch|modify|delete|remove|add|'
+                 r'commit|push|deploy|publish|merge|install|revert|write|run tests|'
+                 r'build|create|open a pr|make changes|change the|update the)\b', text):
+        return False
+    return bool(re.search(
+        r'\b(?:inspect|investigate|explain|review|trace|diagnose|audit|verify|check|'
+        r'look (?:at|up|through|into)|find|identify|analyze|analyse|research|'
+        r'what|where|when|why|which|how|does|is there|do we|read.only)\b', text)
+        or text.endswith('?'))
+
+
+def snapshot_base(root, destination, revision):
+    """Copy one already-fetched commit without linking Git metadata or credentials."""
+    if not re.fullmatch(r'[0-9a-f]{40}', revision or ''):
+        raise RuntimeError('No verified base revision is available for inspection.')
+    # A local shallow fetch avoids copying other branches, checkout config,
+    # untracked files, hooks or an authenticated origin into the reader.
+    for args in (('init', '--quiet', '--template='),
+                 ('fetch', '--quiet', '--no-tags', '--depth=1', '--no-recurse-submodules',
+                  '--no-write-fetch-head', '--', str(root), revision),
+                 ('checkout', '--quiet', '--detach', revision)):
+        try:
+            subprocess.run(['git', '-C', str(destination), '-c', 'core.hooksPath=/dev/null',
+                            *args], check=True, capture_output=True, timeout=60,
+                           env={**_no_prompt_env(), 'GIT_ALLOW_PROTOCOL': 'file',
+                                'GIT_NO_REPLACE_OBJECTS': '1'})
+        except (subprocess.SubprocessError, OSError):
+            raise RuntimeError('Could not prepare the current source snapshot. Local work was preserved.') from None
+    if run_git(destination, 'rev-parse', 'HEAD').stdout.strip() != revision:
+        raise RuntimeError('The source snapshot did not match the fetched commit.')
+
+
 def run_workspace_agent(args, bridge, progress) -> dict:
     """Run one conversational turn in the Bot's existing checkout.
 
@@ -403,36 +446,63 @@ def run_workspace_agent(args, bridge, progress) -> dict:
             identity = parse_owner_repo(origin)
             selected = '/'.join(identity) if identity else 'unverified local repository'
         result['repository'] = selected
-        if read_only:
-            if freshness['status'] == 'unverified':
-                message = f'This checkout is read-only because the latest {base} could not be verified. Check repository access and retry.'
-            else:
-                message = (f'This checkout is read-only because it differs from current {base}. '
-                           f'With a clean checkout, say “Start from latest {base}” to create a fresh branch.')
-            result['workspace_notice'] = message
-            progress({'type': 'progress', 'payload': {'stage': message, 'category': 'developer'}})
-        before = workspace_fingerprint(root)
-        original_prompt = os.environ.get("KYREX_CHAT_SYSTEM_PROMPT", "")
-        os.environ["KYREX_CHAT_SYSTEM_PROMPT"] = (
-            original_prompt + "\n\n" + WORKSPACE_AGENT_PROMPT
-            + "\nSelected local repository: " + selected
-            + "\nLocal checkout write permission for this turn: " + ('read-only' if read_only else 'writable')
-            + "\nRepository freshness: " + json.dumps(freshness)
-            + ("\n" + result['workspace_notice'] if read_only else '')).strip()
-        try:
-            agent = HeadlessAgent(
-                bridge, root, python=args.python,
-                startup_timeout=args.startup_timeout, idle_timeout=args.idle_timeout,
-                overall_timeout=args.overall_timeout, on_event=developer_progress(progress, result["verification"]),
-                surface="Kyrex Chat", read_only=read_only, host_read=github_host_read,
-                host_delete=(lambda frame: tracked_delete(root, freshness['head'], frame))
-                if not read_only and os.environ.get('KYREX_DEVELOPER_DELETE_BRIDGE') == '1' else None)
-            if agent.start(agent_task):
-                progress({"type": "progress", "payload": {"stage": "Working in the developer workspace…", "category": "developer"}})
-                agent.run()
-        finally:
-            os.environ["KYREX_CHAT_SYSTEM_PROMPT"] = original_prompt
-        result.update({"has_changes": workspace_fingerprint(root) != before,
+        inspect_base = (followup is None and base_inspection(agent_task)
+                        and (freshness['status'] != 'unverified' or selected != 'unverified local repository'))
+        original_root = os.environ.get('KYREX_FS_ROOT')
+        view = root
+        with ExitStack() as stack:
+            if inspect_base:
+                view = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='kyrex-inspect-'))).resolve()
+                read_only = True
+                if freshness['status'] == 'unverified':
+                    message = (f'Local refresh failed. Use github_read contents for {selected} at ref {base}. '
+                               'The inspection directory is empty. If the reader fails, report that current source '
+                               'could not be verified. Never answer from old workspace history.')
+                else:
+                    revision = freshness['remote_head']
+                    snapshot_base(root, view, revision)
+                    result['inspection_revision'] = revision
+                    message = (f'Inspecting {base} at {revision[:12]} in a temporary read-only checkout. '
+                               'Use these files as current source. Freshness metadata describes the separate '
+                               'persistent workspace. Ignore earlier checkout conclusions and cite this revision.')
+                progress({'type': 'progress', 'payload': {'stage': message.split('. ')[0], 'category': 'developer'}})
+            elif read_only:
+                if freshness['status'] == 'unverified':
+                    message = f'This checkout is read-only because the latest {base} could not be verified. Check repository access and retry.'
+                else:
+                    message = (f'This checkout is read-only because it differs from current {base}. '
+                               f'With a clean checkout, say “Start from latest {base}” to create a fresh branch.')
+                result['workspace_notice'] = message
+                progress({'type': 'progress', 'payload': {'stage': message, 'category': 'developer'}})
+            before = None if inspect_base else workspace_fingerprint(root)
+            original_prompt = os.environ.get("KYREX_CHAT_SYSTEM_PROMPT", "")
+            os.environ["KYREX_CHAT_SYSTEM_PROMPT"] = (
+                original_prompt + "\n\n" + WORKSPACE_AGENT_PROMPT
+                + "\nSelected local repository: " + selected
+                + "\nLocal checkout write permission for this turn: " + ('read-only' if read_only else 'writable')
+                + "\nRepository freshness: " + json.dumps(freshness)
+                + ("\n" + message if read_only else '')).strip()
+            try:
+                if inspect_base:
+                    os.environ['KYREX_FS_ROOT'] = str(view)
+                agent = HeadlessAgent(
+                    bridge, view, python=args.python,
+                    startup_timeout=args.startup_timeout, idle_timeout=args.idle_timeout,
+                    overall_timeout=args.overall_timeout, on_event=developer_progress(progress, result["verification"]),
+                    surface="Kyrex Chat", read_only=read_only, host_read=github_host_read,
+                    host_delete=(lambda frame: tracked_delete(root, freshness['head'], frame))
+                    if not read_only and os.environ.get('KYREX_DEVELOPER_DELETE_BRIDGE') == '1' else None)
+                if agent.start(agent_task):
+                    progress({"type": "progress", "payload": {"stage": "Working in the developer workspace…", "category": "developer"}})
+                    agent.run()
+            finally:
+                os.environ["KYREX_CHAT_SYSTEM_PROMPT"] = original_prompt
+                if inspect_base:
+                    if original_root is None:
+                        os.environ.pop('KYREX_FS_ROOT', None)
+                    else:
+                        os.environ['KYREX_FS_ROOT'] = original_root
+        result.update({"has_changes": not inspect_base and workspace_fingerprint(root) != before,
                        "branch": run_git(root, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()})
         if isinstance(getattr(agent, 'command_runtime', None), dict):
             result['command_runtime'] = agent.command_runtime

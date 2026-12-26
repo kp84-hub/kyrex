@@ -1,5 +1,6 @@
 """Persistent Developer Bot repositories must not silently run on stale main."""
 import argparse
+import os
 import subprocess
 import tempfile
 import unittest
@@ -90,6 +91,104 @@ class RiftFreshnessTests(unittest.TestCase):
         self.assertEqual(state["status"], "behind")
         self.assertEqual(git_workflow.workspace_fingerprint(self.rift), before)
         self.assertEqual(git(self.rift, "rev-parse", "origin/main"), git(self.src, "rev-parse", "HEAD"))
+
+    def inspect(self, task, verify):
+        args = self.args
+        args.read_only = False
+        args.task = task
+        args.python = 'python3'
+        args.startup_timeout = args.idle_timeout = args.overall_timeout = 1
+        views = []
+
+        class Agent:
+            chat_done_seen = terminal = True
+            outcome = 'answered'
+            execution_error = False
+            approvals = []; tool_calls = []; errors = []
+            final_response = 'Checked the repository.'
+
+            def __init__(agent, bridge, root, **kwargs):
+                views.append(root)
+                self.assertTrue(kwargs['read_only'])
+                self.assertIsNone(kwargs['host_delete'])
+                self.assertEqual(os.environ['KYREX_FS_ROOT'], str(root))
+                verify(root)
+
+            def start(agent, text):
+                return True
+
+            def run(agent):
+                pass
+
+        with patch.dict(os.environ, {'KYREX_FS_ROOT': str(self.rift)}), \
+             patch.object(git_workflow, 'HeadlessAgent', Agent):
+            result = git_workflow.run_workspace_agent(args, None, lambda _: None)
+            self.assertEqual(os.environ['KYREX_FS_ROOT'], str(self.rift))
+        self.assertEqual(result['status'], 'no_changes', result['errors'])
+        self.assertFalse(result['has_changes'])
+        self.assertEqual(len(views), 1)
+        if views[0] != self.rift:
+            self.assertFalse(views[0].exists())
+        return result
+
+    def test_inspection_reads_fetched_base_without_local_edits(self):
+        (self.rift / 'seed').write_text('staged')
+        git(self.rift, 'add', 'seed')
+        (self.rift / 'seed').write_text('unstaged')
+        (self.rift / 'notes').write_text('private')
+        before = git_workflow.workspace_fingerprint(self.rift)
+        branch = git(self.rift, 'branch', '--show-current')
+        self.commit(self.src, 'seed', 'new remote version')
+        revision = git(self.src, 'rev-parse', 'HEAD')
+
+        def verify(root):
+            self.assertNotEqual(root, self.rift)
+            self.assertEqual(git(root, 'rev-parse', 'HEAD'), revision)
+            self.assertEqual((root / 'seed').read_text(), 'new remote version')
+            self.assertFalse((root / 'notes').exists())
+            self.assertEqual(git(root, 'remote'), '')
+            self.assertIn(revision[:12], os.environ['KYREX_CHAT_SYSTEM_PROMPT'])
+
+        result = self.inspect('How many models does the chat router use?', verify)
+        self.assertEqual(result['inspection_revision'], revision)
+        self.assertEqual(git(self.rift, 'branch', '--show-current'), branch)
+        self.assertEqual(git_workflow.workspace_fingerprint(self.rift), before)
+        self.inspect('Review my staged changes', lambda root: self.assertEqual(root, self.rift))
+
+    def test_managed_inspection_uses_exact_fetched_commit_after_divergence(self):
+        import json
+        self.commit(self.rift, 'feature', 'local only')
+        self.commit(self.src, 'remote', 'upstream')
+        state = git_workflow.refresh_workspace_agent(self.rift, 'main', None)
+        self.assertEqual(state['status'], 'diverged')
+        state['base'] = 'develop'
+
+        def verify(root):
+            self.assertTrue((root / 'remote').exists())
+            self.assertFalse((root / 'feature').exists())
+            self.assertIn('Inspecting develop at', os.environ['KYREX_CHAT_SYSTEM_PROMPT'])
+
+        with patch.dict(os.environ, {'KYREX_CONNECTED_REPOSITORY': 'example/project',
+                                    'KYREX_WORKSPACE_FRESHNESS': json.dumps(state)}), \
+             patch.object(git_workflow, 'refresh_workspace_agent', side_effect=AssertionError('refetch')):
+            self.inspect('Inspect the routing code. Do not edit files.', verify)
+        self.assertTrue((self.rift / 'feature').exists())
+
+    def test_failed_original_refresh_hides_stale_checkout_for_github_inspection(self):
+        git(self.rift, 'remote', 'set-url', 'origin', 'https://github.com/example/project.git')
+        def verify(root):
+            self.assertEqual(list(root.iterdir()), [])
+            self.assertIn('github_read contents for example/project at ref main',
+                          os.environ['KYREX_CHAT_SYSTEM_PROMPT'])
+        state = dict(status='unverified', base='main', head=git(self.rift, 'rev-parse', 'HEAD'))
+        with patch.object(git_workflow, 'refresh_workspace_agent', return_value=state):
+            result = self.inspect('Explain how routing works', verify)
+        self.assertNotIn('inspection_revision', result)
+
+    def test_mutations_and_local_questions_keep_workspace(self):
+        for task in ['Review my changes', 'Inspect the working tree', 'Check and fix the tests',
+                     'Why does this branch fail?', 'Review PR #33', 'Implement the change and verify it']:
+            self.assertFalse(git_workflow.base_inspection(task), task)
 
     def test_agent_refresh_preserves_divergence(self):
         self.commit(self.rift, "local", "local commit")
