@@ -21,7 +21,10 @@ _SETUP = re.compile(
     r"|why (?:isn['’]t " + _SUBJECT + r' |is ' + _SUBJECT + r' not )(?:working|connected|available)'
     r'|how (?:do i|can i|do we) (?:connect|set up|enable) ' + _SUBJECT +
     r'|what can (?:you|kyrex) do with ' + _SUBJECT +
-    r'|home assistant (?:integration )?status)'
+    r'|(?:is (?:my |our |the )?(?:home assistant|homeclaw)(?: setup)? ready'
+    r'|is kyrex ready for (?:my |our |the )?(?:homeclaw|home assistant)'
+    r'|what (?:do (?:i|we) need|is missing) (?:to set up|for) (?:homeclaw|home assistant)'
+    r'|(?:check )?(?:home assistant|homeclaw) (?:setup|prerequisites|readiness|status|integration status)))'
 )
 
 

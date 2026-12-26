@@ -7,9 +7,38 @@ The Bot reports the state returned by Home Assistant. Compound requests,
 relative toggles, scheduled actions and model-selected entity IDs are outside
 this pilot.
 
+## First setup or migration to a new gateway
+
+Ask Kyrex “Is Kyrex ready for HomeClaw?” or “Check Home Assistant setup”.
+This checks local configuration only. A configured address may still point
+at your previous installation. Keep the old configuration backed up privately.
+
+1. Before moving the connection, set `KYREX_HOME_ASSISTANT_MODE=read_only`
+   on the Kyrex service and finish redeploying all workers. Confirm the
+   setup reply says read-only once configuration is complete. This setting
+   constrains the Kyrex adapter only. It does not change token permissions.
+2. For HomeClaw, start with Ethernet and the factory installation. Change
+   default credentials, check for updates and confirm local dashboard access.
+   With Home Assistant Container, arrange Tailscale on the host separately.
+   Verify support on your firmware before proceeding. Keep the dashboard
+   and SSH off the public internet.
+3. Add one low-risk outlet in Home Assistant. Verify its state locally.
+   Follow the connection steps below, replacing any old address, token and
+   entity binding together. Never paste credentials into Chat.
+4. Say “Test Home Assistant”. This reads just the configured switch through
+   the private proxy. Compare the answer with the new dashboard while the
+   old host is offline. Repeat after a gateway restart.
+5. Keep read-only mode until you want explicit switch commands. To opt in,
+   set the mode to `control`, redeploy and follow the test below. Remove
+   obsolete tokens and grants after verifying the migration.
+
+For rollback, keep read-only mode and restore the previous private binding,
+or disable the pilot as described below. Neither mode grants discovery,
+lock control, camera access or permission to edit automations.
+
 ## Private network and credentials
 
-1. Join the Home Assistant OS machine to your Tailscale network and verify its
+1. Join the Home Assistant host to your Tailscale network and verify its
    dashboard opens at its Tailscale IPv4 address. Note whether the dashboard
    uses port `80` or `8123`.
 2. In the same Railway environment as Kyrex, run the official
@@ -38,8 +67,9 @@ this pilot.
 | `KYREX_HOME_ASSISTANT_URL` | `http://<home-assistant-tailscale-ip>` with `:8123` if applicable |
 | `KYREX_HOME_ASSISTANT_PROXY` | `http://home-assistant-tailscale.railway.internal:1055` if using the service name above |
 | `KYREX_HOME_ASSISTANT_TOKEN` | The dedicated account's token, stored as a sealed variable |
+| `KYREX_HOME_ASSISTANT_MODE` | `read_only` for setup or `control` (legacy default when omitted). Other values block dispatch. |
 
-The owner, Bot and one-switch configuration opts in to direct reads and
+In control mode, the owner, Bot and one-switch configuration opts in to direct reads and
 explicit on/off commands. The current Bot policy can block either operation
 with `home:read`, `home:switch` or a matching wildcard. A higher approval tier
 blocks direct dispatch. Changing the binding invalidates queued commands.
