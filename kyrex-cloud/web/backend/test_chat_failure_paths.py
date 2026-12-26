@@ -273,10 +273,29 @@ def test_exhausted_tool_turn_does_not_publish_four_unverified_drafts(monkeypatch
             "disconnect", "", "Please check the result", workspace_id="testws")]
 
     frames = asyncio.run(run())
-    expected = "I couldn't verify the result. Check the task details before trying again."
+    expected = "I couldn’t finish my answer. If you requested an action, check whether it went through before repeating it."
     assert frames[-1]["content"] == expected
     saved = chat_service.get_conversation("disconnect", frames[0]["conversation_id"])
     assert saved["messages"][-1]["content"] == expected
+
+
+def test_incomplete_answer_uses_only_current_verified_delegation(monkeypatch):
+    from types import SimpleNamespace
+    row = dict(owner='alice', coordinator_bot_id='chief', parent_conversation_id='chat',
+               parent_task_id='turn', task_id='task', target_bot_id='calendar',
+               executor_prefix='calendar', delegation_id='work')
+    task = dict(chat_id='alice', bot_id='calendar', parent_delegation_id='work',
+                executor_prefix='calendar', conversation_id='chat', status='running')
+    store = SimpleNamespace(list_delegations=lambda **kw: [row], get=lambda task_id: task)
+    monkeypatch.setattr(chat_service, '_task_store', lambda: store)
+    recover = chat_service._unfinished_coordinator_work
+    assert 'still running' in recover('alice', 'chat', 'chief', 'turn')
+    assert not recover('bob', 'chat', 'chief', 'turn')
+    assert not recover('alice', 'chat', 'chief', 'old')
+    task['status'] = 'awaiting_approval'
+    assert 'waiting for your approval' in recover('alice', 'chat', 'chief', 'turn')
+    task['parent_delegation_id'] = 'unrelated'
+    assert not recover('alice', 'chat', 'chief', 'turn')
 
 
 def test_stream_chat_closed_mid_turn_finalizes_promptly(monkeypatch, tmp_path):

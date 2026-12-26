@@ -65,6 +65,25 @@ def speech_owner(request):
     return owner(request)
 
 
+# Speech presentation only. Preserve text, digits, and the original saved
+# transcript. Remove decorative pictographs together with flags, modifiers
+# and joined sequences, without stripping joiners from non-emoji scripts.
+_EMOJI = re.compile(
+    r'[\U0001f1e6-\U0001f1ff\U0001f300-\U0001faff\u2600-\u26ff\u270a-\u270d\u2728\u2764]'
+    r'[\ufe0e\ufe0f\U000e0020-\U000e007f]*'
+    r'(?:\u200d[\U0001f300-\U0001faff\u2600-\u27bf][\ufe0e\ufe0f]*)*'
+    r'|(?<=[0-9#*])\ufe0f?\u20e3'
+)
+
+
+def _spoken_reply(content):
+    text = strip_tool_call_markers(content).strip()
+    if not _EMOJI.search(text):
+        return text
+    text = re.sub(r'[ \t]+', ' ', _EMOJI.sub(' ', text)).strip()
+    return re.sub(r' +([,.!?])', r'\1', text) or 'The reply is in your chat.'
+
+
 def voice_conversation(user):
     registry = chat_service.bots.load_bots()
     import serve
@@ -476,7 +495,7 @@ async def _voice_turn(request, data, screenshot, identity):
                     if frame['status'] == 'complete' and not frame.get('voice_approval'):
                         content = frame.get('content')
                         if isinstance(content, str):
-                            frame = {**frame, 'content': strip_tool_call_markers(content).strip()}
+                            frame = {**frame, 'content': _spoken_reply(content)}
                 yield frame
         # Construct the stream inside _drive_stream's error boundary. A
         # synchronous adapter failure must also produce a terminal event.

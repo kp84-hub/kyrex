@@ -192,7 +192,7 @@ MODE_BOT = "bot"
 MAX_MESSAGE_CHARS = 32_000
 _UNFINISHED_ENGINE_OUTCOMES = {
     "answer_missing": "I couldn’t generate a final answer to that question. Please try asking again.",
-    "incomplete": "I couldn't verify the result. Check the task details before trying again.",
+    "incomplete": "I couldn’t finish my answer. If you requested an action, check whether it went through before repeating it.",
     "loop": "I couldn't verify an answer because the bot got stuck repeating a tool call.",
     "circuit_breaker": "I couldn't verify an answer because the bot's tool calls kept failing.",
     "max_recursion": "I couldn't verify an answer before the bot reached its step limit.",
@@ -4439,12 +4439,32 @@ def _consume_coordinator_results(user, conversation_id, session, conv, turn_anch
                                 and m.get("created_at", "") >= cutoff)]
 
 
-def _unfinished_coordinator_email(user, conversation_id, bot_id, turn_id):
-    """Recover visible status from this turn's accepted email work only."""
-    store = _task_store()
+def _unfinished_coordinator_work(user, conversation_id, bot_id, turn_id):
+    """Report verified work for this turn without running any tool again."""
+    if not turn_id or not bot_id:
+        return ''
     try:
+        store = _task_store()
         records = store.list_delegations(owner=user, coordinator_bot_id=bot_id,
             parent_conversation_id=conversation_id, parent_task_id=turn_id, limit=25)
+        if len(records) == 1 and records[0].get('executor_prefix') != 'gmail':
+            row = records[0]
+            if (row.get('owner'), row.get('coordinator_bot_id'), row.get('parent_conversation_id'),
+                    row.get('parent_task_id')) != (user, bot_id, conversation_id, turn_id):
+                return ''
+            task = store.get(row['task_id']) or {}
+            if (task.get('chat_id'), task.get('bot_id'), task.get('parent_delegation_id'),
+                    task.get('executor_prefix'), task.get('conversation_id')) != (
+                    user, row['target_bot_id'], row['delegation_id'], row['executor_prefix'],
+                    row.get('target_conversation_id') or conversation_id):
+                return ''
+            return {
+                'queued': 'The delegated task is queued. You can follow it here.',
+                'running': 'The delegated task is still running. You can follow it here.',
+                'awaiting_approval': 'The delegated task is waiting for your approval. Review it in this chat.',
+                'cancelled': 'The delegated task was cancelled.',
+                'failed': 'The delegated task failed. Review the details in this chat before retrying.',
+            }.get(task.get('status'), '')
     except Exception:
         return ''
     mail = next((row for row in records if row.get('executor_prefix') == 'gmail'), None)
@@ -4963,7 +4983,7 @@ VOICE_REPLY_CONTEXT = (
     'This reply will be spoken aloud. Start with the answer and use natural, conversational sentences. '
     'Keep ordinary replies focused on the user’s request without a recurring introduction. '
     'For a simple question, prefer one to three short sentences. Avoid Markdown headings, tables, '
-    'long lists, raw URLs and reading out code; the full text remains available in Chat. '
+    'long lists, decorative emoji, raw URLs and reading out code; the full text remains available in Chat. '
     'For a single-source lookup, use the direct '
     'connected read or web search when it provides enough evidence. Use a browser when the exact '
     'page or current availability needs verification. Avoid redundant lookups and polling. '
@@ -5169,13 +5189,15 @@ async def stream_chat(
             yield {"type": "status", "status": "complete", "content": answer}
             return
 
+    import home_assistant_chat
     selected_bot = bots.load_bots().get(conv.get('bot_id')) if conv.get('bot_id') else None
+    home_setup = home_assistant_chat.setup_question(user_content)
     if (not fitness_read_only and not image_ids and not conv.get('workspace_id')
-            and workspace_id in (_WORKSPACE_UNSET, None, '') and chat_identity.is_question(user_content)
+            and workspace_id in (_WORKSPACE_UNSET, None, '') and (home_setup or chat_identity.is_question(user_content))
             and (not conv.get('bot_id') or serve.coordinator_granted(selected_bot or {}))):
         if selected_bot:
             try:
-                resolve_bot_for_user(user, conv['bot_id'])
+                selected_bot = resolve_bot_for_user(user, conv['bot_id'])
             except (BotUnavailable, BotRegistryError) as exc:
                 raise ChatUnavailable(str(exc)) from exc
         if cancel_event is not None and cancel_event.is_set():
@@ -5188,7 +5210,8 @@ async def stream_chat(
             anchor = _append_message(user, conv, 'user', user_content, identity=turn_user_identity)
             if anchor['content'] != user_content:
                 raise ChatUnavailable('This request ID already belongs to another message.')
-            reply = _append_message(user, conv, 'assistant', chat_identity.INTRODUCTION,
+            answer = home_assistant_chat.setup_reply(user, selected_bot) if home_setup else chat_identity.INTRODUCTION
+            reply = _append_message(user, conv, 'assistant', answer,
                                     identity=turn_assistant_identity)
             _write(user, conv)
         yield {'type': 'conversation', 'conversation_id': conversation_id}
@@ -5222,7 +5245,6 @@ async def stream_chat(
                     cancel_event, workspace_id):
                 yield frame
             return
-    import home_assistant_chat
     if not fitness_read_only and not image_ids and home_assistant_chat.requested(user, user_content):
         async for frame in home_assistant_chat.stream(
                 sys.modules[__name__], user, conv, user_content, request_id, cancel_event, workspace_id):
@@ -7164,10 +7186,13 @@ async def stream_chat(
                 final_text = view['detail']
             except Exception:
                 final_text = 'Email review is unavailable. No email was approved or sent by this chat request.'
-        recovered_email = False
-        if outcome is _SENTINEL and not final_text and coordinator_ctx is not None:
-            final_text = _unfinished_coordinator_email(user, conversation_id, bot_binding, turn_anchor['id'])
-            recovered_email = bool(final_text)
+        recovered_work = False
+        if (outcome is _SENTINEL and coordinator_ctx is not None and not email_draft_id
+                and (not final_text or (unfinished_notice and final_text == unfinished_notice))):
+            status = _unfinished_coordinator_work(user, conversation_id, bot_binding, turn_anchor['id'])
+            if status:
+                final_text = status
+                recovered_work = True
 
         # Persistence: only a successfully-completed turn persists an assistant
         # message. Failed and cancelled streams are never recorded as a completed
@@ -7176,7 +7201,7 @@ async def stream_chat(
             # Finalization is idempotent under the turn identity: a repeated
             # final event / retried turn cannot append the answer twice.
             conv_now = get_conversation(user, conversation_id) or conv
-            if coordinator_ctx is not None and engine_session is not None and not (recovered_email or unfinished_notice):
+            if coordinator_ctx is not None and engine_session is not None and not (recovered_work or unfinished_notice):
                 _consume_coordinator_results(user, conversation_id, engine_session,
                                              conv_now, turn_anchor)
             assistant = _append_message(user, conv_now, "assistant", final_text,

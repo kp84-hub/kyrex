@@ -81,6 +81,47 @@ class SwitchTransport:
         return Response()
 
 
+@pytest.mark.parametrize('text', [
+    'Um, whatever happened to our home assistant integration?',
+    'We have any home integrate home assistant integration in your code.',
+    'Is Home Assistant connected?',
+    'Does Kyrex support Home Assistant?',
+])
+def test_setup_questions_answer_locally_without_dispatch(pilot, monkeypatch, text):
+    monkeypatch.delenv(ha.ENV_PREFIX + 'BOT')
+    monkeypatch.delenv(ha.ENV_PREFIX + 'TOKEN')
+    monkeypatch.setattr(ha.requests, 'Session', lambda: pytest.fail('Unexpected network access'))
+
+    async def ask():
+        return [frame async for frame in chat_service.stream_chat(
+            'alice', pilot.conv, text, request_id='setup', voice_reply=True)]
+
+    result = asyncio.run(ask())[-1]
+    assert result['status'] == 'complete'
+    assert 'Kyrex bot ID and Home Assistant access token' in result['content']
+    assert asyncio.run(ask())[-1] == result
+    messages = chat_service.get_conversation('alice', pilot.conv)['messages']
+    assert [m['content'] for m in messages] == [text, result['content']]
+    assert not pilot.store.list_tasks()
+
+
+def test_summary_discloses_only_authorized_switch_and_no_live_state(pilot, monkeypatch):
+    import home_assistant_chat
+    for text in ('Turn on the desk lamp', 'Is the desk lamp on?', 'Is Home Assistant connected and turn it on?',
+                 'Text Bob: Do we have Home Assistant?', 'Add Home Assistant integration to your code'):
+        assert not home_assistant_chat.setup_question(text)
+    answer = ha.setup_summary('alice', pilot.chief)
+    assert 'Desk Lamp' in answer and 'haven’t checked connectivity' in answer
+    assert all(pilot.values[key] not in answer for key in ('TOKEN', 'ENTITY', 'PROXY', 'URL'))
+    assert 'Desk Lamp' not in ha.setup_summary('bob', dict(pilot.chief, owner='bob'))
+    assert 'Desk Lamp' not in ha.setup_summary('alice', dict(pilot.chief, id='other'))
+    assert 'Desk Lamp' not in ha.setup_summary('alice', dict(pilot.chief, owner='bob'))
+    pilot.chief['policy']['home:switch'] = 'deny'
+    assert 'state checks only' in ha.setup_summary('alice', pilot.chief)
+    pilot.chief['policy']['home:read'] = 'deny'
+    assert 'Desk Lamp' not in ha.setup_summary('alice', pilot.chief)
+
+
 def test_chat_controls_and_verifies_one_switch_with_normal_worker(pilot, monkeypatch):
     transport = SwitchTransport(pilot)
     monkeypatch.setattr(ha.requests, 'Session', lambda: transport)

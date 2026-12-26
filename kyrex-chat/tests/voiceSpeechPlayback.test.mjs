@@ -112,7 +112,7 @@ test('voice reads the final result without waiting for the connection to close',
   let cancelled = false;
   const body = new ReadableStream({
     start(controller) {
-      controller.enqueue(new TextEncoder().encode('data: {"type":"done","content":"Tomorrow is clear."}\n\n'));
+      controller.enqueue(new TextEncoder().encode('data: {"type":"done","content":"Tomorrow is clear. 🙂"}\n\n'));
     },
     cancel() { cancelled = true; },
   });
@@ -191,6 +191,13 @@ test('a stopped lookahead cannot play or leave an unhandled rejection', async ()
   f.rejectAudio(); await new Promise(resolve => setTimeout(resolve, 5));
   assert.equal(f.played.length, 1); assert.equal(f.parts.length, 2);
   assert.deepEqual(f.errors, []); assert.equal(f.client.phase, 'stopped');
+});
+
+test('spoken replies omit decorative emoji while review content stays intact', () => {
+  assert.equal(spokenText('Hi 👋🏽, Keith! 👩‍💻 🇺🇸'), 'Hi, Keith!');
+  assert.equal(spokenText('8:30 AM · $12.50 ❤️'), '8:30 AM · $12.50');
+  assert.equal(spokenText('🙂'), 'Open your voice chat to review the result.');
+  assert.equal(spokenText('Send “Hi 🙂” to Sam?', true), 'Send “Hi 🙂” to Sam?');
 });
 
 test('speech formatting separates lists and labelled table values without changing facts', () => {

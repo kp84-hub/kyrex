@@ -24,7 +24,7 @@ export async function voiceReply(response, onApproval = () => {}, onProgress = (
           if (event.voice_approval === true) onApproval();
           // Begin preparing audio once the server has sent its terminal result.
           void reader.cancel().catch(() => {});
-          return spokenText(event.content);
+          return spokenText(event.content, event.voice_approval === true);
         }
         if (event.type === 'error') throw new Error('The request may be saved in voice chat. Open it before repeating the command.');
         if (event.type === 'cancelled') throw new Error('The voice request was interrupted. Check its status in voice chat.');
