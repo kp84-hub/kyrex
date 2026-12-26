@@ -38,11 +38,12 @@ class Connection:
     base: str
     proxy: str
     token: str = field(repr=False)
+    read_only: bool = False
 
     @property
     def revision(self):
         data = json.dumps([self.owner, self.bot_id, self.label, self.entity, self.base, self.proxy,
-                           hashlib.sha256(self.token.encode()).hexdigest()])
+                           hashlib.sha256(self.token.encode()).hexdigest(), self.read_only])
         return hashlib.sha256(data.encode()).hexdigest()
 
 
@@ -68,6 +69,9 @@ def _connection(owner):
         os.environ.get(ENV_PREFIX + key, '').strip()
         for key in ('BOT', 'ENTITY', 'URL', 'PROXY', 'TOKEN')
     )
+    mode = os.environ.get(ENV_PREFIX + 'MODE', 'control').strip().lower()
+    if mode not in ('read_only', 'control'):
+        raise HomeAssistantError('Set Home Assistant mode to read_only or control in Railway.')
     try:
         host, port = _origin(base)
         proxy_host, proxy_port = _origin(proxy)
@@ -78,7 +82,7 @@ def _connection(owner):
             raise ValueError
     except ValueError:
         raise HomeAssistantError('Check the private Home Assistant connection settings in Railway.') from None
-    return Connection(owner, bot_id, label, entity, base.rstrip('/'), proxy.rstrip('/'), token)
+    return Connection(owner, bot_id, label, entity, base.rstrip('/'), proxy.rstrip('/'), token, mode == 'read_only')
 
 
 def requested(text, label):
@@ -87,6 +91,8 @@ def requested(text, label):
         return None
     text = ' '.join(text.split()).rstrip('.!?').casefold()
     text = re.sub(r'^(?:(?:hey )?kyrex[, ]+)?(?:(?:can|could|would) you )?(?:please )?', '', text)
+    if re.fullmatch(r'test (?:my |our |the )?(?:home assistant|homeclaw)(?: connection)?', text):
+        return 'read'
     name = r'(?:the )?' + re.escape(' '.join(label.casefold().split()))
     for state in ('on', 'off'):
         if re.fullmatch(rf'(?:turn|switch) (?:{state} {name}|{name} {state})(?: please)?', text):
@@ -102,6 +108,8 @@ def _authorize(connection, bot, operation):
     if ((bot.get('owner'), bot.get('id')) != (connection.owner, connection.bot_id)
             or not bots.is_running(bot) or not coordinator_granted(bot)):
         raise HomeAssistantError('Use the running Overwatcher connected to this Home Assistant switch.')
+    if connection.read_only and operation != 'read':
+        raise HomeAssistantError('Home Assistant is in read-only mode. Switch changes are disabled.')
     # The operator's exact owner/Bot/switch configuration supplies the grant.
     # An explicit Bot policy can deny or raise the tier for either operation.
     operations = ('home:read',) if operation == 'read' else ('home:read', 'home:switch')
@@ -118,6 +126,9 @@ def setup_summary(owner, bot):
         return support + ' Open your own Kyrex conversation to check setup.'
     if owner != os.environ.get(ENV_PREFIX + 'OWNER', '').strip():
         return support + ' It isn’t configured for this account.'
+    bound_bot = os.environ.get(ENV_PREFIX + 'BOT', '').strip()
+    if bound_bot and bot.get('id') != bound_bot:
+        return support + ' Open the Kyrex conversation linked to Home Assistant.'
     fields = {'BOT': 'Kyrex bot ID', 'TOKEN': 'Home Assistant access token',
               'ENTITY': 'switch entity', 'SWITCH_NAME': 'switch name',
               'URL': 'server address', 'PROXY': 'private proxy'}
@@ -125,7 +136,9 @@ def setup_summary(owner, bot):
     if missing:
         names = ', '.join(missing[:-1]) + ' and ' + missing[-1] if len(missing) > 1 else missing[0]
         return (support + ' Setup is incomplete. The server needs the ' + names
-                + '. Configure these privately in Railway.')
+                + '. Configure these privately in Railway. Start in read-only mode. '
+                'Verify the new server’s Tailscale address and switch in Home Assistant. '
+                'Keep the token out of Chat.')
     try:
         connection = _connection(owner)
         _authorize(connection, bot, 'read')
@@ -135,9 +148,10 @@ def setup_summary(owner, bot):
         _authorize(connection, bot, 'on')
         access = 'I can check it and request on or off changes.'
     except HomeAssistantError:
-        access = 'The current policy allows state checks only.'
+        access = ('Read-only mode allows state checks only.' if connection.read_only
+                  else 'The current policy allows state checks only.')
     return (f'Home Assistant is configured for {connection.label}. {access} '
-            f'I haven’t checked connectivity. Ask “Is {connection.label} on?” to test it.')
+            f'I haven’t checked connectivity. Say “Test Home Assistant” for a read-only check.')
 
 
 def submit(owner, bot, conversation, text, turn, store):
@@ -178,7 +192,7 @@ def _state(session, connection):
             if response.status_code == 404:
                 raise HomeAssistantError('Home Assistant could not find the configured switch. Check its entity ID.')
             if response.status_code != 200:
-                return None
+                raise HomeAssistantError('Unexpected server response. Check the private proxy and Home Assistant address.')
             body = bytearray()
             deadline = time.monotonic() + 3
             for chunk in response.iter_content(chunk_size=4096):
@@ -188,10 +202,16 @@ def _state(session, connection):
         value = json.loads(body)
     except HomeAssistantError:
         raise
-    except (requests.RequestException, ValueError):
+    except requests.Timeout:
+        raise HomeAssistantError('Home Assistant timed out. Check gateway power and the Tailscale route.') from None
+    except requests.RequestException:
+        raise HomeAssistantError('Could not reach Home Assistant. Check the private proxy, Tailscale and server port.') from None
+    except (ValueError, RecursionError):
         return None
     if isinstance(value, dict) and value.get('entity_id') == connection.entity:
         state = value.get('state')
+        if state in ('unknown', 'unavailable'):
+            raise HomeAssistantError('Home Assistant responded, but the switch has no current state. Check it in the dashboard.')
         return state if state in ('on', 'off') else None
     return None
 

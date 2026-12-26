@@ -88,6 +88,9 @@ class SwitchTransport:
     'Why isn’t our Home Assistant integration working?',
     'What can Kyrex do with Home Assistant?',
     'Does Kyrex support Home Assistant?',
+    'Is Kyrex ready for HomeClaw?',
+    'What do we need for Home Assistant?',
+    'Check HomeClaw prerequisites',
 ])
 def test_setup_questions_answer_locally_without_dispatch(pilot, monkeypatch, text):
     monkeypatch.delenv(ha.ENV_PREFIX + 'BOT')
@@ -153,6 +156,7 @@ def test_chat_controls_and_verifies_one_switch_with_normal_worker(pilot, monkeyp
 @pytest.mark.parametrize('text', [
     'Do not turn on the desk lamp.', 'Turn on the desk lamp and email me.',
     'Turn off the garage heater.', 'Toggle the desk lamp.',
+    'Test Home Assistant and turn the desk lamp on.', 'Do not test HomeClaw.',
     'How do I turn off the desk lamp?', 'Turn off the desk lamp at 8.',
 ])
 def test_only_explicit_single_switch_commands_route(text):
@@ -226,3 +230,55 @@ def test_timed_out_action_is_never_retried_and_requires_a_state_read(pilot, monk
         assert result['status'] == 'done' and 'confirms' in result['result']['final_response']
     else:
         assert result['status'] == 'failed' and 'could not verify' in result['result']['errors'][0]
+
+
+def test_read_only_commissioning(pilot, monkeypatch):
+    monkeypatch.setenv(ha.ENV_PREFIX + 'MODE', 'read_only')
+    transport = SwitchTransport(pilot)
+    monkeypatch.setattr(ha.requests, 'Session', lambda: transport)
+    assert 'Read-only mode' in ha.setup_summary('alice', pilot.chief)
+    with pytest.raises(ha.HomeAssistantError, match='read-only'):
+        ha.submit('alice', pilot.chief, pilot.conv, 'Turn on the desk lamp', 'write', pilot.store)
+
+    async def ask():
+        return [frame async for frame in chat_service.stream_chat(
+            'alice', pilot.conv, 'Test Home Assistant', request_id='probe', voice_reply=True)]
+
+    worker = task_store.TaskWorker(pilot.store, worker_id='probe', idle_sleep=0.01)
+    worker.start()
+    try:
+        assert asyncio.run(ask())[-1]['content'] == 'Home Assistant reports Desk Lamp is off.'
+    finally:
+        worker.stop()
+    assert transport.calls == ['GET']
+    assert ha.requested('Hey Kyrex, test my HomeClaw connection.', 'Desk Lamp') == 'read'
+
+
+def test_mode_change_invalidates_pending_write(pilot, monkeypatch):
+    task = ha.submit('alice', pilot.chief, pilot.conv, 'Turn on the desk lamp', 'turn', pilot.store)
+    monkeypatch.setenv(ha.ENV_PREFIX + 'MODE', 'read_only')
+    monkeypatch.setattr(ha.requests, 'Session', lambda: pytest.fail('Stale task reached the network'))
+    assert task_store.TaskWorker(pilot.store, worker_id='test').claim_and_execute_once()
+    assert 'connection changed' in pilot.store.get(task)['result']['errors'][0]
+    monkeypatch.setenv(ha.ENV_PREFIX + 'MODE', 'typo')
+    with pytest.raises(ha.HomeAssistantError, match='mode'):
+        ha.submit('alice', pilot.chief, pilot.conv, 'Turn on the desk lamp', 'bad', pilot.store)
+
+
+@pytest.mark.parametrize('response, hint', [
+    (Response(status=401), 'token'), (Response(status=404), 'entity ID'),
+    (Response(status=502), 'proxy'), (Response('unavailable'), 'dashboard'),
+    (requests.Timeout, 'timed out'), (requests.ConnectionError, 'Tailscale'),
+])
+def test_probe_diagnostics_are_redacted(pilot, monkeypatch, response, hint):
+    class FailedProbe(SwitchTransport):
+        def request(self, method, *args, **kwargs):
+            assert method == 'GET'
+            if isinstance(response, type):
+                raise response(self.values['TOKEN'])
+            return response
+
+    monkeypatch.setattr(ha.requests, 'Session', lambda: FailedProbe(pilot))
+    with pytest.raises(ha.HomeAssistantError, match=hint) as error:
+        ha._execute(ha._connection('alice'), 'read', lambda: pytest.fail('Unexpected write'))
+    assert all(pilot.values[key] not in str(error.value) for key in ('TOKEN', 'URL', 'PROXY', 'ENTITY'))
