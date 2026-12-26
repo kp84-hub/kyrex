@@ -84,7 +84,7 @@ def test_voice_delivers_progress_and_only_the_speakable_final_reply(client, monk
         yield {'type': 'progress', 'payload': {'stage': 'Searching the web…'}}
         yield {'type': 'delta', 'content': marker}
         yield {'type': 'status', 'status': 'complete',
-               'content': f'{answer} {escaped_marker} {escaped_marker} {marker[:-1]}'}
+               'content': f'{answer} 🙂 {escaped_marker} {escaped_marker} {marker[:-1]}'}
 
     monkeypatch.setattr(chat_service, 'stream_chat', stream)
     response = client.post('/api/voice/chat', headers=claim(client, browser()), json={
@@ -95,6 +95,12 @@ def test_voice_delivers_progress_and_only_the_speakable_final_reply(client, monk
     assert [frame['type'] for frame in frames] == ['progress', 'done']
     assert frames[0]['payload'] == {'stage': 'Searching the web…'}
     assert frames[1]['content'] == answer
+
+
+def test_spoken_reply_skips_joined_emoji_without_losing_numbers():
+    assert api._spoken_reply('Hi 👋🏽, Keith! 👩‍💻 🇺🇸') == 'Hi, Keith!'
+    assert api._spoken_reply('8:30 AM · $12.50 ❤️') == '8:30 AM · $12.50'
+    assert api._spoken_reply('🙂') == 'The reply is in your chat.'
 
 
 def test_voice_reads_and_approves_only_the_presented_calendar_review(client, monkeypatch, tmp_path):

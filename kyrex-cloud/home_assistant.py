@@ -111,6 +111,35 @@ def _authorize(connection, bot, operation):
             raise HomeAssistantError('This Bot’s policy blocks direct Home Assistant control.')
 
 
+def setup_summary(owner, bot):
+    """Describe local configuration only. Never probe a device or disclose credentials."""
+    support = 'Kyrex supports one Home Assistant switch.'
+    if not owner or not bot or bot.get('owner') != owner:
+        return support + ' Open your own Kyrex conversation to check setup.'
+    if owner != os.environ.get(ENV_PREFIX + 'OWNER', '').strip():
+        return support + ' It isn’t configured for this account.'
+    fields = {'BOT': 'Kyrex bot ID', 'TOKEN': 'Home Assistant access token',
+              'ENTITY': 'switch entity', 'SWITCH_NAME': 'switch name',
+              'URL': 'server address', 'PROXY': 'private proxy'}
+    missing = [label for key, label in fields.items() if not os.environ.get(ENV_PREFIX + key, '').strip()]
+    if missing:
+        names = ', '.join(missing[:-1]) + ' and ' + missing[-1] if len(missing) > 1 else missing[0]
+        return (support + ' Setup is incomplete. The server needs the ' + names
+                + '. Configure these privately in Railway.')
+    try:
+        connection = _connection(owner)
+        _authorize(connection, bot, 'read')
+    except HomeAssistantError as exc:
+        return support + ' ' + str(exc)
+    try:
+        _authorize(connection, bot, 'on')
+        access = 'I can check it and request on or off changes.'
+    except HomeAssistantError:
+        access = 'The current policy allows state checks only.'
+    return (f'Home Assistant is configured for {connection.label}. {access} '
+            f'I haven’t checked connectivity. Ask “Is {connection.label} on?” to test it.')
+
+
 def submit(owner, bot, conversation, text, turn, store):
     label = owner_label(owner)
     operation = requested(text, label)

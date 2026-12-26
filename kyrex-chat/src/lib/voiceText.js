@@ -14,10 +14,15 @@ const inline = text => text
 const cells = line => line.trim().replace(/^\|/, '').replace(/\|$/, '')
   .split(/(?<!\\)\|/).map(cell => inline(cell.replace(/\\\|/g, '|')));
 
-export function spokenText(raw = '') {
+// Late delegated results can arrive directly from Chat without passing
+// through the voice endpoint. Keep exact review wording for approvals.
+const emoji = /(?:\p{Emoji_Presentation}|\p{Extended_Pictographic}\uFE0F|\u2764)(?:[\uFE0E\uFE0F]|\p{Emoji_Modifier}|[\u{E0020}-\u{E007F}])*(?:\u200D\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?)*|(?<=[0-9#*])\uFE0F?\u20E3/gu;
+
+export function spokenText(raw = '', review = false) {
   // Bound formatting work before processing model output. Truncated code stays
   // hidden, including an opening fence with no closing fence in this window.
-  const source = String(raw).slice(0, 12000);
+  const original = String(raw).slice(0, 12000);
+  const source = review ? original : original.replace(emoji, ' ').replace(/ +([,.!?])/g, '$1');
   const lines = source.replace(/```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)/g,
     '\nCode details are in your voice chat.\n').split(/\r?\n/);
   const out = [];
@@ -38,7 +43,7 @@ export function spokenText(raw = '') {
     if (value) out.push(structured ? finish(value) : value);
   }
   let value = out.join(' ').replace(/\s+/g, ' ').trim();
-  if (value.length > 1600 || source.length < String(raw).length) {
+  if (value.length > 1600 || original.length < String(raw).length) {
     let prefix = value.slice(0, 1600);
     if (/[\uD800-\uDBFF]$/.test(prefix)) prefix = prefix.slice(0, -1);
     const boundaries = sentenceEnds(prefix);

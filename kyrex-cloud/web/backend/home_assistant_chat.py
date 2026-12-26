@@ -1,9 +1,38 @@
 """Submit one explicit Chat request through the existing durable worker."""
 
 import contextlib
+import re
 import uuid
 
 import home_assistant
+
+
+# Match setup questions only. Actual device requests must still pass the
+# explicit switch grammar and all of the normal worker checks.
+_SUBJECT = r'(?:(?:our|my|the|a|an|any) )?home assistant(?: (?:connection|integration|support|setup))?'
+_SETUP = re.compile(
+    r'(?:(?:um+|uh+|hey kyrex|kyrex)[, ]+)*'
+    r'(?:(?:what(?:ever)? happened to|what about|what is the status of|'
+    r"what(?: is|[’']s) going on with|check the status of) " + _SUBJECT +
+    r'|(?:do (?:we|you) |does kyrex |we |you )(?:(?:still )?have|support) '
+    r'(?:(?:any |a |an )?home (?:integrate|integration|assistant) )?' + _SUBJECT + r'(?: in (?:your|the) code)?'
+    r'|is ' + _SUBJECT + r' (?:still )?(?:connected|set up|configured|available|working|enabled|supported|in your code)'
+    r'|(?:can (?:you|kyrex)|do you) (?:use|connect to|control|integrate with) home assistant'
+    r"|why (?:isn['’]t " + _SUBJECT + r' |is ' + _SUBJECT + r' not )(?:working|connected|available)'
+    r'|how (?:do i|can i|do we) (?:connect|set up|enable) ' + _SUBJECT +
+    r'|what can (?:you|kyrex) do with ' + _SUBJECT +
+    r'|home assistant (?:integration )?status)'
+)
+
+
+def setup_question(text):
+    if not isinstance(text, str) or len(text) > 240 or '\n' in text or '\r' in text:
+        return False
+    return bool(_SETUP.fullmatch(' '.join(text.casefold().split()).rstrip('.!?')))
+
+
+def setup_reply(owner, bot):
+    return home_assistant.setup_summary(owner, bot)
 
 
 def requested(owner, text):
