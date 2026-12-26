@@ -1,4 +1,5 @@
 """Durable, isolated final synthesis with real SQLite tasks and outbox recovery."""
+import asyncio
 import copy
 import json
 from types import SimpleNamespace
@@ -23,7 +24,7 @@ def journey(tmp_path):
     conv = dict(conversation_id='c1', bot_id='chief', messages=[anchor])
     task_text = json.dumps({'actions': [{'action': 'navigate', 'url': 'https://example.com/events'}, {'action': 'read'}]})
     did = tasks.create_delegation(owner='alice', coordinator_bot_id='chief', target_bot_id='browser',
-        task_text=task_text, parent_conversation_id='c1', executor_prefix='browser')
+        task_text=task_text, parent_conversation_id='c1', parent_task_id='u1', executor_prefix='browser')
     tid = tasks.submit('browser', task_text, executor_prefix='browser', bot_id='browser',
         chat_id='alice', parent_delegation_id=did, conversation_id='c1')
     tasks.set_delegation_status(did, 'queued', task_id=tid)
@@ -302,3 +303,56 @@ def test_calendar_failure_reaches_coordinator_without_provider(journey, monkeypa
     assert 'private value' not in shown['coordinator_reply']
     assert shown['report_conversation_id'] == 'report'
     assert not j.calls
+
+
+def recover(j):
+    return asyncio.run(completion.recover_browser_answer(
+        j.chat, 'alice', 'c1', j.bot, j.anchor, asyncio.Event()))
+
+
+def test_finished_browser_read_recovers_without_replaying(journey):
+    j = journey
+    j.anchor['content'] = 'Look up the farm website and see what kind of flowers they sell.'
+    finish(j)
+    assert recover(j) == j.state['response']['content']
+    assert len(j.calls) == 1 and j.calls[0]['tools'] is None
+    body = json.loads(j.calls[0]['messages'][-1]['content'])
+    assert body['original_request'] == j.anchor['content']
+    assert 'Local festival' in body['research_evidence'][0]['evidence']
+    assert 'PRIVATE' not in str(body)
+    assert len(j.tasks.list_tasks()) == 1
+
+
+def test_recovery_registers_once_even_if_browser_finishes_during_insert(journey, monkeypatch):
+    j = journey
+    fresh = completion.CompletionStore(j.outbox.path.parent / 'race.sqlite3')
+    def outbox():
+        finish(j)
+        return fresh
+    monkeypatch.setattr(completion, 'default_store', outbox)
+    assert 'still gathering' in recover(j)
+    assert not j.calls and len(fresh.waiting()) == 1
+    completion.process_once(j.chat, fresh)
+    completion.process_once(j.chat, fresh)
+    assert len(j.calls) == 1 and len(fresh.answers('alice', 'c1')) == 1
+
+
+def test_recovery_ignores_other_turns_and_mixed_work(journey):
+    j = journey
+    finish(j)
+    assert not asyncio.run(completion.recover_browser_answer(
+        j.chat, 'alice', 'c1', j.bot, dict(j.anchor, id='u2'), asyncio.Event()))
+    j.tasks.create_delegation(owner='alice', coordinator_bot_id='chief', target_bot_id='calendar',
+        task_text='write', parent_conversation_id='c1', parent_task_id='u1', executor_prefix='calendar')
+    assert not recover(j)
+    assert not j.calls
+
+
+def test_recovery_does_not_publish_superseded_or_failed_synthesis(journey):
+    j = journey
+    finish(j)
+    j.state['response'] = {'error': 'private failure'}
+    assert 'Research activity' in recover(j)
+    j.state['response'] = {'content': 'Old answer'}
+    j.state['after'] = lambda: j.conv['messages'].append(dict(j.anchor, id='u2'))
+    assert not recover(j)

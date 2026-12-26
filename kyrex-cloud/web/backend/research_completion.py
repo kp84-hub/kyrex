@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import json
+import logging
 import re
 from pathlib import Path
 import sqlite3
@@ -620,6 +621,51 @@ def stop():
     _stop.set()
     if _thread:
         _thread.join(timeout=2)
+
+
+async def recover_browser_answer(chat, owner, conversation, bot, anchor, cancel):
+    """Use only this turn's durable, read-only browser results. Never restart tools."""
+    from calendar_windows import CALENDAR_TZ
+
+    store = chat._task_store()
+    records = store.list_delegations(owner=owner, coordinator_bot_id=bot['id'],
+        parent_conversation_id=conversation, parent_task_id=anchor['id'], limit=26)
+    if not records or len(records) > 25 or cancel.is_set():
+        return ''
+    ids = []
+    for rec in records:
+        if not rec.get('task_id') or rec.get('executor_prefix') != 'browser':
+            return ''
+        task = store.get(rec['task_id']) or {}
+        if (rec.get('parent_task_id') != anchor['id'] or rec.get('owner') != owner
+                or rec.get('parent_conversation_id') != conversation
+                or rec.get('coordinator_bot_id') != bot['id']
+                or not browser_reply_task(chat, rec, task)
+                or task.get('status') not in {'queued', 'running', 'done', 'failed'}):
+            return ''
+        ids.append(rec['delegation_id'])
+
+    day = datetime.fromisoformat(anchor['created_at']).astimezone(CALENDAR_TZ).date().isoformat()
+    row = dict(owner=owner, conversation=conversation, bot=bot['id'], user_message=anchor['id'],
+               request=anchor['content'], delegations=json.dumps(ids), local_date=day,
+               model=bot.get('model') or '', profile=bot.get('provider_profile_id') or '',
+               id=uuid.uuid4().hex)
+    live = current_bot(chat, row)
+    if not live:
+        return ''
+    evidence = completed_evidence(chat, row)
+    if evidence is None:
+        # Register even if the last task finishes between the read and insert.
+        default_store().register(owner, conversation, live, anchor, ids, day)
+        return 'I’m still gathering the research. I’ll post the answer here when it’s ready.'
+    if all(item['status'] == 'failed' for item in evidence):
+        return 'The browser lookup failed. ' + evidence[0]['evidence']
+    try:
+        answer = await synthesize(chat, row, live, evidence, cancel=cancel)
+    except Exception:
+        logging.getLogger(__name__).warning('chat_recovery stage=browser_summary outcome=failed')
+        return 'The browser finished, but I couldn’t summarize the findings. Open Research activity to review them.'
+    return answer if not cancel.is_set() and current_bot(chat, row) else ''
 
 
 def register_pending(chat, owner, conversation, session, anchor_id):

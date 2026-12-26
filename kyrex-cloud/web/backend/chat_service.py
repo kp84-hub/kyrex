@@ -53,6 +53,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import logging
 import os
 import queue as _queue
 import re
@@ -6393,6 +6394,8 @@ async def stream_chat(
     # request carrying the same request_id (or a replayed turn) is a no-op.
     turn_anchor = _append_message(user, conv, "user", user_content,
                                   identity=turn_user_identity)
+    if coordinator_ctx is not None:
+        coordinator_ctx['parent_task_id'] = turn_anchor['id']
     if followup_turn is not None:
         followup_turn['message_id'] = turn_anchor['id']
     _write(user, conv)
@@ -7193,12 +7196,35 @@ async def stream_chat(
             except Exception:
                 final_text = 'Email review is unavailable. No email was approved or sent by this chat request.'
         recovered_work = False
+        research_handled = False
         if (outcome is _SENTINEL and coordinator_ctx is not None and not email_draft_id
                 and (not final_text or (unfinished_notice and final_text == unfinished_notice))):
-            status = _unfinished_coordinator_work(user, conversation_id, bot_binding, turn_anchor['id'])
+            status = ''
+            if getattr(engine_session, '_browser_research_ids', None):
+                try:
+                    status = await research_completion.recover_browser_answer(
+                        sys.modules[__name__], user, conversation_id, coordinator_ctx['bot'], turn_anchor, cancel)
+                    research_handled = bool(status)
+                except asyncio.CancelledError:
+                    if not cancel.is_set():
+                        raise
+                except Exception:
+                    logging.getLogger(__name__).warning('chat_recovery stage=browser_validation outcome=failed')
+                if cancel.is_set():
+                    yield {'type': 'status', 'status': 'cancelled', 'content': ''}
+                    return
+            if not status:
+                status = _unfinished_coordinator_work(user, conversation_id, bot_binding, turn_anchor['id'])
             if status:
                 final_text = status
                 recovered_work = True
+
+        if unfinished_notice:
+            logging.getLogger(__name__).warning(
+                'chat_turn outcome=%s browser_reads=%d search_calls=%d fallback=%s',
+                engine_session._turn_outcome, len(getattr(engine_session, '_browser_research_ids', ())),
+                getattr(engine_session, '_web_search_calls', 0),
+                'generic' if final_text == unfinished_notice else 'specific')
 
         # Persistence: only a successfully-completed turn persists an assistant
         # message. Failed and cancelled streams are never recorded as a completed
@@ -7218,7 +7244,7 @@ async def stream_chat(
             _write(user, conv_now)
 
         if (outcome is _SENTINEL and coordinator_ctx is not None
-                and engine_session is not None):
+                and engine_session is not None and not research_handled):
             try:
                 research_completion.register_pending(
                     sys.modules[__name__], user, conversation_id, engine_session, turn_anchor["id"])
