@@ -9,7 +9,7 @@ import EmailAccountsConnection from './EmailAccountsConnection.jsx';
 import BrowserConnection from './BrowserConnection.jsx';
 import RemoteMCPConnection from './RemoteMCPConnection.jsx';
 import WebSearchConnection from './WebSearchConnection.jsx';
-import { androidHealthIntent, androidNativeIntent } from '../lib/androidHealth.js';
+import { androidHealthIntent, androidNativeIntent, androidUpdateIntent } from '../lib/androidHealth.js';
 import { reserveConsentWindow, consentUrl, navigateConsentWindow, closeConsentWindow } from '../lib/consentWindow.js';
 import {
   connectOura, pairSamsungHealth, disconnectFitness,
@@ -468,7 +468,13 @@ export default function ConnectionsSettings({ onClose }) {
           <WebSearchConnection />
           <RemoteMCPConnection />
           <VoiceConnection androidIntegrated={androidVoice} />
-          {androidMessages && onAndroid ? <p><a href={androidNativeIntent('licenses')}>Android app licenses and source</a></p> : null}
+          {onAndroid ? (
+            <section className="connections-section" aria-label="Kyrex Chat for Android">
+              <h3 className="connections-section-title">Kyrex Chat for Android</h3>
+              <a className="connection-btn" href={androidUpdateIntent()}>Check for updates</a>
+              <p><a href={androidNativeIntent('licenses')}>Android app licenses and source</a></p>
+            </section>
+          ) : null}
           {hub.available.length ? (
             <section className="connections-section" aria-label={SECTION_AVAILABLE}>
               <h3 className="connections-section-title">{SECTION_AVAILABLE}</h3>

@@ -74,6 +74,13 @@ jobs:
           signer = Path(os.environ['ANDROID_HOME']) / 'build-tools/35.0.0/apksigner'
           result = subprocess.check_output([str(signer), 'verify', '--print-certs', str(folder/'app-debug.apk')], text=True)
           value = re.search(r'Signer #1 certificate SHA-256 digest: ([0-9a-fA-F]{64})', result).group(1).upper()
+          # Public SHA-256 certificate fingerprint from the first retained-key APK (10555).
+          expected = '433A5DD589149D22A2B1CAD81661073908895DC934039A6B105F49C1E85DBEBA'
+          source = Path('kyrex-chat-android/app/src/main/java/com/kyrex/chat/AppUpdates.kt').read_text()
+          if ':'.join(expected[i:i+2] for i in range(0, 64, 2)) not in source:
+              raise SystemExit('In-app certificate must match the release key.')
+          if os.environ.get('KYREX_CHAT_ANDROID_KEYSTORE') and value != expected:
+              raise SystemExit('Kyrex Chat signing key changed. Restore the build 10555 key before publishing.')
           (folder/'signing-fingerprint.txt').write_text(':'.join(value[i:i+2] for i in range(0, 64, 2))+'\n')
           PY
       - uses: actions/upload-artifact@v4
@@ -83,7 +90,9 @@ jobs:
           path: |
             kyrex-chat-android/app/build/reports/
             kyrex-chat-android/app/build/test-results/
-      - uses: actions/upload-artifact@v4
+      - name: Stage only builds signed with the retained key
+        if: steps.key.outputs.retained == 'true'
+        uses: actions/upload-artifact@v4
         with:
           name: Kyrex-Chat-Android-v0.6
           path: |
@@ -157,7 +166,7 @@ jobs:
           asset="Kyrex-$code-$hash.apk"
           mv app-debug.apk "$asset"
           if ! gh release view android-chat >/dev/null 2>&1; then
-            gh release create android-chat --target "$GITHUB_SHA" --title "Kyrex Android updates" --prerelease --notes "Integrated Android test builds. Install the highest numbered APK." "$asset"
+            gh release create android-chat --target "$GITHUB_SHA" --title "Kyrex Android updates" --prerelease --notes "Kyrex Chat for Android. Install the highest numbered APK. Keep existing app data if an update fails." "$asset"
           else
             gh release upload android-chat "$asset" --clobber
           fi

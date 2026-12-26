@@ -18,7 +18,30 @@ class IntegratedMessagesActivity : MainActivity() {
             Toast.makeText(this, "Connect Google Messages first, then link it to Kyrex.", Toast.LENGTH_LONG).show()
             return
         }
-        NativeSetup.start(this, "messages")
+        val runtime = integratedRuntime() ?: return
+        if (runtime.linked()) {
+            NativeSetup.start(this, "messages")
+            return
+        }
+        val generation = runtime.generation()
+        Toast.makeText(this, "Checking recent texts on this phone…", Toast.LENGTH_SHORT).show()
+        runtime.checkLocalTexts { count, stats ->
+            if (isFinishing || isDestroyed || runtime !== integratedRuntime()) return@checkLocalTexts
+            val dialog = android.app.AlertDialog.Builder(this).setNegativeButton("Close", null)
+            if (count == 0) {
+                dialog.setTitle("No texts available yet")
+                    .setMessage("$stats\n\nYour account link is unchanged.")
+            } else {
+                dialog.setTitle("$count texts available")
+                    .setMessage("$stats\n\nThis check stayed on your phone. Continue to review linking Messages to Kyrex Chat. Sending stays off until you enable it separately.")
+                    .setPositiveButton("Continue") { _, _ ->
+                        if (generation == runtime.generation() && runtime.ready() && runtime === integratedRuntime())
+                            NativeSetup.start(this, "messages")
+                        else Toast.makeText(this, "Connection changed. Try again.", Toast.LENGTH_LONG).show()
+                    }
+            }
+            dialog.show()
+        }
     }
     override fun openIntegratedChat() { startActivity(Intent(this, ChatActivity::class.java)); finish() }
     override fun forgetIntegratedConnection() { NativeSetup.cancel(this, "messages"); pending = null }

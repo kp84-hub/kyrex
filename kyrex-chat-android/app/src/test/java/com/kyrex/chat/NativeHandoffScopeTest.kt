@@ -13,6 +13,15 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class NativeHandoffScopeTest {
+    @Test fun updateLinkUsesTheSingleChatPackageAndOnlyTheStartPath() {
+        val context = RuntimeEnvironment.getApplication() as Context
+        assertEquals("com.kyrex.chat", context.packageName)
+        fun resolve(path: String) = context.packageManager.queryIntentActivities(
+            Intent(Intent.ACTION_VIEW, Uri.parse("kyrex-chat://updates/" + path)).setPackage(context.packageName), 0)
+        assertEquals(UpdatesActivity::class.java.name, resolve("start").single().activityInfo.name)
+        assertTrue(resolve("install").isEmpty())
+    }
+
     @Test fun voiceReturnKeepsConversationOnTrustedOriginAndRejectsArbitraryNavigation() {
         val activity = org.robolectric.Robolectric.buildActivity(ChatActivity::class.java).get()
         activity.intent = Intent().setData(Uri.parse("https://foreign.example/"))

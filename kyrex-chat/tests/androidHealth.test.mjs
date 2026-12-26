@@ -75,6 +75,10 @@ await screen.close();
 
 Object.defineProperty(navigator, 'userAgent', { configurable: true, value: 'Android' });
 screen = await render(React.createElement(ConnectionsSettings, {}));
+const updates = screen.div.querySelector('a[href^="intent://updates/start"]');
+assert.equal(updates.textContent, 'Check for updates');
+assert.match(updates.href, /;package=com\.kyrex\.chat;/);
+assert.ok(decodeURIComponent(updates.href).includes('https://github.com/kp84-hub/kyrex/releases/tag/android-chat;end'));
 assert.ok(screen.div.querySelector(`a[href="${androidHealthIntent()}"]`));
 assert.ok(screen.div.querySelector(`a[href="${androidNativeIntent('messages')}"]`));
 assert.ok(screen.div.querySelector(`a[href="${androidNativeIntent('voice')}"]`));

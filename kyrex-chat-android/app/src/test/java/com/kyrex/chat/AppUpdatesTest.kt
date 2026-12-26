@@ -4,6 +4,10 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AppUpdatesTest {
+    @Test fun retainedCertificateIsSha256() {
+        assertTrue(AppUpdates.releaseCertificate.matches(Regex("([A-F0-9]{2}:){31}[A-F0-9]{2}")))
+    }
+
     @Test fun onlyAcceptNewerVersionedApks() {
         val hash = "a".repeat(64)
         val apk = "Kyrex-12-$hash.apk"
