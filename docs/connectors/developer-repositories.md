@@ -16,6 +16,22 @@ preserved. The engine receives freshness metadata instead of Git credentials
 and does not perform a second anonymous fetch. Original workspaces retain their
 existing local workflow; select the connected repository to use this managed path.
 
+For source questions such as “How does routing work?” and “Inspect the
+current code”, Developer Bot opens a temporary read-only copy of the fetched
+base commit. This also works when a feature branch has diverged or a local
+file would block a fast-forward. The copy contains only the fetched revision,
+has no remote, and is removed after the turn. Progress identifies the branch
+and short commit ID. The persistent checkout keeps its own freshness status.
+The copy has shallow history, so use the workspace for branch comparisons.
+
+Ask explicitly about “my staged changes”, “the working tree”, or “this branch”
+to inspect local work. Requests to edit code and explicit branch switches
+continue to use the persistent checkout. If an original GitHub workspace
+cannot fetch, current-source questions get an empty view and instructions to
+read the named branch through the owner's GitHub connection. That reader
+still requires the selected repository and current read grant. Managed
+repository access failures still stop the task.
+
 While the Bot is paused and idle, **Refresh checkout** performs the same check.
 The panel shows local commits ahead or behind the last fetched base. A stale or
 unverified checkout is read-only. From a clean checkout, tell Developer Bot
