@@ -1,4 +1,5 @@
 import os
+import logging
 import json
 import sys
 import time
@@ -201,7 +202,7 @@ def _chat_question(prompt):
     if re.search(r"\b(?:send|book|reserve|schedule|cancel|delete|pay|buy|submit|publish|"
                  r"deploy|install|execute|save|update|edit|commit|merge|approve|delegate)\b", prompt, re.I):
         return False
-    if re.match(r"^(?:(?:can|could|would|will) you\s+)?(?:please\s+)?(?:complete|create|make|generate|run|add|change|start|set|do|post|upload)\b",
+    if re.match(r"^(?:(?:can|could|would|will) you\s+)?(?:please\s+)?(?:complete|create|make|generate|run|add|change|start|set|do(?!\s+you\s+think\b)|post|upload)\b",
                 prompt.strip(), re.I):
         return False
     return True
@@ -1255,6 +1256,11 @@ class PlaneExecute:
             # Record WHY this turn ended. The bridge reads this to decide
             # whether the turn is truly terminal (a real completion) or an
             # incomplete/control exit that must not render as success.
+            if end_reason == 'incomplete' and os.environ.get('KYREX_SURFACE') == 'Kyrex Chat':
+                logging.getLogger(__name__).warning(
+                    'chat_incomplete reason=%s unresolved_calls=%d continuations=%d',
+                    'missing_final_answer' if completion_answer_failed else 'continuation_limit',
+                    unresolved_calls, self._auto_continue_count)
             self.last_turn_outcome = end_reason
             full_text = "\n".join(collected_content)
             full_reasoning = "\n\n---\n\n".join(collected_reasoning)

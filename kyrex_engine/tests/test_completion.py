@@ -915,6 +915,8 @@ def test_tui_round_guidance_is_transient(engine, monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("tool, prompt, answer", [
+    ("web_search", "do you think there’s a wait at the restaurant right now",
+     "The restaurant hasn’t posted a live wait time."),
     ("web_search", "Is there any opencode go llm I can use to make a video",
      "The model list I found does not establish video support."),
     ("query_memory", "My hobbies are working out and light reading",
@@ -945,7 +947,7 @@ def test_chat_read_never_clears_unverified_work(engine, monkeypatch, case):
     text = {"progress": "Let me check.", "claim": "I sent the message."}.get(case, "Here is the result.")
     engine.provider = StubProvider(steps + [_text(text)])
     engine._max_auto_continues = 1
-    _run(engine, "Book my class" if case == "task" else "What did you find?")
+    _run(engine, "Do you think you can book my class?" if case == "task" else "What did you find?")
     assert engine.last_turn_outcome == "incomplete"
 
 
