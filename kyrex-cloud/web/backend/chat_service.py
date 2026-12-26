@@ -4454,10 +4454,16 @@ def _unfinished_coordinator_work(user, conversation_id, bot_id, turn_id):
                 return ''
             task = store.get(row['task_id']) or {}
             if (task.get('chat_id'), task.get('bot_id'), task.get('parent_delegation_id'),
-                    task.get('executor_prefix'), task.get('conversation_id')) != (
-                    user, row['target_bot_id'], row['delegation_id'], row['executor_prefix'],
-                    row.get('target_conversation_id') or conversation_id):
+                    task.get('executor_prefix')) != (
+                    user, row['target_bot_id'], row['delegation_id'], row['executor_prefix']):
                 return ''
+            # Developer, vision and fitness work can live in the specialist's
+            # own thread. Validate that binding before surfacing even status.
+            target_id = task.get('conversation_id')
+            if target_id != conversation_id:
+                target = get_conversation(user, target_id) if target_id else None
+                if not target or target.get('bot_id') != row['target_bot_id'] or target.get('workspace_id'):
+                    return ''
             return {
                 'queued': 'The delegated task is queued. You can follow it here.',
                 'running': 'The delegated task is still running. You can follow it here.',

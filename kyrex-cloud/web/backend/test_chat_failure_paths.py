@@ -294,6 +294,13 @@ def test_incomplete_answer_uses_only_current_verified_delegation(monkeypatch):
     assert not recover('alice', 'chat', 'chief', 'old')
     task['status'] = 'awaiting_approval'
     assert 'waiting for your approval' in recover('alice', 'chat', 'chief', 'turn')
+    task['conversation_id'] = 'specialist'
+    monkeypatch.setattr(chat_service, 'get_conversation', lambda user, cid:
+                        {'bot_id': 'calendar'} if (user, cid) == ('alice', 'specialist') else None)
+    assert 'waiting for your approval' in recover('alice', 'chat', 'chief', 'turn')
+    task['conversation_id'] = 'unrelated'
+    assert not recover('alice', 'chat', 'chief', 'turn')
+    task['conversation_id'] = 'chat'
     task['parent_delegation_id'] = 'unrelated'
     assert not recover('alice', 'chat', 'chief', 'turn')
 

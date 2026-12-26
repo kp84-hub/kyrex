@@ -18,6 +18,9 @@ _SETUP = re.compile(
     r'(?:(?:any |a |an )?home (?:integrate|integration|assistant) )?' + _SUBJECT + r'(?: in (?:your|the) code)?'
     r'|is ' + _SUBJECT + r' (?:still )?(?:connected|set up|configured|available|working|enabled|supported|in your code)'
     r'|(?:can (?:you|kyrex)|do you) (?:use|connect to|control|integrate with) home assistant'
+    r"|why (?:isn['’]t " + _SUBJECT + r' |is ' + _SUBJECT + r' not )(?:working|connected|available)'
+    r'|how (?:do i|can i|do we) (?:connect|set up|enable) ' + _SUBJECT +
+    r'|what can (?:you|kyrex) do with ' + _SUBJECT +
     r'|home assistant (?:integration )?status)'
 )
 

@@ -85,6 +85,8 @@ class SwitchTransport:
     'Um, whatever happened to our home assistant integration?',
     'We have any home integrate home assistant integration in your code.',
     'Is Home Assistant connected?',
+    'Why isn’t our Home Assistant integration working?',
+    'What can Kyrex do with Home Assistant?',
     'Does Kyrex support Home Assistant?',
 ])
 def test_setup_questions_answer_locally_without_dispatch(pilot, monkeypatch, text):
