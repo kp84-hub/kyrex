@@ -17,7 +17,7 @@ server-wide provider environment variables do not satisfy first-run readiness.
    included allowance applies. Redirects are refused; responses, timeouts and
    repeated tests are bounded. Failures do not replay requests or expose keys
    or provider debug bodies.
-4. Click **Create Overwatcher and open Chat**. A successful test is bound to that
+4. Click **Open Kyrex Chat**. A successful test is bound to that
    account's current provider, credentials and model for 15 minutes. Changes
    require another test. The new Bot references the encrypted profile and uses
    the existing coordinator policy and owner boundaries. It starts running and
@@ -33,6 +33,11 @@ the persistent `KYREX_DATA_DIR`. Keep `WEB_SESSION_SECRET` (or
 `KYREX_PROVIDER_SECRETS_KEY`) stable so encrypted profiles remain readable.
 Provider credentials use the existing encrypted account profile store; setup
 state keeps profile references and keyed verification digests, never keys.
+
+Kyrex opens the existing Overwatcher conversation by default. Delegation,
+memory and pending reviews stay with that coordinator. Use **Fresh view** to
+hide previous messages, or **Show earlier messages** to reveal them again.
+The sidebar keeps older ordinary conversations and specialist chats available.
 
 Existing owned, configured Overwatchers skip the wizard and retain their model,
 prompt, permissions and lifecycle state. Custom endpoints remain available

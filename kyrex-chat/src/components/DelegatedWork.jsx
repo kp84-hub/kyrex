@@ -210,7 +210,7 @@ export default function DelegatedWork({
             >{compactDeveloper ? 'Dismiss' : status === 'done' ? 'Done' : 'Close'}</button>
           ) : null}
         </div>
-        {d.taken_over ? <div className="delegated-work-task">Managed by Overwatcher</div> : null}
+        {d.taken_over ? <div className="delegated-work-task">Managed by Kyrex</div> : null}
         {!compactDeveloper && updates.length ? <details className="message-activity">
           <summary>Activity ({updates.length})</summary>
           {updates.map((text, index) => <div key={index} className="event-line">{text}</div>)}

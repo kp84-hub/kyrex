@@ -32,6 +32,18 @@ class IntegratedModulesTest {
         assertFalse(com.kyrex.voice.VoiceService.active)
         controller.destroy()
     }
+    @Test fun chatUsesDarkSystemBarsInBothAndroidThemes() {
+        val context = RuntimeEnvironment.getApplication() as Context
+        val component = android.content.ComponentName(context, ChatActivity::class.java)
+        val metadata = context.packageManager.getActivityInfo(component, PackageManager.GET_META_DATA).metaData
+        for (bar in listOf("STATUS_BAR_COLOR", "NAVIGATION_BAR_COLOR")) {
+            for (suffix in listOf("", "_DARK")) {
+                val key = "android.support.customtabs.trusted.$bar$suffix"
+                assertEquals(key, android.graphics.Color.rgb(6, 10, 16), context.getColor(metadata.getInt(key)))
+            }
+        }
+    }
+
     @Test fun oneLauncherAndFeatureNotificationsOpenUnifiedSettings() {
         val context = RuntimeEnvironment.getApplication() as Context
         val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(context.packageName)

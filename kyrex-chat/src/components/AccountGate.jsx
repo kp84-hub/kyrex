@@ -1,3 +1,4 @@
+import { AccountProfile } from '../lib/accountProfile.js';
 import React, { useEffect, useState } from 'react';
 import { accountRequest } from '../lib/api.js';
 import ManagedChat from './ManagedChat.jsx';
@@ -66,7 +67,9 @@ export default function AccountGate({ children }) {
   if (loading) return <AccountFrame><main className="onboarding" role="status">Opening Kyrex…</main></AccountFrame>;
   if (options?.enabled === false) return children;
   if (authenticated && account?.complete && !desktop && !desktopExpired) {
-    return account.kind === 'managed' ? <AccountFrame><ManagedChat account={account} /></AccountFrame> : children;
+    return account.kind === 'managed' ? <AccountFrame><ManagedChat account={account} /></AccountFrame> : (
+      <AccountProfile.Provider value={{ account, setAccount }}>{children}</AccountProfile.Provider>
+    );
   }
   if (isKbotSurface() && !authenticated) return <AccountFrame>
     <main className="onboarding account-welcome" aria-label="Kbot sign-in">

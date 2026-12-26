@@ -130,6 +130,8 @@ try {
   await openModes();
   await act(async () => button('Listen for Kyrex').click());
   assert.match(document.body.textContent, /Speaking the reply/);
+  assert.equal(document.querySelector('.voice-status').textContent, 'Speaking');
+  assert.ok(document.querySelector('.voice-interrupt[aria-label="Interrupt reply"]'));
   assert.ok(button('Stop voice'));
   await act(async () => button('Interrupt reply').click());
   assert.equal(interrupts, 1); assert.match(document.body.textContent, /Interrupting the reply/);
@@ -143,3 +145,37 @@ try {
   VoiceClient.prototype.interrupt = originalInterrupt;
 }
 
+
+const waveRoot = createRoot(div);
+const track = { enabled: true };
+let session;
+VoiceClient.prototype.start = async function() {
+  session = this;
+  this.mic = { stream: { getAudioTracks: () => [track] } };
+  this.recording = { push: () => assert.fail('paused audio entered capture') };
+  this.state('recording');
+};
+VoiceClient.prototype.stop = async function() { this.state('stopped'); };
+try {
+  await act(async () => waveRoot.render(React.createElement(VoiceControls)));
+  const control = label => document.querySelector('button[aria-label="' + label + '"]');
+  await act(async () => control('Start voice conversation').click());
+  assert.ok(document.querySelector('.voice-panel .kyrex-wave'));
+  assert.equal(document.querySelector('.voice-status').textContent, 'Listening');
+  await act(async () => control('Pause recording').click());
+  assert.equal(track.enabled, false);
+  session.samples(new Float32Array([.5]));
+  await act(async () => control('Resume recording').click());
+  assert.equal(track.enabled, true);
+  await act(async () => session.state('working', { transcript: 'What is on my calendar?' }));
+  assert.equal(document.querySelector('.voice-caption').textContent, 'What is on my calendar?');
+  assert.equal(document.querySelector('.voice-status').textContent, 'Thinking');
+  await act(async () => session.state('synthesizing'));
+  assert.equal(document.querySelector('.voice-status').textContent, 'Thinking');
+  await act(async () => control('Switch to keyboard').click());
+  assert.equal(document.querySelector('.voice-panel'), null);
+  assert.equal(session.phase, 'stopped');
+} finally {
+  await act(async () => waveRoot.unmount());
+  VoiceClient.prototype.start = originalStart; VoiceClient.prototype.stop = originalStop;
+}

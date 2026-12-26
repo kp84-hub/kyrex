@@ -80,6 +80,17 @@ jobs:
         run: xvfb-run -a node tests/notifications.browser.mjs
       - name: Check Kbot gestures, compact inbox, flight poses and reduced motion
         run: node tests/kbotNotifications.browser.mjs
+      - name: Check mobile calendar and message shortcuts in the Overwatcher conversation
+        run: node tests/overwatcherShortcuts.browser.mjs
       - name: Check image uploads in Kbot, phone and desktop layouts
+        env:
+          KYREX_WAVE_SCREENSHOTS: '1'
         run: node tests/visionImages.browser.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Chat-and-Voice-layouts
+          path: kyrex-chat/wave-*.png
+          if-no-files-found: ignore
+          retention-days: 3
 

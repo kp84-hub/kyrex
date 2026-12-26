@@ -183,12 +183,17 @@ def transcribe(provider, credential, model, audio):
     base = {'openai': 'https://api.openai.com/v1', 'groq': 'https://api.groq.com/openai/v1'}[provider]
     response = post(provider, base + '/audio/transcriptions', {'Authorization': 'Bearer ' + credential},
                     files={'file': ('command.wav', audio, 'audio/wav')},
-                    data={'model': model, 'language': 'en', 'response_format': 'json'})
+                    data={'model': model, 'language': 'en', 'response_format': 'json',
+                          'prompt': 'The voice assistant is called Kyrex.'})
     try:
         text = json.loads(bounded(response, 24000)).get('text')
         if not isinstance(text, str) or not text.strip() or len(text) > 4000:
             raise SpeechError('No usable command was recognized. Try again.')
-        return {'text': text.strip()}
+        # Only a complete, direct greeting can be corrected deterministically.
+        # Do not rewrite names in commands, searches, or dictated messages.
+        text = re.sub(r'^(?P<hello>hey|hi|hello)(?P<sep>[,!.]?\s+)carex(?P<end>[.!?]*)$',
+                      r'\g<hello>\g<sep>Kyrex\g<end>', text.strip(), flags=re.IGNORECASE)
+        return {'text': text}
     except (ValueError, TypeError, AttributeError) as exc:
         if isinstance(exc, SpeechError):
             raise

@@ -128,7 +128,7 @@ async function main() {
     assert.equal(buttons(c).filter(b => b.textContent === "Take over").length, 1);
     await act(async () => { byText(c, "Take over").click(); });
     assert.deepEqual(requested, ["task-t1"]);
-    assert.match(c.textContent, /Managed by Overwatcher/);
+    assert.match(c.textContent, /Managed by Kyrex/);
     await act(async () => { byText(c, "Approve").click(); });
     assert.deepEqual(reviewed, [["task-managed", "apr-current"]]);
     await act(async () => { root.unmount(); });

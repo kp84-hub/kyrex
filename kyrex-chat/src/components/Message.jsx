@@ -264,7 +264,7 @@ export default function Message({ message, conversationId, onRetry, isLastAssist
         {message.task && !message.developer_result && (
           <div className="message-task">
             <span className={`task-dot task-${message.task.status}`} aria-hidden="true" />
-            <span>{message.coordinator_status === 'running' ? 'The Overwatcher is still working'
+            <span>{message.coordinator_status === 'running' ? 'Kyrex is still working'
               : message.task.status === 'unknown' ? 'Task status unavailable' : `Task ${message.task.status}`}</span>
           </div>
         )}

@@ -60,7 +60,7 @@ function readActive() {
   }
 }
 
-export function useChat() {
+export function useChat(homeId = null) {
   const [conversations, setConversations] = useState([]);
   const [activeId, setActiveId] = useState(null);
   const [messages, setMessages] = useState([]);
@@ -477,8 +477,8 @@ export function useChat() {
         setMessages([]);
         setActiveWorkspaceId(conv.bot_id ? null : pendingWorkspaceRef.current);
         setActiveBotId(conv.bot_id || null);
-        setActiveProvider(!conv.bot_id ? (providers[0]?.id || null) : null);
-        setActiveModel(!conv.bot_id ? (providers[0]?.models?.[0] || null) : null);
+        setActiveProvider(!conv.bot_id ? (providersRef.current[0]?.id || null) : null);
+        setActiveModel(!conv.bot_id ? (providersRef.current[0]?.models?.[0] || null) : null);
         setError(null);
         await refreshList();
         return conv;
@@ -489,10 +489,10 @@ export function useChat() {
         return null;
       }
     },
-    [refreshList, providers]
+    [refreshList]
   );
 
-  const openBot = useCallback(async (botId) => {
+  const openBot = useCallback(async (botId, beforeSwitch) => {
     if (!botId) return newChat();
     if (conversationBindingRef.current.botId === botId && activeIdRef.current) return;
     const revision = ++transcriptRevisionRef.current;
@@ -506,9 +506,10 @@ export function useChat() {
       const conv = await openBotConversation(botId);
       if (revision !== transcriptRevisionRef.current || activeIdRef.current !== sourceId) return;
       if (!conv.conversation_id || conv.bot_id !== botId) throw new Error('The Bot conversation could not be verified.');
-      await loadConversation(conv.conversation_id, Array.isArray(conv.messages) ? conv : undefined);
+      if (beforeSwitch) beforeSwitch(conv);
+      const loaded = await loadConversation(conv.conversation_id, Array.isArray(conv.messages) ? conv : undefined);
       refreshList({ silent: true });
-      return conv;
+      return loaded;
     } catch (e) {
       if (revision === transcriptRevisionRef.current && activeIdRef.current === sourceId) {
         setError(e.message);
@@ -546,21 +547,36 @@ export function useChat() {
   );
 
   // Clear the active conversation on refresh if it no longer exists.
+  const openHome = useCallback(async (roster, revision) => {
+    if (revision !== transcriptRevisionRef.current) return;
+    const home = roster?.find(bot => bot.id === homeId && bot.manageable && bot.coordinator);
+    if (home?.status !== 'running' || home.available === false) {
+      setError('Kyrex is unavailable. Check its status in Bots and try again.');
+      return;
+    }
+    return openBot(homeId);
+  }, [homeId, openBot]);
+
   const bootstrap = useCallback(async () => {
     const linked = new URLSearchParams(window.location.search).get('conversation');
     const stored = readActive();
-    const restored = stored && !linked && !activeIdRef.current ? loadConversation(stored) : null;
+    const revision = transcriptRevisionRef.current;
+    // An explicit link (for example, a review notification) takes priority.
+    // Older ordinary chats keep their original bindings in history.
+    const restored = stored && !homeId && !linked && !activeIdRef.current ? loadConversation(stored) : null;
     const listRequest = refreshList();
     refreshWorkspaces();
     refreshProviders();
-    refreshBots();
+    const rosterRequest = refreshBots();
     const list = await listRequest;
-    if (linked && !activeIdRef.current) {
-      const target = [linked, stored].find(id => list.some(c => c.conversation_id === id));
-      if (target) await loadConversation(target);
+    if (restored) return restored;
+    if (activeIdRef.current || revision !== transcriptRevisionRef.current) return;
+    if (linked) {
+      const target = [linked, !homeId && stored].find(id => id && list.some(c => c.conversation_id === id));
+      if (target) return loadConversation(target);
     }
-    await restored;
-  }, [refreshList, loadConversation, refreshBots]);
+    if (homeId) return openHome(await rosterRequest, revision);
+  }, [homeId, refreshList, refreshWorkspaces, refreshProviders, loadConversation, refreshBots, openHome]);
 
   const changeProvider = useCallback(async (provider, model) => {
     if (!activeId || activeBotId) return;
@@ -573,6 +589,7 @@ export function useChat() {
 
   const send = useCallback(
     async (text, files = [], imageRefs = [], explicitLocation = null, expectedConversationId = null) => {
+      if (homeId && !activeIdRef.current) return false;
       if (expectedConversationId && expectedConversationId !== activeIdRef.current) return false;
       const trimmed = (text || '').trim() || (files.length ? 'Describe this image and read any relevant visible text.' : '');
       if (!trimmed || isGenerating || messagesRef.current.some(hasPendingCoordinator)) return;
@@ -935,8 +952,49 @@ export function useChat() {
         refreshBots();
       }
     },
-    [activeId, isGenerating, refreshList, refreshBots, refreshMessages]
+    [homeId, activeId, isGenerating, refreshList, refreshBots, refreshMessages]
   );
+
+  const shortcutRunning = useRef(false);
+  async function runOverwatcherShortcut(prompt, configuredId, composerEmpty) {
+    if (shortcutRunning.current || !isConversationReady || isGenerating || streamRef.current) return;
+    // The account's setup points at its Overwatcher. A display name alone
+    // never makes a shared, paused or unrelated Bot a valid destination.
+    const owned = bots.filter(bot => bot.coordinator && bot.manageable);
+    const target = configuredId ? owned.find(bot => bot.id === configuredId)
+      : owned.length === 1 ? owned[0] : null;
+    if (!target?.id || target.status !== 'running' || target.available === false) {
+      setError('Kyrex is unavailable. Check its status in Bots and try again.');
+      return;
+    }
+    const draftWarning = 'Finish or clear your draft before using this shortcut.';
+    if (!composerEmpty()) { setError(draftWarning); return; }
+
+    shortcutRunning.current = true;
+    try {
+      let id = activeIdRef.current;
+      if (!id || conversationBindingRef.current.botId !== target.id) {
+        const opened = await openBot(target.id, conv => {
+          if (!composerEmpty()) throw new Error(draftWarning);
+          if (!Array.isArray(conv.messages) || conv.conversation_id === id) {
+            throw new Error('Could not verify the Kyrex conversation. Try again.');
+          }
+        });
+        if (!opened) return; // Opening failed, or navigation superseded the tap.
+        id = opened.conversation_id;
+        // React may not have committed the new transcript when openBot resolves.
+        if (opened.messages.some(m => hasPendingCoordinator(m) || m.workout_pending)) {
+          setError('Kyrex is still working. Try this shortcut when it finishes.');
+          return;
+        }
+      }
+      const binding = conversationBindingRef.current;
+      if (!id || binding.id !== id || binding.botId !== target.id || streamRef.current) return;
+      await send(prompt, [], [], null, id);
+    } finally {
+      shortcutRunning.current = false;
+    }
+  }
 
   const stop = useCallback(async () => {
     const s = streamRef.current;
@@ -1001,7 +1059,7 @@ export function useChat() {
     activeId,
     messages,
     isGenerating,
-    isConversationReady,
+    isConversationReady: isConversationReady && (!homeId || Boolean(activeId)),
     error,
     needsAuth,
     workspaces,
@@ -1021,6 +1079,7 @@ export function useChat() {
     refreshMessages,
     newChat,
     openBot,
+    runOverwatcherShortcut,
     removeConversation,
     send,
     stop,
@@ -1029,6 +1088,10 @@ export function useChat() {
     respondApproval,
     refreshList,
     bootstrap,
+    reopenHome: async () => {
+      const revision = transcriptRevisionRef.current;
+      return openHome(await refreshBots(), revision);
+    },
     dismissError,
   };
 }

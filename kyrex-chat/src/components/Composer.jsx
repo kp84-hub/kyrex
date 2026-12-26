@@ -1,7 +1,7 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useEffect, useImperativeHandle, useId, useRef, useState } from 'react';
 import { currentLocation, isLocationRequest } from '../lib/location';
 
-export default function Composer({ compact = false, conversationId, onSend, onStop, isGenerating, isConversationReady = true, providers = [], activeProvider, activeModel, activeBotId, onChangeProvider, workspaces = [], activeWorkspaceId = null, onAttachWorkspace, voiceAnchorRef }) {
+export default function Composer({ promptRef, compact = false, conversationId, onSend, onStop, isGenerating, isConversationReady = true, providers = [], activeProvider, activeModel, activeBotId, onChangeProvider, workspaces = [], activeWorkspaceId = null, onAttachWorkspace, voiceAnchorRef }) {
   const [text, setText] = useState('');
   const [images, setImages] = useState([]);
   const [imageError, setImageError] = useState('');
@@ -54,6 +54,30 @@ export default function Composer({ compact = false, conversationId, onSend, onSt
   const [isApplyingModel, setIsApplyingModel] = useState(false);
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const toolsRef = useRef(null);
+  const toolsId = useId();
+  const toggleTools = value => {
+    setToolsOpen(value); setWorkspaceOpen(false); setModelOpen(false);
+  };
+  useEffect(() => { toggleTools(false); }, [conversationId, activeBotId]);
+  useEffect(() => {
+    if (!toolsOpen) return;
+    const outside = event => {
+      if (!toolsRef.current?.contains(event.target)) toggleTools(false);
+    };
+    const escape = event => {
+      if (event.key !== 'Escape' || modelOpen || workspaceOpen) return;
+      toggleTools(false);
+      toolsRef.current?.querySelector('button')?.focus();
+    };
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [toolsOpen, modelOpen, workspaceOpen]);
   const modelPanelId = useId();
   const modelPickerRef = useRef(null), modelTriggerRef = useRef(null);
   const taRef = useRef(null);
@@ -145,9 +169,23 @@ export default function Composer({ compact = false, conversationId, onSend, onSt
   const autoResize = () => {
     const el = taRef.current;
     if (!el) return;
+    if (!el) return;
     el.style.height = 'auto';
     el.style.height = Math.min(el.scrollHeight, compact ? 90 : 240) + 'px';
   };
+
+  useImperativeHandle(promptRef, () => ({
+    // Check again after a Bot opens in case the user started a draft mid-request.
+    isEmpty: () => !text && !images.length && !location && !locating && !sendingRef.current,
+    fill(prompt) {
+      if (isGenerating || !isConversationReady) return;
+      if (!text && !images.length) {
+        setText(prompt);
+        requestAnimationFrame(autoResize);
+      }
+      taRef.current?.focus();
+    },
+  }));
 
   const applyModel = async () => {
     const model = modelDraft.trim();
@@ -183,14 +221,28 @@ export default function Composer({ compact = false, conversationId, onSend, onSt
           ? <button type="button" className="composer-model-trigger" aria-label="Remove current location" onClick={() => setLocation({ status: 'not_shared' })}>×</button>
           : location && <small>{location.status === 'not_shared' ? 'Location omitted for this message.' : location.status === 'denied' ? 'Location is blocked. Allow it in your browser settings or type a starting address.' : 'Location unavailable. Try again or type a starting address.'}</small>}
       </div>}
-      <div className="composer-entry-row">
+      <div className="composer-entry-row" data-idle={!compact && voiceAnchorRef && !text.trim() && !images.length && !isGenerating ? true : undefined}>
         <input type="file" hidden multiple accept="image/png,image/jpeg,image/webp" ref={fileInputRef}
           aria-label="Choose images" onChange={event => { attachImages(event.target.files); event.target.value = ''; }} />
+        {compact ? (
         <button type="button" className="image-attach-btn" title="Attach images" aria-label="Attach images"
           disabled={isGenerating || !isConversationReady || images.length >= 3} onClick={() => fileInputRef.current?.click()}>
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
             <rect x="3" y="3" width="18" height="18" rx="4" /><circle cx="8" cy="8" r="1.5" /><path d="m3 17 5-5 4 4 4-6 5 7" />
           </svg>
+        </button>
+        ) : <div className="chat-tools" ref={toolsRef}>
+          <button type="button" aria-label="Attachments and settings" className="chat-tools-toggle"
+            aria-expanded={toolsOpen} aria-controls={toolsId} onClick={() => toggleTools(!toolsOpen)}>
+            <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M4 12h16M12 4v16" /></svg>
+          </button>
+          <div className="chat-tools-popover" hidden={!toolsOpen} id={toolsId} role="group" aria-label="Attachments and settings">
+        <button type="button" className="image-attach-btn" title="Attach images" aria-label="Attach images"
+          disabled={isGenerating || !isConversationReady || images.length >= 3} onClick={() => { setToolsOpen(false); fileInputRef.current?.click(); }}>
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+            <rect x="3" y="3" width="18" height="18" rx="4" /><circle cx="8" cy="8" r="1.5" /><path d="m3 17 5-5 4 4 4-6 5 7" />
+          </svg>
+          Attach images
         </button>
         {!compact && !activeBotId && <div className="workspace-picker" ref={workspacePickerRef}>
           <button
@@ -207,7 +259,7 @@ export default function Composer({ compact = false, conversationId, onSend, onSt
                 : 'Attach a server-registered workspace (read-only inspection)'}
             disabled={Boolean(activeBotId) || !isConversationReady}
             onClick={() => { setModelOpen(false); setWorkspaceOpen((open) => !open); }}
-          >+</button>
+          >Attach workspace</button>
           {workspaceOpen && !activeBotId && (
             <div className="workspace-menu" role="menu" aria-label="Select workspace">
               <button
@@ -215,7 +267,7 @@ export default function Composer({ compact = false, conversationId, onSend, onSt
                 role="menuitemradio"
                 aria-checked={!activeWorkspaceId}
                 className="workspace-menu-item"
-                onClick={() => { onAttachWorkspace?.(null); closeWorkspacePicker(); }}
+                onClick={() => { onAttachWorkspace?.(null); toggleTools(false); }}
               >No workspace</button>
               {workspaces.map((workspace) => (
                 <button
@@ -226,7 +278,7 @@ export default function Composer({ compact = false, conversationId, onSend, onSt
                   className="workspace-menu-item"
                   disabled={workspace.available === false}
                   title={workspace.available === false ? 'Workspace is unavailable' : 'Attach this workspace (read-only inspection)'}
-                  onClick={() => { onAttachWorkspace?.(workspace.id); closeWorkspacePicker(); }}
+                  onClick={() => { onAttachWorkspace?.(workspace.id); toggleTools(false); }}
                 >
                   {workspace.name}{workspace.available === false ? ' (unavailable)' : ''}
                 </button>
@@ -234,51 +286,12 @@ export default function Composer({ compact = false, conversationId, onSend, onSt
             </div>
           )}
         </div>}
-        <textarea
-          ref={taRef}
-          className="composer-input"
-          placeholder={compact ? "Message Kbot…" : "Message Kyrex…"}
-          aria-label={compact ? "Message Kbot" : "Message Kyrex"}
-          value={text}
-          rows={1}
-          onChange={(e) => {
-            setText(e.target.value);
-            autoResize();
-          }}
-          onKeyDown={handleKeyDown}
-          onPaste={event => {
-            const files = Array.from(event.clipboardData.items).filter(item => item.kind === 'file' && item.type.startsWith('image/'))
-              .map(item => item.getAsFile()).filter(Boolean);
-            if (files.length) { event.preventDefault(); attachImages(files); }
-          }}
-          aria-busy={isGenerating}
-        />
-        {voiceAnchorRef && <div ref={voiceAnchorRef} />}
-        {isGenerating ? (
-          <button type="button" className="send-btn stop" onClick={onStop} aria-label="Stop generating" title="Stop generating">
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-              <rect x="4" y="4" width="8" height="8" />
-            </svg>
-          </button>
-        ) : (
-          <button type="button" className="send-btn" onClick={submit} disabled={(!text.trim() && !images.length) || !isConversationReady || isApplyingModel || locating}
-            aria-label="Send message" title="Send message">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M12 19V5m-6 6 6-6 6 6" />
-            </svg>
-          </button>
-        )}
-      </div>
-      {!compact && <div className="composer-meta">
-        {!activeBotId && (attachedWorkspace || activeWorkspaceId) && <span className="workspace-active-chip" title="Attached workspace · read-only inspection">
-          {attachedWorkspace?.name || activeWorkspaceId}
-        </span>}
         {!activeBotId && onChangeProvider && <div className="composer-model-picker" ref={modelPickerRef}>
           <button ref={modelTriggerRef} type="button" className="composer-model-trigger"
             aria-label="Change conversation model" aria-haspopup="dialog" aria-expanded={modelOpen} aria-controls={modelPanelId}
             title={`Conversation model: ${activeModel || 'Choose model'}`} disabled={isGenerating || !isConversationReady || isApplyingModel}
             onClick={() => { setWorkspaceOpen(false); setModelOpen(value => !value); }}>
-            <span>{activeModel || 'Choose model'}</span><span aria-hidden="true">⌄</span>
+            <span>Model settings</span><small>{activeModel || 'Choose model'}</small>
           </button>
           {modelOpen && <div id={modelPanelId} className="composer-model-panel" role="dialog" aria-label="Conversation model">
           <p className="composer-model-heading">Conversation model</p>
@@ -326,6 +339,48 @@ export default function Composer({ compact = false, conversationId, onSend, onSt
           </div>
           </div>}
         </div>}
+          </div>
+        </div>}
+        <textarea
+          ref={taRef}
+          className="composer-input"
+          placeholder={compact ? "Message Kbot…" : "Message Kyrex…"}
+          aria-label={compact ? "Message Kbot" : "Message Kyrex"}
+          value={text}
+          rows={1}
+          onChange={(e) => {
+            setText(e.target.value);
+            autoResize();
+          }}
+          onKeyDown={handleKeyDown}
+          onPaste={event => {
+            const files = Array.from(event.clipboardData.items).filter(item => item.kind === 'file' && item.type.startsWith('image/'))
+              .map(item => item.getAsFile()).filter(Boolean);
+            if (files.length) { event.preventDefault(); attachImages(files); }
+          }}
+          aria-busy={isGenerating}
+        />
+        {voiceAnchorRef && <div ref={voiceAnchorRef} />}
+        {isGenerating ? (
+          <button type="button" className="send-btn stop" onClick={onStop} aria-label="Stop generating" title="Stop generating">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <rect x="4" y="4" width="8" height="8" />
+            </svg>
+          </button>
+        ) : (
+          <button type="button" className="send-btn" onClick={submit} disabled={(!text.trim() && !images.length) || !isConversationReady || isApplyingModel || locating}
+            aria-label="Send message" title="Send message">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M12 19V5m-6 6 6-6 6 6" />
+            </svg>
+          </button>
+        )}
+      </div>
+      {!compact && !activeBotId && (attachedWorkspace || activeWorkspaceId) && <div className="composer-meta">
+        {!activeBotId && (attachedWorkspace || activeWorkspaceId) && <span className="workspace-active-chip" title="Attached workspace · read-only inspection">
+          {attachedWorkspace?.name || activeWorkspaceId}
+        </span>}
+
       </div>}
     </div>
   );

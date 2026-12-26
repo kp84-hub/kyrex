@@ -326,21 +326,35 @@ def main():
         page.wait_for_function("voiceTestMedia.played.length === 1 && voiceTestMedia.decoded === 2")
         assert len(speech_requests) == 2, speech_requests
         assert len(speech_requests[0]) <= 180
-        # The holographic core moves only with actual playback state. It is
-        # decorative animation, not a measurement of synthesized audio volume.
-        page.evaluate("window.coreBefore = document.querySelector('.voice-core-canvas').toDataURL()")
-        page.wait_for_function("document.querySelector('.voice-core-canvas').toDataURL() !== coreBefore")
+        # Full-size Voice uses an animated SVG during playback. Check the
+        # rendered transform, not just the presence of an animation class.
+        ribbon = page.locator('.voice-panel .kyrex-wave .wave-thread').first
+        assert ribbon.is_visible()
+        page.evaluate("""window.waveTransform = () => getComputedStyle(
+            document.querySelector('.voice-panel .kyrex-wave .wave-thread')).transform;
+            window.beforeSpeechFrame = waveTransform()""")
+        page.wait_for_function("waveTransform() !== beforeSpeechFrame")
+        def assert_wave_still():
+            assert ribbon.is_visible()
+            assert ribbon.evaluate("""async el => {
+              await new Promise(requestAnimationFrame);
+              const before = waveTransform();
+              await new Promise(resolve => setTimeout(resolve, 120));
+              return before === waveTransform() && !el.getAnimations().length;
+            }""")
         if os.environ.get('KYREX_VOICE_SCREENSHOTS'):
             page.screenshot(path=str(Path(os.environ['KYREX_VOICE_SCREENSHOTS']) / 'voice-speaking-390.png'))
         page.emulate_media(reduced_motion='reduce')
-        page.evaluate('''async () => {
-          await new Promise(requestAnimationFrame);
-          window.coreStill = document.querySelector('.voice-core-canvas').toDataURL();
-          await new Promise(resolve => setTimeout(resolve, 120));
-        }''')
-        assert page.locator('.voice-core-canvas').evaluate('el => el.toDataURL()') == page.evaluate('coreStill')
+        assert_wave_still()
         page.emulate_media(reduced_motion='no-preference')
-        page.get_by_role('button', name='Interrupt reply', exact=True).click()
+        assert page.locator('.voice-status').inner_text() == 'Speaking'
+        interrupt = page.get_by_role('button', name='Interrupt reply', exact=True)
+        assert interrupt.evaluate("""el => {
+            const box = el.getBoundingClientRect();
+            return box.width === box.height && box.width >= 44 &&
+              getComputedStyle(el).borderRadius === '50%' && box.right <= innerWidth;
+        }""")
+        interrupt.click()
         page.wait_for_function("document.querySelector('.voice-controls [role=status]')?.textContent === 'Speak after the tone'")
         assert len(chat_requests) == len(interrupts) == len(claims) == 1
         assert len(speech_requests) == 2, 'Interruption must not start a third speech segment'
@@ -352,12 +366,7 @@ def main():
         assert not page.locator('.voice-panel [role=alert]').count()
         page.get_by_role('button', name='Stop voice', exact=True).click()
         page.wait_for_function("document.querySelector('.voice-controls [role=status]')?.textContent === 'Voice off'")
-        page.evaluate('''async () => {
-          await new Promise(requestAnimationFrame);
-          window.coreStill = document.querySelector('.voice-core-canvas').toDataURL();
-          await new Promise(resolve => setTimeout(resolve, 120));
-        }''')
-        assert page.locator('.voice-core-canvas').evaluate('el => el.toDataURL()') == page.evaluate('coreStill')
+        assert_wave_still()
         # Compact Kbot uses the same voice surface without clipping controls
         # outside its 320x300 WebView. Reduced motion suppresses orb animation.
         page.set_viewport_size({'width': 320, 'height': 300})

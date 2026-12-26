@@ -6,7 +6,7 @@ import Sidebar from '../src/components/Sidebar.jsx';
 import MessageList from '../src/components/MessageList.jsx';
 
 globalThis.localStorage = window.localStorage;
-localStorage.clear(); localStorage.setItem('kyrex-chat.activeConversationId','chief-chat');
+localStorage.clear(); localStorage.setItem('kyrex-chat.activeConversationId','plain-2');
 globalThis.EventSource = class {
   constructor() { this.listeners=new Map(); }
   addEventListener(type,callback) { this.listeners.set(type,callback); }
@@ -34,7 +34,7 @@ const timeline=row=>!row?.bot_id ? row : {...row,messages:[...records.values()]
     source_message_id:message.id,id:source===row?message.id:source.conversation_id+':'+message.id})))};
 globalThis.fetch=async(url,options={})=>{
   if(options.method==='POST') posts.push({url,body:JSON.parse(options.body || '{}')});
-  if(url==='/api/chat/onboarding') return response({required:false,step:'ready'});
+  if(url==='/api/chat/onboarding') return response({required:false,step:'ready',bot_id:'chief'});
   if(url==='/api/bots') return response({bots:roster});
   if(url==='/api/automations/budget/worksheet') return response({currency:'USD',
     today:'2026-11-20', source:'none', current_minor:null, before_income_minor:null,
@@ -55,6 +55,11 @@ globalThis.fetch=async(url,options={})=>{
     if(holdCalendar && bot==='calendar') return new Promise(resolve=>{releaseCalendar=()=>resolve(response(row));});
     return response(row);
   }
+  if(url==='/api/delegations?conversation_id=chief-chat') return response({relayed:[],delegations:[{
+    parent_conversation_id:'chief-chat', delegation_id:'calendar-update', task_id:'calendar-review',
+    target_bot_id:'calendar', target_bot_name:'Calendar Bot', status:'awaiting_approval',
+    approval:{task_id:'calendar-review',tier:1,summary:'Move meeting to Monday',detail:''},
+  }]});
   if(url.startsWith('/api/delegations')) return response({delegations:[],relayed:[]});
   return response({providers:[],workspaces:[],available:true});
 };
@@ -69,9 +74,20 @@ try {
   assert.equal(node.querySelector('.conversation-history-toggle'),null,'one continuous chat has no History submenu');
   assert.match(node.querySelector('.conversation-list').textContent,/Waiting for your approval/);
   const action = label => [...node.querySelectorAll('button')].find(b => b.textContent.includes(label));
-  assert.ok(action('New Chat without Bot'));
+  assert.equal(action('New Chat without Bot'), undefined);
+  assert.equal(picker().value, 'chief');
+  assert.equal(picker().selectedOptions[0].textContent, 'Kyrex');
+  assert.equal(picker().querySelector('option[value=""]'), null);
+  assert.equal(current().querySelector('.conversation-title').textContent, 'Kyrex');
+  assert.match(node.querySelector('.message-list').textContent,/Saved coordinator history/);
+  await act(async()=>[...node.querySelectorAll('.conversation-item')].find(el => el.textContent.includes('Second ordinary chat.')).click());
+  assert.equal(picker().selectedOptions[0].textContent, 'Earlier chat');
+  assert.match(node.querySelector('.message-list').textContent,/Second ordinary chat/);
+  await act(async()=>action('Open Kyrex').click());
+  assert.equal(localStorage.getItem('kyrex-chat.activeConversationId'), 'chief-chat');
   await act(async()=>action('Fresh view').click());
   assert.doesNotMatch(node.querySelector('.message-list').textContent,/Saved coordinator history/);
+  assert.match(node.querySelector('.delegated-work-item').textContent,/Waiting for your approval/);
   assert.equal(picker().value,'chief');
   await act(async()=>action('Show earlier messages').click());
   assert.match(node.querySelector('.message-list').textContent,/Saved coordinator history/);
@@ -92,6 +108,7 @@ try {
   assert.equal(current().querySelector('.conversation-title').textContent,'Calendar Bot');
   assert.equal(posts.filter(p=>p.url==='/api/conversations').length,0,'all navigation reuses the ongoing conversation');
   await choose('chief');
+  assert.match(node.querySelector('.delegated-work-item').textContent,/Waiting for your approval/);
   holdCalendar=true; await choose('calendar');
   assert.ok(releaseCalendar);
   await choose('dev');

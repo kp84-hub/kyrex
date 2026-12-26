@@ -88,7 +88,10 @@ def verified(profile, state):
 
 
 def existing_overwatcher(user):
-    for bot in sorted(chat_service.bots.load_bots().values(), key=lambda b: b['id']):
+    # Prefer the running coordinator used by Voice and notifications. Keep a
+    # paused one configured if it is the only choice, without starting it.
+    for bot in sorted(chat_service.bots.load_bots().values(),
+                      key=lambda b: (b.get('status') != 'running', b['id'])):
         if bot.get('owner') != user or not serve.coordinator_granted(bot):
             continue
         try:
