@@ -303,6 +303,10 @@ def test_discovery_scope_and_language(pilot, monkeypatch):
     assert not requested('alice', 'List home devices')
     monkeypatch.setenv(ha.ENV_PREFIX + 'DISCOVERY', '1')
     assert requested('alice', 'List home devices')
+    assert requested('alice', '“List my home devices.”')
+    assert requested('alice', '"List my home devices".')
+    assert not requested('alice', '“Turn off the downstairs lights.”')
+    assert not requested('alice', 'Explain “List my home devices.”')
     assert not requested('bob', 'List home devices')
     assert not requested('alice', 'Do not turn on the lights.')
     assert not requested('alice', 'Turn off the lights tomorrow')
@@ -377,7 +381,7 @@ def test_discovery_chat_worker(pilot, monkeypatch):
     worker = task_store.TaskWorker(pilot.store, worker_id='home-inventory-test', idle_sleep=0.01)
     worker.start()
     try:
-        reply = asyncio.run(turn('List home devices', 'list'))[-1]['content']
+        reply = asyncio.run(turn('“List my home devices.”', 'list'))[-1]['content']
         assert 'Wall Outlet' in reply and 'Reboot' not in reply and 'Lock' not in reply
         reply = asyncio.run(turn('What lights are still on?', 'active'))[-1]['content']
         assert 'Table Lamp (Downstairs)' in reply and 'Landing' not in reply
