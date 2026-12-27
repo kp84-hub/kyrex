@@ -881,3 +881,13 @@ def test_calendar_day_varied_events_and_clock_positions(text, title, start, end)
     assert shared._calendar_create_request(text)
     assert cal_writer.parse_create_request(text, now=NOW) == {
         'title': title, 'start': start, 'end': end, 'all_day': 'T' not in start}
+
+
+@pytest.mark.parametrize('text,start,end', [
+    ('Schedule dance on January 9th from 5 pm to 6 pm', '2027-01-09T17:00:00', '2027-01-09T18:00:00'),
+    ('Put dance on my calendar tomorrow at 5 pm for 45 minutes', '2026-10-27T17:00:00', '2026-10-27T17:45:00'),
+    ('Schedule dance on January 9, 2025 from 5 pm to 6 pm', '2025-01-09T17:00:00', '2025-01-09T18:00:00'),
+])
+def test_conversational_timed_dates(text, start, end):
+    assert cal_writer.parse_create_request(text, now=NOW) == {
+        'title': 'dance', 'start': start, 'end': end, 'all_day': False}
