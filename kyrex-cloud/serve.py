@@ -4235,7 +4235,7 @@ def _run_level6_facebook_message_task(ctx, chat_id, task_text, send,
                     except (weekly.Level6Error, glofox.GlofoxError):
                         reason = ("The recovered image or schedule could not be matched" if visual else
                                   "The Facebook week date was unclear" if date_unverified
-                                  else "OCR read 5 of 6 workout rows")
+                                  else "The Facebook workout list was incomplete")
                         unavailable(f"{reason}, and the Glofox schedule could not be verified.")
                         return
                     if visual_draft:
