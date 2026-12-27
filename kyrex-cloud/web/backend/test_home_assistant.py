@@ -364,6 +364,17 @@ def test_discovery_chat_worker(pilot, monkeypatch):
         def request(self, method, url, **kwargs):
             assert not self.trust_env and not kwargs['allow_redirects']
             assert kwargs['proxies'] == {'http': pilot.values['PROXY']}
+            if url == pilot.values['URL'] + '/api/states':
+                assert method == 'GET' and kwargs['json'] is None
+                assert kwargs['headers']['Authorization'] == 'Bearer ' + pilot.values['TOKEN']
+                class States(Response):
+                    def iter_content(self, **kwargs):
+                        yield json.dumps([
+                            {'entity_id': 'switch.wall', 'state': 'on',
+                             'attributes': {'friendly_name': 'Wall Outlet', 'device_class': 'outlet'}},
+                            {'entity_id': 'lock.front'},
+                        ]).encode()
+                return States()
             assert method == 'POST'
             if url == pilot.values['URL'] + '/api/template':
                 assert kwargs['json'] == {'template': ha.hd.INVENTORY}
@@ -427,3 +438,16 @@ def test_inventory_dual_failure(pilot):
 
     with pytest.raises(ha.HomeAssistantError, match='template HTTP 500, states HTTP 403'):
         ha._inventory(Failed(pilot), ha._connection('alice'))
+
+
+@pytest.mark.parametrize('text', ['List my home devices', '“List my home devices.”'])
+def test_listing_only_uses_states(pilot, text):
+    class Restricted(SwitchTransport):
+        def request(self, method, url, **kwargs):
+            self.calls.append((method, url))
+            return Response(status=401)
+
+    client = Restricted(pilot)
+    with pytest.raises(ha.HomeAssistantError, match='states request failed .*401'):
+        ha._targets(client, ha._connection('alice'), ha.hd.command(text))
+    assert client.calls == [('GET', pilot.values['URL'] + '/api/states')]

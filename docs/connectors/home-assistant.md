@@ -23,7 +23,8 @@ Kyrex reads lights, the original switch and outlet switches (outlet class or
 ordinary switches named with a Plug or Outlet suffix, optionally numbered).
 Use distinct friendly names and assign areas in Home Assistant. Groups with
 member lists are excluded. “Everything downstairs” covers supported lights
-and outlets assigned to that area. Room lookup uses a fixed template at
+and outlets assigned to that area. “List my home devices” reads `/api/states` directly and omits room labels.
+Room lookup uses a fixed template at
 `/api/template`. If template access is disabled, the states fallback supports
 names without areas. No per-device Railway settings are required.
 

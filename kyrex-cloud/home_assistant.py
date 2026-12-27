@@ -177,22 +177,28 @@ def _read_json(response):
     return json.loads(data)
 
 
-def _inventory(session, connection):
+def _inventory(session, connection, include_areas=True):
     try:
-        with _call(session, connection, 'POST', '/api/template', {'template': hd.INVENTORY}) as response:
-            status = response.status_code
-            if status == 200:
-                try:
-                    rows = _read_json(response)
-                    if isinstance(rows, list) and all(isinstance(row, list) and len(row) == 7 for row in rows):
-                        return rows
-                except (ValueError, RecursionError):
-                    pass  # A proxy can return HTML even with HTTP 200.
-            elif status in (401, 407, 429):
-                raise HomeAssistantError(f'Home Assistant inventory request rejected (HTTP {status}).')
+        status = None
+        if include_areas:
+            with _call(session, connection, 'POST', '/api/template', {'template': hd.INVENTORY}) as response:
+                status = response.status_code
+                if status == 200:
+                    try:
+                        rows = _read_json(response)
+                        if isinstance(rows, list) and all(isinstance(row, list) and len(row) == 7 for row in rows):
+                            return rows
+                    except (ValueError, RecursionError):
+                        pass  # A proxy can return HTML even with HTTP 200.
+                elif status in (401, 407, 429):
+                    raise HomeAssistantError(f'Home Assistant inventory request rejected (HTTP {status}).')
         # Some installations disable template access. Never infer areas.
         with _call(session, connection, 'GET', '/api/states') as response:
             if response.status_code != 200:
+                if status is None:
+                    raise HomeAssistantError(
+                        f'Home Assistant states request failed (HTTP {response.status_code}). '
+                        'Run Test Home Assistant to check the connection.')
                 raise HomeAssistantError(
                     f'Home Assistant inventory failed (template HTTP {status}, states HTTP {response.status_code}). '
                     'Check the private proxy and Home Assistant read permissions.')
@@ -215,7 +221,12 @@ def _inventory(session, connection):
 
 
 def _targets(session, connection, request):
-    selected = hd.select(_inventory(session, connection), connection, request)
+    # Simple lists need only the states visible to this account.
+    if request[0] == 'read' and request[1] == 'list':
+        rows = _inventory(session, connection, include_areas=False)
+    else:
+        rows = _inventory(session, connection)
+    selected = hd.select(rows, connection, request)
     if request[0] != 'read':
         hd.validate_write(selected)
     return selected
