@@ -121,7 +121,7 @@ def test_target_selection_rejects_foreign_stopped_missing_and_ambiguous(monkeypa
 
 @pytest.mark.parametrize("scenario", [
     "visual_match", "matched", "title_conflict", "duplicate", "strict_send", "holiday", "holiday_conflict",
-    "incomplete_ocr", "incomplete_ocr_strict_send", "other_ocr_error",
+    "incomplete_ocr_two", "incomplete_ocr", "incomplete_ocr_strict_send", "other_ocr_error",
     "incomplete_ocr_with_duplicate", "incomplete_ocr_with_titles",
     "incomplete_ocr_wrong_week", "incomplete_ocr_bad_date", "incomplete_ocr_one_title",
     "incomplete_ocr_all_titles", "bad_week", "bad_week_strict_send", "bad_week_foreign",
@@ -165,6 +165,10 @@ def test_workout_preview_from_queue_to_chat(monkeypatch, tmp_path, scenario):
             "marker": weekly.POST_MARKER,
             "page_url": weekly.FACEBOOK_PAGE_URL,
         }}
+    if scenario == "incomplete_ocr_two":
+        host_result["level6_weekly"].update(
+            error_code="workout_rows_2", partial_week="2026-11-16",
+            partial_workouts={"2026-11-16": "Back Squat", "2026-11-20": "Clean & Jerk"})
     if scenario in ("incomplete_ocr_with_titles", "incomplete_ocr_wrong_week",
                     "incomplete_ocr_bad_date", "incomplete_ocr_strict_send",
                     "incomplete_ocr_one_title", "incomplete_ocr_all_titles"):
@@ -281,6 +285,14 @@ def test_workout_preview_from_queue_to_chat(monkeypatch, tmp_path, scenario):
         else:
             assert "(Weekly Six)" not in reply
             assert "Monday 2026-11-16 — 8:30 AM · Workout name unavailable" in reply
+        return
+    if scenario == "incomplete_ocr_two":
+        assert task["status"] == "done" and reads == ["login"]
+        assert result["preview_state"] == "source_incomplete"
+        assert result["message_text"] == "" and "message_draft" not in message
+        assert "matched 2 of 6 workout titles" in reply
+        assert "Back Squat (Weekly Six)" in reply and "Clean & Jerk (Weekly Six)" in reply
+        assert "Wednesday 2026-11-18 — 8:30 AM · Workout name unavailable" in reply
         return
     if scenario == "incomplete_ocr":
         import workout_message_followup

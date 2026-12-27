@@ -765,8 +765,10 @@ def _read_weekly_sources(*, dispatch, glofox_read, today, allow_unverified_train
         # malformed-newest), so the surfaced error tells the reader WHICH
         # fail-closed condition was hit without exposing any host detail.
         message = _host_failure_message(error_code, result.get("errors"))
-        if (error_code in {"visual_preview", "workout_rows_5", "week_label_not_monday", "week_label_invalid",
-                           "week_label_missing", "week_label_ambiguous"}
+        incomplete_rows = re.fullmatch(r"workout_rows_[0-5]", error_code)
+        if ((incomplete_rows or error_code in {
+                "visual_preview", "week_label_not_monday", "week_label_invalid",
+                "week_label_missing", "week_label_ambiguous"})
                 and result.get("status") == "error"
                 and payload.get("marker") == POST_MARKER
                 and payload.get("page_url") == FACEBOOK_PAGE_URL):
@@ -774,7 +776,7 @@ def _read_weekly_sources(*, dispatch, glofox_read, today, allow_unverified_train
             if error_code == "visual_preview":
                 raise RecoveredWeek(message, partial_week=payload.get("partial_week"),
                                     partial_workouts=payload.get("partial_workouts"))
-            if error_code != "workout_rows_5":
+            if not incomplete_rows:
                 # Never infer a Monday or reuse partial titles from an undated image.
                 raise UnverifiedWeekLabel(message)
             raise IncompleteWeeklyPost(

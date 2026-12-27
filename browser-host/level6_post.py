@@ -650,8 +650,8 @@ def canonicalize_weekly_ocr(block_text: str, sparse_text: str, alternate_text: s
             labeled, preview = _recover_labeled_workouts(monday, layouts)
             if len(labeled) == len(WEEKDAYS):
                 workouts = [labeled[day] for day in WEEKDAYS]
-            elif exc.code == "workout_rows_5" and preview:
-                # Share only rows whose weekday survived OCR. Five arrow
+            elif preview:
+                # Share only rows whose weekday survived OCR. Arrow
                 # positions cannot identify which weekday was omitted.
                 exc.partial_week = monday.isoformat()
                 exc.partial_workouts = {
@@ -843,7 +843,7 @@ def run_weekly_ocr(png_path, *, convert_bin=None,
         try:
             return canonicalize_weekly_ocr(block, sparse, alternate), False
         except Level6OcrError as exc:
-            if exc.code != "workout_rows_5":
+            if not re.fullmatch(r"workout_rows_[0-5]", exc.code):
                 raise
         # Resampling and contrast stretching can erase thin letters. Try the
         # original screenshot once, and use it only for explicitly labeled rows.
@@ -1163,7 +1163,7 @@ def run_level6_weekly(driver, proto, *, root, allowlist,
                 # This recent post is not a Weekly Six; continue newest-first.
                 continue
             failure = _result_error(exc.code, str(exc))
-            if exc.code in {"workout_rows_5", "visual_preview"} and exc.partial_workouts:
+            if exc.partial_workouts and (exc.code == "visual_preview" or re.fullmatch(r"workout_rows_[0-5]", exc.code)):
                 failure["level6_weekly"].update(
                     partial_week=exc.partial_week, partial_workouts=exc.partial_workouts)
             return failure

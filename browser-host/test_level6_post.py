@@ -657,6 +657,12 @@ with tempfile.TemporaryDirectory(prefix="l6-native-recovery-") as tmp:
         check("the additional pass reuses the exact capture and a bounded timeout",
               [psm for _, psm, _ in calls] == ['6', '11', '4', '6']
               and calls[-1] == (source, '6', l6.OCR_PASS_TIMEOUT), repr(calls))
+        saved_rows = five_rows
+        five_rows = "\n".join(OBSERVED_BLOCK_OCR.splitlines()[:4])
+        native_result = ("\n".join(EXPECTED_CANONICAL.splitlines()[2:]), False)
+        check("two initial rows can recover from six dated native rows",
+              l6.run_weekly_ocr(source) == (EXPECTED_CANONICAL, False))
+        five_rows = saved_rows
         native_result = ("", True)
         check("a truncated native pass cannot validate the preview",
               l6.run_weekly_ocr(source) == ("", True))
@@ -1623,6 +1629,16 @@ with tempfile.TemporaryDirectory(prefix="l6-op-") as root:
           and "ocr_text" not in payload and not res["browser_artifacts"])
     check("a partial result remains on the newest capture",
           [c["index"] for c in driver.captured] == [0] and all_cleaned(driver))
+    partial = "\n".join(partial.splitlines()[:3] + partial.splitlines()[-1:])
+    driver = FakeDriver(candidates=[CAND0, CAND1])
+    res = run_op(driver=driver, root=root, ocr_runner=read_partial)
+    payload = res["level6_weekly"]
+    check("two nonadjacent workouts retain dates without borrowing another post",
+          res["status"] == "error" and payload["error_code"] == "workout_rows_2"
+          and payload.get("partial_workouts") == {
+              "2026-09-14": "BACK SQUAT", "2026-09-19": "CARDIO MAYHEM"}
+          and len(driver.captured) == 1 and all_cleaned(driver))
+
 
 
 with tempfile.TemporaryDirectory(prefix="l6-op-") as root:
