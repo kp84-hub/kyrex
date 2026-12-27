@@ -391,3 +391,39 @@ def test_discovery_chat_worker(pilot, monkeypatch):
         assert changes == [['switch.desk_lamp', 'switch.wall']]
     finally:
         worker.stop()
+
+
+@pytest.mark.parametrize('code', [500, 502, 403, 405, 302, 200])
+def test_inventory_states_fallback(pilot, monkeypatch, code):
+    monkeypatch.setenv(ha.ENV_PREFIX + 'DISCOVERY', '1')
+    calls = []
+
+    class States(Response):
+        def iter_content(self, **kwargs):
+            yield json.dumps([
+                {'entity_id': 'switch.wall', 'state': 'on',
+                 'attributes': {'friendly_name': 'Wall Outlet', 'device_class': 'outlet'}},
+                {'entity_id': 'lock.front'},
+            ]).encode()
+
+    class Transport(SwitchTransport):
+        def request(self, method, url, **kwargs):
+            assert not kwargs['allow_redirects']
+            calls.append((method, url.removeprefix(pilot.values['URL'])))
+            return Response(status=code) if method == 'POST' else States()
+
+    conn = ha._connection('alice')
+    rows = ha._inventory(Transport(pilot), conn)
+    assert calls == [('POST', '/api/template'), ('GET', '/api/states')]
+    assert [d.name for d in ha.hd.select(rows, conn, ha.hd.command('List my home devices'))] == ['Wall Outlet']
+    with pytest.raises(ha.hd.DeviceError):
+        ha.hd.select(rows, conn, ha.hd.command('Turn off everything downstairs'))
+
+
+def test_inventory_dual_failure(pilot):
+    class Failed(SwitchTransport):
+        def request(self, method, url, **kwargs):
+            return Response(status=500 if method == 'POST' else 403)
+
+    with pytest.raises(ha.HomeAssistantError, match='template HTTP 500, states HTTP 403'):
+        ha._inventory(Failed(pilot), ha._connection('alice'))

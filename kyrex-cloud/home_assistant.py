@@ -180,14 +180,22 @@ def _read_json(response):
 def _inventory(session, connection):
     try:
         with _call(session, connection, 'POST', '/api/template', {'template': hd.INVENTORY}) as response:
-            if response.status_code == 200:
-                return _read_json(response)
-            if response.status_code not in (400, 403, 404, 405):
-                raise HomeAssistantError('Home Assistant could not read the device inventory.')
+            status = response.status_code
+            if status == 200:
+                try:
+                    rows = _read_json(response)
+                    if isinstance(rows, list) and all(isinstance(row, list) and len(row) == 7 for row in rows):
+                        return rows
+                except (ValueError, RecursionError):
+                    pass  # A proxy can return HTML even with HTTP 200.
+            elif status in (401, 407, 429):
+                raise HomeAssistantError(f'Home Assistant inventory request rejected (HTTP {status}).')
         # Some installations disable template access. Never infer areas.
         with _call(session, connection, 'GET', '/api/states') as response:
             if response.status_code != 200:
-                raise HomeAssistantError('Check Home Assistant device read permissions.')
+                raise HomeAssistantError(
+                    f'Home Assistant inventory failed (template HTTP {status}, states HTTP {response.status_code}). '
+                    'Check the private proxy and Home Assistant read permissions.')
             states = _read_json(response)
         if not isinstance(states, list):
             raise ValueError
