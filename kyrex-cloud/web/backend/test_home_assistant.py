@@ -451,3 +451,27 @@ def test_listing_only_uses_states(pilot, text):
     with pytest.raises(ha.HomeAssistantError, match='states request failed .*401'):
         ha._targets(client, ha._connection('alice'), ha.hd.command(text))
     assert client.calls == [('GET', pilot.values['URL'] + '/api/states')]
+
+
+@pytest.mark.parametrize('areas', [False, True])
+def test_inventory_cold_route(pilot, areas):
+    class Slow(SwitchTransport):
+        def request(self, method, url, **kwargs):
+            self.calls.append((method, url))
+            assert kwargs['timeout'] == (3, 12)
+            raise requests.Timeout('private transport details')
+
+    client = Slow(pilot)
+    with pytest.raises(ha.HomeAssistantError, match='inventory timed out') as exc:
+        ha._inventory(client, ha._connection('alice'), include_areas=areas)
+    assert 'private transport details' not in str(exc.value)
+    assert len(client.calls) == 1
+
+
+def test_inventory_invalid_response(pilot):
+    class Invalid(SwitchTransport):
+        def request(self, method, url, **kwargs):
+            return Response()
+
+    with pytest.raises(ha.HomeAssistantError, match='invalid inventory response'):
+        ha._inventory(Invalid(pilot), ha._connection('alice'), include_areas=False)
