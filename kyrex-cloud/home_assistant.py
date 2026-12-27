@@ -216,8 +216,12 @@ def _inventory(session, connection, include_areas=True):
         return rows
     except HomeAssistantError:
         raise
-    except (requests.RequestException, KeyError, TypeError, AttributeError, ValueError, RecursionError):
-        raise HomeAssistantError('Unable to read the Home Assistant inventory. Check connectivity and permissions.') from None
+    except requests.Timeout:
+        raise HomeAssistantError('Home Assistant inventory timed out. Check the Tailscale connection.') from None
+    except requests.RequestException:
+        raise HomeAssistantError('Home Assistant inventory connection failed or was interrupted. Check the private proxy.') from None
+    except (KeyError, TypeError, AttributeError, ValueError, RecursionError):
+        raise HomeAssistantError('Home Assistant returned an invalid inventory response. Check the server address.') from None
 
 
 def _targets(session, connection, request):
@@ -322,7 +326,10 @@ def submit(owner, bot, conversation, text, turn, store, prepared=None):
 
 
 def _call(session, connection, method, path, payload=None):
-    return session.request(method, connection.base + path, json=payload, timeout=(3, 3),
+    # The proxy can accept immediately while Tailscale establishes a route.
+    # Allow a cold route for discovery only. Never retry a service call.
+    inventory = (method, path) in (('GET', '/api/states'), ('POST', '/api/template'))
+    return session.request(method, connection.base + path, json=payload, timeout=(3, 12 if inventory else 3),
                            allow_redirects=False, stream=True,
                            proxies={'http': connection.proxy},
                            headers={'Authorization': f'Bearer {connection.token}',
