@@ -24,6 +24,7 @@ from task_store import CloudTaskStore, DuplicateTaskId, TaskWorker
 
 
 NOW = datetime(2026, 10, 26, 10, tzinfo=ZoneInfo('America/New_York'))
+TRIP = "Hey, add January 9th to my calendar for Harper’s camping trip."
 REQUESTS = [
     'add a calender event for tomorrow at 8:30am to 9:30am for Milo at Eastside Animal Clinic for a vitamin injection',
     'this is a new task. Can you add this to my calender Milo at 8:30am to 9:30am tomorrow at Eastside Animal Clinic for a vitamin injection',
@@ -620,7 +621,7 @@ def test_reminder_followup_keeps_ambiguous_or_incomplete_context_out_of_the_draf
 
 
 @pytest.mark.parametrize('policy', [serve.CALENDAR_PRESET, serve.COORDINATOR_PRESET])
-@pytest.mark.parametrize('owner_text', [ADVENT_REQUEST, REQUESTS[1]])
+@pytest.mark.parametrize('owner_text', [ADVENT_REQUEST, REQUESTS[1], TRIP])
 def test_chat_create_reaches_real_queue_review_and_replay(calendar_handoff, policy, owner_text):
     store, conv, bot = calendar_handoff
     bot['policy'] = policy
@@ -835,3 +836,32 @@ def test_calendar_agenda_padded_day_and_time_then_duration():
     assert length.value.draft['missing'] == 'duration'
     intent = cal_writer.parse_create_request('45 minutes', pending=length.value.draft)
     assert intent['end'] == '2026-10-02T14:45:00'
+
+
+@pytest.mark.parametrize('text', [
+    TRIP,
+    "Hey, add January ninth to my calendar for Harper’s camping trip.",
+    "Add January the ninth, 2027 to my calendar for Harper’s camping trip.",
+    "Hey Kyrex, can you add Harper’s camping trip to my calendar on Jan. 9?",
+    "Put Harper’s camping trip on January 9 on my main calendar",
+    "Add January 9, 2027 to my calendar for Harper’s camping trip",
+])
+def test_spoken_calendar_day(text):
+    now = datetime(2026, 12, 26, 21, tzinfo=ZoneInfo('America/New_York'))
+    assert shared._calendar_create_request(text)
+    assert cal_writer.parse_create_request(text, now=now) == {
+        'title': 'Harper’s camping trip', 'start': '2027-01-09',
+        'end': '2027-01-10', 'all_day': True}
+
+
+def test_calendar_day_preserves_explicit_year_time_and_today():
+    assert cal_writer.parse_create_request('Put Field day on my calendar for January twenty first', now=NOW)['start'] == '2027-01-21'
+    assert cal_writer.parse_create_request('Add January 9, 2025 to my calendar for Field day', now=NOW)['start'] == '2025-01-09'
+    assert cal_writer.parse_create_request('Add October 26 to my calendar for Field day', now=NOW)['start'] == '2026-10-26'
+    assert cal_writer.parse_create_request('Add January 9 to my calendar for Lunch from 1pm to 2pm', now=NOW)['end'] == '2027-01-09T14:00:00'
+
+
+@pytest.mark.parametrize('extra', ['and invite Bob', 'through January 11', 'every week', 'at noon', 'for 3 days'])
+def test_calendar_day_does_not_swallow_extra_instructions(extra):
+    with pytest.raises(cal_writer.CalendarWriterError):
+        cal_writer.parse_create_request('Add January 9 to my calendar for Field day ' + extra, now=NOW)
