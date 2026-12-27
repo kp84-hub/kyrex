@@ -1,5 +1,6 @@
 """Kyrex Voice for Windows. No microphone starts until an explicit user action."""
 import kbot_playback
+import kbot_listening
 import base64
 import ctypes
 from ctypes import wintypes
@@ -102,6 +103,7 @@ class Controller:
     def __init__(self, update, account):
         self.update = update; self.account = account; self.stopped = threading.Event(); self.thread = None
         self.client = None
+        self.listening = None
         self.playback = kbot_playback.Playback()
 
     @property
@@ -180,6 +182,8 @@ class Controller:
             progress('wake_start')
             threading.Thread(target=self.heartbeat, args=(client, stopped, connection), daemon=True).start()
             hands_free = self.hands_free
+            if hands_free and getattr(self.account, 'session_control', False) is True:
+                self.listening = kbot_listening.Listening()
             kws = spotter() if wake and not hands_free else None
             first_open = True
             following_up = 0
@@ -242,6 +246,7 @@ class Controller:
                 if stopped.is_set(): return
                 if not connection.healthy.is_set() or connection.epoch != epoch:
                     raise VoiceError('Connection interrupted before submission. Your recording was discarded; no command was sent.')
+                voice_reply = None
                 if hands_free:
                     if not text.strip():
                         continue
@@ -249,13 +254,28 @@ class Controller:
                         stopped.set()
                         self.update('PC listening ended')
                         return
+                    accepts = getattr(self.account, 'accepts_command', None)
+                    if self.listening:
+                        if not self.listening.matches(frames):
+                            continue
+                        if kbot_listening.words(text) == kbot_listening.TRAIN:
+                            sample = kbot_listening.features(frames)
+                            if sample is not None and sample[2] >= 18:
+                                self.listening.profile = sample
+                                voice_reply = 'Voice filter on until you stop listening.'
+                            else:
+                                voice_reply = 'I need a clearer voice sample. Try again.'
+                        elif not self.listening.directed(self.account, text, epoch):
+                            continue
+                    elif accepts and not accepts(text):
+                        continue
                 failure = 'request_error'
                 self.update('Kyrex is working…', transcript=text)
                 desktop = getattr(self.account, 'desktop', None)
                 reply = NotImplemented
                 if hands_free:
                     phrase = ' '.join(text.casefold().strip(' .?!').split())
-                    reply = self.playback.command(phrase, stopped) or NotImplemented
+                    reply = voice_reply or self.playback.command(phrase, stopped) or NotImplemented
                 if desktop and reply is NotImplemented:
                     def desktop_update(message=None, **details):
                         self.update(message, **details)
@@ -299,6 +319,8 @@ class Controller:
                     self.play(audio, stopped)
                 else:
                     self.speak_device(reply, stopped)
+                if self.listening:
+                    self.listening.remember(reply, epoch)
                 if hands_free and stopped.wait(.3):
                     return
                 following_up = 0 if failed_turn else settings.get('follow_up_seconds', 8)
@@ -314,6 +336,7 @@ class Controller:
                     self.update(str(error) if isinstance(error, VoiceError) else 'Voice could not start or complete. Check microphone access and your voice chat.')
         finally:
             stopped.set()
+            self.listening = None
             self.playback.close()
             if client: client.stop()
             self.client = None
@@ -355,6 +378,10 @@ class Controller:
                 if self.playback.enabled and self.playback.saved:
                     threshold = max(.012, noise * 2.2)
                 voiced = rms >= threshold
+                if voiced and not frames:
+                    # Require energy beyond a short key impact in each onset block.
+                    slices = samples.reshape(10, -1)
+                    voiced = np.count_nonzero(np.mean(slices * slices, axis=1) >= (threshold * .5)**2) >= 3
                 if not frames:
                     lead.append(block)
                     if not voiced:

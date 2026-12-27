@@ -108,7 +108,7 @@ def ask(controller, review, connection, stop_command):
         if shared:
             prompt = SHARED.get(getattr(review, 'button', None), prompt)
         if not getattr(review, 'boxes', None):
-            prompt += ' Say “yes, approve” or “cancel”.'
+            prompt = 'Approve or deny?'
         # Do not capture speech until playback and its tail are over.
         if shared:
             audio = controller.client.speech(prompt)
@@ -132,7 +132,8 @@ def ask(controller, review, connection, stop_command):
             controller.update('PC listening ended')
             return
         approved, choice = decision(review, answer)
-        if approved:
+        listening = getattr(controller, "listening", None)
+        if approved and (not listening or listening.matches(frames)):
             controller.client.json('heartbeat')
             if not pending.is_set():
                 review.finish(True, choice=choice)

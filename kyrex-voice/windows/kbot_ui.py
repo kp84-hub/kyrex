@@ -315,7 +315,7 @@ def visual_target(root, api, label, desktop, identity, turn, *, video=False):
         number = turn.pick(f'Choose “{label}” by number. This preview stays on your PC.', raw, boxes, False)
         refocus(desktop, identity, turn)
     else:
-        if not kbot_cloud.approved(turn, desktop, identity):
+        if not kbot_cloud.permitted(turn, desktop, identity):
             preview, _ = scene(crop, [])
             turn.confirm(f'Find “{label}” by sending this view with control markers to Groq once? '
                          'Say start smart vision to approve a window for this session.',
@@ -645,7 +645,7 @@ def look(question, turn):
                 break
         else:
             raise TargetError('Please make the window smaller and ask again.')
-        if not kbot_cloud.approved(turn, desktop, identity):
+        if not kbot_cloud.permitted(turn, desktop, identity):
             turn.confirm('Send this window and question to Vision Bot (Groq) once? '
                          'Review the image for private details.\\n' + question,
                          'Share window once', raw)

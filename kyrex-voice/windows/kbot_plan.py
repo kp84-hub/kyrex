@@ -21,10 +21,12 @@ import uuid
 
 def request(text):
     phrase = ' '.join(text.casefold().strip(' .?!').split())
-    phrase = re.sub(r'^(?:(?:kyrex|kbot|hey kbot)[, ]+)?(?:and )?(?:now[, ]+|then |next[, ]+)?'
+    phrase = re.sub(r'^(?:hey[, ]+|ok(?:ay)?[, ]+)?(?:(?:kyrex|kbot)[, ]+)?(?:um[, ]+|uh[, ]+)?(?:and )?(?:now[, ]+|then |next[, ]+)?'
                     r'(?:(?:can|could|would|will) you (?:go ahead and )?|i (?:need|want) you to |'
                     r"i(?:'|’)d like you to |go ahead and )?(?:please )?", '', phrase)
+    phrase = re.sub(r'^(?:go ahead and |just |could you |can you )', '', phrase)
     phrase = re.sub(r',? please$', '', phrase)
+    phrase = re.sub(r'^(click|tap|press|hit|scroll|open|close) (.+?) for me$', r'\1 \2', phrase)
     return phrase
 
 
@@ -269,8 +271,11 @@ def run(session, text, client, stopped, valid, update, fallback):
     turn.watch = getattr(session, 'watch', None)
     memory = getattr(session, 'goal_memory', None)
     session.goal_memory = None
+    spoken_steps = bool(steps)
     steps = kbot_task.route(request(text), steps, turn, memory)
     turn.direct = bool(steps) and not getattr(turn, "inferred", False)
+    turn.session_control = (spoken_steps and turn.direct and getattr(session, 'session_control', False) is True
+                            and session.desktop_mode and session.controls)
     completed = []
     follow = request(text)
     if follow.startswith('show numbered controls for '):
