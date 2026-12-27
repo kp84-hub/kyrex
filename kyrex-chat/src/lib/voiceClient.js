@@ -264,7 +264,7 @@ export class VoiceClient {
     window.speechSynthesis?.cancel(); done?.();
   }
   talkNow() {
-    if (this.phase === 'stopped') return this.start(false);
+    if (this.phase === 'stopped') return this.start(false, false);
     if (this.phase === 'listening') return this.capture();
     if (this.phase === 'paused') this.toggleCapturePause();
     if (['recording', 'followup', 'followup_wait'].includes(this.phase)) {

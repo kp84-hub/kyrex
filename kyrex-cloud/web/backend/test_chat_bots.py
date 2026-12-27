@@ -995,7 +995,8 @@ def test_existing_workout_bot_receives_goal_actions_with_unknown_activity_and_fr
     assert 'even if the activity label is unknown' in prompts[0]
     if goal=='weight_management':
         assert 'lose 4 kg while building muscle' in snapshot['fitness_profile']['goal_details']
-    assert '110' not in json.dumps(snapshot['fitness_profile'])
+    # Compare the owner's weight directly. Timestamp digits can contain any weight.
+    assert snapshot['fitness_profile']['weight_kg'] == 72
     assert json.dumps(profile_db,sort_keys=True)==before
     assert _terminal(frames)['status']=='complete'
     assert any(frame['type']=='workout_report' for frame in frames)
