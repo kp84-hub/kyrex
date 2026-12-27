@@ -108,7 +108,7 @@ def ask(controller, review, connection, stop_command):
         if shared:
             prompt = SHARED.get(getattr(review, 'button', None), prompt)
         if not getattr(review, 'boxes', None):
-            prompt += ' Say “yes, approve” or “cancel”.'
+            prompt = 'Approve or deny?'
         # Do not capture speech until playback and its tail are over.
         if shared:
             audio = controller.client.speech(prompt)

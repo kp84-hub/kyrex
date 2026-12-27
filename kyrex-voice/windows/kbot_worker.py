@@ -2,6 +2,8 @@
 import json
 import os
 import queue
+import re
+import time
 import sys
 import threading
 import uuid
@@ -22,6 +24,30 @@ class DesktopSession:
     planning = False
     controls = False
     desktop_mode = False
+
+    def accepts_command(self, text):
+        """Filter ambient transcripts before publishing a turn or consulting a planner."""
+        phrase = kbot_plan.request(text)
+        if not phrase or re.fullmatch(r'[\[(]?(?:(?:keyboard|typing|mouse|clicking|background) )?(?:clicks?|clicking|noise|sounds?|typing|music|silence)[\])]?', phrase):
+            return False
+        if re.match(r'^(?:hey )?(?:kyrex|kbot)[, ]+', text.strip(), re.I):
+            return True
+        pending = getattr(self, 'pending_action', None)
+        if pending and time.monotonic() < pending[0]:
+            return True
+        if kbot_plan.local_plan(text):
+            return True
+        if re.match(r'^(?:open|launch|click|tap|press|hit|scroll|switch|move|drag|point|play|pause|'
+                    r'search|navigate|visit|browse|type|email|send|compose|draft|write|select|'
+                    r'maximize|minimize|restore|close|resize|focus|watch|mute|unmute|'
+                    r'(?:make|create|add) (?:me )?(?:a |the )?(?:new )?folder|'
+                    r'(?:start|stop|enable|disable|turn on|turn off) video mode|video mode|'
+                    r'go to|pull up|take me to|help|what can (?:you do|i say))\b', phrase):
+            return True
+        if getattr(self, 'feed_context', None) and re.match(r'^(?:keep |check |any more|how about|what about|read |look for)', phrase):
+            return True
+        return bool((getattr(self, 'goal_memory', None) or getattr(self, 'window_context', None))
+                    and (kbot_plan.kbot_task.FOLLOW.fullmatch(phrase) or phrase in ('make it bigger', 'make it smaller')))
 
     def desktop(self, text, client, stopped, valid, update):
         if not self.desktop_mode and screen_review.requested(text):
@@ -173,6 +199,8 @@ def main():
     account = DesktopSession(config['origin'], config['session'])
     account.desktop_mode = config.get('desktop') is True
     account.controls = account.desktop_mode and config.get('control') is True
+    # Native Start binds this grant to this worker. Stop destroys the worker.
+    account.session_control = account.controls
     account.planning = account.controls and config.get('planning') is True
     if sys.argv[1:] == ['--startup-probe']:
         account.voice_settings = lambda client: {'configured': False}

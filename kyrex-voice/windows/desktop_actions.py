@@ -77,7 +77,7 @@ class Draft(Review):
         win.attributes('-topmost', True)
         ttk.Label(win, text='Insert at the cursor in the active Notepad tab?').pack(padx=20, pady=10)
         ttk.Label(win, text=self.raw, wraplength=420).pack(padx=20, pady=8)
-        ttk.Label(win, text='Say “yes, approve” or “cancel”. Expires in 30 seconds.').pack()
+        ttk.Label(win, text='Say “approve” or “deny”. Expires in 30 seconds.').pack()
         def close(approved=False):
             self.finish(approved)
             win.destroy()

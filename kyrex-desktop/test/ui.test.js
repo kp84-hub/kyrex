@@ -328,10 +328,10 @@ test('approval mic has a separate state and clears on Stop', async () => {
   f.handlers.get('native-voice')({ payload: 'approval' });
   const icon = f.root.querySelector('.orb');
   assert.equal(icon.dataset.voice, 'approval');
-  assert.match(icon.title, /Approve or cancel/);
+  assert.match(icon.title, /Approve or deny/);
   f.handlers.get('native-voice')({ payload: 'off' });
   assert.equal(icon.dataset.mode, undefined);
-  assert.doesNotMatch(icon.title, /Approve or cancel/);
+  assert.doesNotMatch(icon.title, /Approve or deny/);
   f.dispose();
 });
 

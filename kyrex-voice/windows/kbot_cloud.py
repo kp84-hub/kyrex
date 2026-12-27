@@ -82,9 +82,21 @@ def approved(turn, desktop, identity):
     return True
 
 
+def session_access(turn, desktop, identity):
+    if getattr(turn, 'session_control', False) is not True or not turn.direct or turn.watch:
+        return False
+    if not turn.live() or desktop.identity() != identity:
+        raise TargetError('The active window or control session changed.')
+    return True
+
+
+def permitted(turn, desktop, identity):
+    return approved(turn, desktop, identity) or session_access(turn, desktop, identity)
+
+
 def navigation(turn, desktop, identity, item):
-    """Only a spoken request in the live Smart window can use session approval."""
-    if not getattr(turn, 'direct', False) or not approved(turn, desktop, identity):
+    """Only direct commands can use the active window grant."""
+    if not getattr(turn, 'direct', False) or not permitted(turn, desktop, identity):
         return False
     import pointer_control as pointer
     if item.CurrentIsPassword or item.CurrentIsOffscreen or not item.CurrentIsEnabled:

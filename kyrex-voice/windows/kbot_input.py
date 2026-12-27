@@ -43,9 +43,14 @@ def intent(phrase):
     if phrase in SHORTCUTS:
         return Action('keys', SHORTCUTS[phrase])
     key = re.fullmatch(r'(?:press|hit|use) (?:the )?(.+?)(?: key)?', phrase)
+    if not key:
+        key = re.fullmatch(r'(?:click|tap)(?: on)? (?:the )?(.+?) key', phrase)
+    if not key:
+        key = re.fullmatch(r'(?:click|tap)(?: on)? (?:the )?(enter|escape|esc|spacebar|return)', phrase)
     if key:
         name = ' '.join(key[1].replace('ctrl', 'control').replace('+', ' ').replace(' arrow', '').split())
         name = name.replace(' plus ', ' ').removeprefix('arrow ')
+        name = {'esc':'escape', 'return':'enter', 'spacebar':'space', 'space bar':'space'}.get(name, name)
         if name in KEYS:
             return Action('keys', name)
     if phrase in ('show the mouse grid', 'show mouse grid', 'mouse grid'):
@@ -224,7 +229,7 @@ def changed(before, desktop, identity, turn):
 
 def navigation_hit(point, desktop, identity, turn, module, api):
     """Resolve visual coordinates to a live navigation control before using approval."""
-    if not getattr(turn, 'direct', False) or not kbot_cloud.approved(turn, desktop, identity):
+    if not getattr(turn, 'direct', False) or not kbot_cloud.permitted(turn, desktop, identity):
         return None
     try:
         item = api.ElementFromPoint(module.tagPOINT(*point))
@@ -347,9 +352,14 @@ def keyboard(step, crop, desktop, identity, root, module, api, turn, search=Fals
         if step.value in BROWSER_KEYS and desktop.process(identity[1]) not in ui.pointer.BROWSERS:
             raise TargetError('Bring a browser to the front for that shortcut.')
         prompt = 'Press ' + step.value + ' once? Check the focused control and any consequences.'
-    automatic = ((typing or step.value == 'enter') and kbot_cloud.navigation(turn, desktop, identity, item)
+    automatic = (((typing and getattr(turn, "watch", None)) or step.value == 'enter') and kbot_cloud.navigation(turn, desktop, identity, item)
                  and ui.pointer.search_field(item))
-    if not automatic:
+    navigation_key = (not typing and step.value in {
+        'tab', 'shift tab', 'escape', 'home', 'end', 'page up', 'page down',
+        'left', 'right', 'up', 'down', 'control f', 'control l', 'control t',
+        'control tab', 'control shift tab', 'control plus', 'control minus', 'control zero'
+    } and getattr(turn, 'direct', False) and kbot_cloud.permitted(turn, desktop, identity))
+    if not automatic and not navigation_key:
         turn.confirm(prompt + '\nWindow: ' + title[:100] + '\nField: ' + key_id[3][:80],
                      'Type once' if typing else 'Press keys once', marked(crop, []))
         ui.refocus(desktop, identity, turn)
@@ -360,6 +370,8 @@ def keyboard(step, crop, desktop, identity, root, module, api, turn, search=Fals
     idle(desktop)
     if getattr(turn, 'check_scope', None):
         turn.check_scope()
+    if navigation_key and not kbot_cloud.permitted(turn, desktop, identity):
+        raise TargetError('PC control ended.')
     if automatic and not kbot_cloud.navigation(turn, desktop, identity, same):
         raise TargetError('Search permission ended.')
     if typing:

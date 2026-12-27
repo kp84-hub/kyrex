@@ -44,11 +44,11 @@ class Prompt(Review):
                     panel.configure(cursor='crosshair')
                     panel.bind('<ButtonRelease-1>', select)
             ttk.Label(win, text=self.text, wraplength=490).pack(padx=18, pady=14)
-            hint = ('Say a number or “cancel”' if not self.button else 'Say a number, “share once” or “cancel”') if self.boxes else 'Say “yes, approve” or “cancel”'
+            hint = ('Say a number or “cancel”' if not self.button else 'Say a number, “share once” or “cancel”') if self.boxes else 'Say “approve” or “deny”'
             ttk.Label(win, text=hint).pack(pady=4)
-            ttk.Button(win, text='Cancel', command=finish).pack(side='left', padx=12, pady=12)
+            ttk.Button(win, text='Deny', command=finish).pack(side='left', padx=12, pady=12)
             if self.button:
-                ttk.Button(win, text=self.button, command=lambda: finish(True)).pack(side='right', padx=12, pady=12)
+                ttk.Button(win, text=self.button if self.boxes else "Approve", command=lambda: finish(True)).pack(side='right', padx=12, pady=12)
             win.protocol('WM_DELETE_WINDOW', finish)
             win.bind('<Escape>', lambda _: finish())
             def tick():

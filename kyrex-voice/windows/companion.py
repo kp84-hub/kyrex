@@ -249,6 +249,9 @@ class Controller:
                         stopped.set()
                         self.update('PC listening ended')
                         return
+                    accepts = getattr(self.account, 'accepts_command', None)
+                    if accepts and not accepts(text):
+                        continue
                 failure = 'request_error'
                 self.update('Kyrex is working…', transcript=text)
                 desktop = getattr(self.account, 'desktop', None)
@@ -355,6 +358,10 @@ class Controller:
                 if self.playback.enabled and self.playback.saved:
                     threshold = max(.012, noise * 2.2)
                 voiced = rms >= threshold
+                if voiced and not frames:
+                    # Require energy beyond a short key impact in each onset block.
+                    slices = samples.reshape(10, -1)
+                    voiced = np.count_nonzero(np.mean(slices * slices, axis=1) >= (threshold * .5)**2) >= 3
                 if not frames:
                     lead.append(block)
                     if not voiced:

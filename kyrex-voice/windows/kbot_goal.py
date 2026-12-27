@@ -134,6 +134,8 @@ def advance(goal, turn):
         raw, _ = ui.scene(frame, [])
         smart = kbot_cloud.approved(turn, desktop, identity)
         turn.smart_task = smart
+        if current != turn.scope and not smart and not turn.scope and kbot_cloud.session_access(turn, desktop, identity):
+            turn.scope = current
         if current != turn.scope and not smart:
             turn.confirm(f'Share up to {LIMIT-task.attempts+1} window views on {current[:90]} with Groq for this goal? '
                          'New content may include private details. I can scroll and point. Each click needs approval.\n' + goal,
