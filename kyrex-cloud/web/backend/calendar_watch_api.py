@@ -35,7 +35,8 @@ def response(value):
 def settings(user):
     store = watch.WatchStore(chat_service._task_store())
     cfg = store.settings(user)
-    return {'settings':{key:cfg[key] for key in ('enabled','emails','messages','bot_id','interval_seconds','last_scan','next_scan','detail')},
+    cfg.setdefault('trusted_sender', '')
+    return {'settings':{key:cfg[key] for key in ('trusted_sender','enabled','emails','messages','bot_id','interval_seconds','last_scan','next_scan','detail')},
         'bots':[{'id':b['id'],'name':b.get('name') or b['id']} for b in bots.load_bots().values()
                 if b.get('owner') == user and bots.is_running(b)],
         'conversation_id':watch.conversation_id(user), 'configured':bool(cfg['revision']),
@@ -52,6 +53,7 @@ def get_settings(request: Request):
 class Settings(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     enabled: bool
+    trusted_sender: str = Field(default='', max_length=254)
     emails: bool
     messages: bool
     bot_id: str = Field(max_length=128, pattern=r'^[A-Za-z0-9_-]*$')

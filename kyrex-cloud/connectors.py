@@ -1467,7 +1467,7 @@ class GmailRead:
             raise ConnectorUnavailable("malformed gmail message response")
         return _gmail_message(out, self._owner)
 
-    def read_message(self, message_id) -> dict:
+    def read_message(self, message_id, *, invite_rule=None) -> dict:
         """Fetch ONE message's bounded, readable BODY, by exact id.
 
         Asks the provider ``format=full`` and returns the SAME safe header
@@ -1475,7 +1475,7 @@ class GmailRead:
         part preferred, else the HTML part stripped to text), a ``body_type``,
         and a ``truncated`` flag. Unnamed text body parts stored externally
         are fetched through Gmail's body-part endpoint. Named attachments
-        and parts marked attachment are never fetched individually or decoded.
+        and attachment parts are excluded except for opt-in forwarded calendar invitations.
         If parsed body data is unavailable, one bounded original-MIME read
         discards all file parts and extracts only the message text. The body is redacted and
         bounded (:data:`_GMAIL_BODY_MAX`); a malformed MIME structure -- or a
@@ -1536,6 +1536,11 @@ class GmailRead:
                     hydrate(child)
         hydrate(out.get("payload"))
         result = _gmail_full_message(out, self._owner)
+        if invite_rule and out.get("id") == mid:
+            import calendar_invites
+            def fetch_calendar(aid):
+                return self._transport("GET", f"{api}/users/me/messages/{urllib.parse.quote(mid, safe='')}/attachments/{aid}", token, {})
+            result["invite"] = calendar_invites.extract(out, invite_rule, fetch_calendar)
         has_body = bool(str(result["body"]).strip())
         result["body_read_status"] = "full" if has_body else "unavailable"
         diagnostics.append({"stage": "parsed", "outcome": "retrieved" if has_body else "no_readable_body"})

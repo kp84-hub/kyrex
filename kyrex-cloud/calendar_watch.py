@@ -7,6 +7,8 @@ from contextlib import contextmanager
 import hashlib
 import json
 import sqlite3
+import re
+import calendar_invites as invites
 import time
 import uuid
 from datetime import datetime, timedelta
@@ -129,7 +131,10 @@ class WatchStore:
         # contract as an unconfigured owner, including after save/restart.
         return {**dict(row), **connectors.unseal_tokens(row['data']), 'enabled': bool(row['enabled'])}
 
-    def configure(self, owner, *, enabled, emails, messages, bot_id, interval_seconds):
+    def configure(self, owner, *, enabled, emails, messages, bot_id, interval_seconds, trusted_sender=''):
+        trusted_sender = trusted_sender.strip().lower() if enabled and emails else ''
+        if trusted_sender and not re.fullmatch(r"[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}", trusted_sender):
+            raise ValueError('Enter one sender email address.')
         if interval_seconds not in (3600, 7200, 21600, 86400):
             raise ValueError('Choose hourly, every 2 hours, every 6 hours, or daily.')
         if enabled and not (emails or messages): raise ValueError('Choose email, messages, or both.')
@@ -152,6 +157,11 @@ class WatchStore:
         else:
             cfg['binding'] = old.get('binding', {})
             cfg['destination'] = old.get('destination', {})
+        if trusted_sender:
+            context_bot(owner, bot_id, cfg, write=True)
+            if not cfg['destination']:
+                raise ValueError('Connect a writable calendar before enabling automatic additions.')
+            cfg.update(trusted_sender=trusted_sender, trusted_since=time.time())
         with self.db() as db:
             db.execute('INSERT INTO calendar_watch_settings(owner,revision,enabled,data,next_scan) VALUES (?,?,?,?,?) '
                 'ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision,enabled=excluded.enabled, '
@@ -233,7 +243,17 @@ class WatchStore:
                 if draft['needs']: signature['source'] = source['key']
                 fingerprint = sources.digest(signature)
                 data = {**draft, 'source': source, 'settings_revision': revision,
-                        'destination': cfg['destination'], 'detail': ''}
+                        'destination': cfg['destination'], 'detail': draft.get('detail', '')}
+                if data.get('automatic'):
+                    # Serialize competing scans on this owner's saved suggestions.
+                    prior = db.execute("SELECT data,state FROM calendar_suggestions WHERE owner=? AND state != 'dismissed'", (owner,))
+                    for previous in prior:
+                        other = connectors.unseal_tokens(previous['data'])
+                        if (other.get('uid') == data['uid'] or
+                                (previous['state'] in ('reviewing','unknown') and other.get('intent') and
+                                 invites.conflict(cal_writer.to_google_event(data['intent']), [cal_writer.to_google_event(other['intent'])]))):
+                            data.update(automatic=False, detail=CONFLICT)
+                            break
                 inserted = db.execute('INSERT OR IGNORE INTO calendar_suggestions VALUES (?,?,?,?,?,?,NULL,0,?)',
                     (uuid.uuid4().hex, owner, fingerprint, uuid.uuid4().hex, 'pending', connectors.seal_tokens(data), now)).rowcount
                 if inserted:
@@ -313,7 +333,7 @@ class WatchStore:
                 raise ValueError('Finish the current review before editing.')
             cfg = self.valid(owner, self.settings(owner)['revision'], row['source']['ref']['kind'])
             data = connectors.unseal_tokens(row['data'])
-            data.update(fields=fields, intent=intent, needs=[], settings_revision=cfg['revision'],
+            data.update(automatic=False, fields=fields, intent=intent, needs=[], settings_revision=cfg['revision'],
                         destination=cfg['destination'], detail='Details edited by you; review the saved event before approving.')
             db.execute("UPDATE calendar_suggestions SET revision=?,data=?,state='pending',task_id=NULL WHERE owner=? AND id=?",
                 (uuid.uuid4().hex, connectors.seal_tokens(data), owner, identity))
@@ -398,6 +418,26 @@ class WatchStore:
             verified_event_id=receipt['id'])
         return receipt
 
+    def announce_added(self, owner, row):
+        if row.get('addition_announced'):
+            return
+        announce(owner, row, added=True)
+        with self.db() as db:
+            data = connectors.unseal_tokens(row['data'])
+            data['addition_announced'] = True
+            db.execute("UPDATE calendar_suggestions SET data=? WHERE owner=? AND id=? AND state='added' AND data=?",
+                       (connectors.seal_tokens(data), owner, row['id'], row['data']))
+
+    def hold(self, owner, row, detail):
+        data = connectors.unseal_tokens(row['data'])
+        data.update(automatic=False, detail=detail)
+        with self.db() as db:
+            changed = db.execute("UPDATE calendar_suggestions SET state='pending',revision=?,data=?,task_id=NULL "
+                "WHERE owner=? AND id=? AND revision=? AND attempted=0 AND state IN ('pending','reviewing')",
+                (uuid.uuid4().hex, connectors.seal_tokens(data), owner, row['id'], row['revision'])).rowcount
+        if changed:
+            announce(owner, self.get(owner, row['id']))
+
     def outcome(self, owner, identity, revision, state, detail, *, attempt=False, verified_event_id=None):
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -415,6 +455,24 @@ class WatchStore:
             if not changed: raise ValueError('Event review changed.')
         if state in RESOLVED:
             clear_notifications(owner, row)
+            if state == 'added' and row.get('automatic'):
+                try:
+                    self.announce_added(owner, self.get(owner, identity))
+                except Exception:
+                    pass  # Replayed from confirmed rows on the next scan.
+
+
+CONFLICT = 'Calendar conflict. Review this invitation before adding it.'
+UNVERIFIED = 'Could not verify this invitation or calendar. Review before adding.'
+
+
+def announce(owner, row, added=False):
+    from chat_notifications import NotificationStore
+    fields = row['fields']
+    label = 'Added' if added else 'Conflict' if row.get('detail') == CONFLICT else 'Review'
+    title = f"{label} · {fields['date']} {fields['start']} · {fields['title']}"
+    key = 'calendar-added:' if added else 'calendar-suggestion:'
+    NotificationStore().record(owner, key + row['id'], 'automation', title, conversation_id(owner))
 
 
 def submit_due(tasks, now=None):
@@ -453,7 +511,7 @@ def suggestion_event(owner, row):
     return event
 
 
-def pending_event(owner, row):
+def pending_event(owner, row, *, check_overlap=False):
     """Complete lookup in the exact selected calendar; errors block creation."""
     intent = cal_writer.load_intent(row['intent'])
     zone = ZoneInfo(cal_writer.TIMEZONE)
@@ -476,6 +534,8 @@ def pending_event(owner, row):
         (old.get('id') == event['id'] or
          (' '.join(str(old.get('summary') or '').casefold().split()) == ' '.join(intent['title'].casefold().split())
           and when(old.get('start')) == when(event['start']) and when(old.get('end')) == when(event['end'])))]
+    if check_overlap:
+        return event, matches, invites.conflict(event, existing)
     return event, matches
 
 
@@ -516,6 +576,9 @@ def run_scan(ctx, owner, text, task_id, send, *, on_result=None, on_progress=Non
         characters = 0
         for index, source in enumerate(found):
             content = source['text']
+            if source.get('invite'):
+                scanned.append(source)
+                continue
             if events.eventlike(content):
                 if len(batch) >= 20 or characters + len(content) > 60000:
                     detail = 'More possible event messages remain for the next scan.'
@@ -531,6 +594,7 @@ def run_scan(ctx, owner, text, task_id, send, *, on_result=None, on_progress=Non
         active()
         rejected = set()
         drafts = asyncio.run(events.extract(owner, bot, batch, rejected)) if batch else []
+        drafts.extend((s, dict(s['invite'])) for s in scanned if s.get('invite'))
         if rejected:
             detail = 'Some messages could not be interpreted and will be retried.'
             for source in batch:
@@ -554,28 +618,47 @@ def run_scan(ctx, owner, text, task_id, send, *, on_result=None, on_progress=Non
         for source, draft in drafts:
             if can_compare and draft['intent']:
                 try:
-                    _, matches = pending_event(owner, {**draft, 'destination':cfg['destination'], 'fingerprint':''})
+                    candidate, matches, overlap = pending_event(owner, {**draft, 'destination':cfg['destination'], 'fingerprint':''}, check_overlap=True)
                 except (connectors.ConnectorError, OSError):
                     can_compare = False
                     notes.append(CALENDAR_UNVERIFIED)
                 else:
                     if matches:
                         continue
+                    if source.get('invite') and draft.get('uid'):
+                        collision = any(other is not draft and other.get('intent') and other['intent'] != draft['intent']
+                            and (other.get('uid') == draft['uid'] or invites.conflict(candidate, [cal_writer.to_google_event(other['intent'])]))
+                            for _, other in drafts)
+                        if overlap or collision:
+                            draft['detail'] = CONFLICT
+                        else:
+                            draft['automatic'] = True
+            if source.get('invite') and not can_compare:
+                draft['detail'] = UNVERIFIED
             filtered.append((source, draft))
         stage = 'saving'
         active()
         created = store.observe(owner, revision, scanned, filtered, now, reports)
         # Replayable delivery. The same suggestion is announced once.
         stage = 'notifications'
-        from chat_notifications import NotificationStore
-        pending = [row for row in store.rows(owner, active_only=True) if row['state'] == 'pending']
+        pending = []
+        for item in store.rows(owner):
+            row = {**item, **connectors.unseal_tokens(item['data'])}
+            if row['state'] == 'added' and row.get('automatic'):
+                store.announce_added(owner, row)
+            elif row['state'] == 'pending' or (row['state'] == 'reviewing' and row.get('automatic') and not store.tasks.get(row['task_id'])):
+                pending.append(row)
         if pending:
             from chat_service import ensure_calendar_suggestions_conversation
-            conversation = ensure_calendar_suggestions_conversation(owner)
-            notifications = NotificationStore()
+            ensure_calendar_suggestions_conversation(owner)
             for row in pending:
-                notifications.record(owner, 'calendar-suggestion:' + row['id'],
-                    'automation', 'Calendar suggestion ready', conversation)
+                if row.get('automatic'):
+                    try:
+                        store.review(owner, row['id'], row['revision'])
+                    except Exception:
+                        store.hold(owner, row, UNVERIFIED)
+                else:
+                    announce(owner, row)
         if created:
             count_note = f'{created} new Calendar suggestion' + ('.' if created == 1 else 's.')
         elif any(row['status'] != 'checked' for row in reports.values()):
@@ -632,7 +715,12 @@ def run_review(ctx, owner, text, task_id, cid, send, *, on_result=None,
                 or task.get('executor_prefix') != 'event_calendar' or task.get('task_text') != text):
             raise ValueError('Calendar suggestion or its task changed. Open a fresh review.')
         context_bot(owner, cfg['bot_id'], cfg, write=True)
-        sources.reread(owner, cfg, row['source'])
+        current = sources.reread(owner, cfg, row['source'])
+        if row.get('automatic'):
+            invite = current.get('invite') or {}
+            if (not cfg.get('trusted_sender') or not invite.get('uid') or invite['uid'] != row.get('uid')
+                    or invite['intent'] != row['intent'] or invite['fields'] != row['fields']):
+                raise ValueError(UNVERIFIED)
         if destination(owner) != row['destination']:
             raise ValueError('The calendar account or destination changed. Save event review settings again.')
         return row
@@ -645,20 +733,27 @@ def run_review(ctx, owner, text, task_id, cid, send, *, on_result=None,
         send(owner, message)
     try:
         row = active()
-        event, matches = pending_event(owner, row)
+        event, matches, overlap = pending_event(owner, row, check_overlap=True)
         if matches:
             store.outcome(owner, identity, revision, 'duplicate', 'This event is already on your calendar.')
             reply('This event is already on your calendar. No duplicate was added.'); return
         detail = json.dumps({'account':row['destination']['email'], 'calendar':row['destination']['calendar'],
             'timezone':cal_writer.TIMEZONE, 'event':{k:v for k,v in event.items() if k != 'id'},
             'source':row['source']['label'], 'evidence':row['evidence']}, ensure_ascii=False, indent=2)
-        approved = serve._request_in_process_approval(ctx, owner, send, tier=1,
+        automatic = row.get('automatic', False)
+        if automatic and overlap:
+            store.hold(owner, row, CONFLICT)
+            reply(CONFLICT); return
+        approved = automatic or serve._request_in_process_approval(ctx, owner, send, tier=1,
             summary=cal_writer.summary_line(row['intent']), detail=detail,
             on_approval=on_approval, on_approval_resolved=on_approval_resolved)
         if not approved:
             reply('Calendar review declined or expired. No event was added.'); return
         row = active()
-        fresh, matches = pending_event(owner, row)
+        fresh, matches, overlap = pending_event(owner, row, check_overlap=True)
+        if automatic and overlap:
+            store.hold(owner, row, CONFLICT)
+            reply(CONFLICT); return
         if matches or fresh != event:
             raise ValueError('The calendar changed during review. Check it before opening a new review.')
         active()
@@ -675,12 +770,16 @@ def run_review(ctx, owner, text, task_id, cid, send, *, on_result=None,
             if receipt is None:
                 raise
         else:
-            store.outcome(owner, identity, revision, 'added', 'Added to your calendar after your approval.')
+            store.outcome(owner, identity, revision, 'added', 'Added from a verified forward.' if automatic else 'Added to your calendar after your approval.')
         reply(cal_writer.format_receipt(row['intent'], receipt), event_id=receipt['id'])
     except Exception as exc:
         # Never disclose provider response text, source bodies or credentials.
         row = store.get(owner, identity)
-        if row['attempted']:
+        if (row.get('automatic') and not row['attempted'] and row['revision'] == revision
+                and row['task_id'] == task_id and row['state'] == 'reviewing'):
+            store.hold(owner, row, UNVERIFIED)
+            reply(UNVERIFIED)
+        elif row['attempted']:
             reply('The calendar result is unknown. Check Calendar before trying again. This event will not be automatically retried.')
         else:
             detail = str(exc) if isinstance(exc, ValueError) else 'The connected calendar or source could not be verified.'
