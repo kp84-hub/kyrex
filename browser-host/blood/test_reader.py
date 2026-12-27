@@ -64,6 +64,29 @@ class PublicReads(unittest.TestCase):
             self.assertEqual(self.execute(pair(URL))['status'], 'error')
         self.driver.open.assert_not_called()
 
+    def test_public_chromium_rejects_posts_and_foreign_requests(self):
+        driver = operator.PlaywrightDriver('.', managed=True)
+        driver._public_url = URL
+        for method, url, navigation in [('POST', URL, False), ('GET', 'https://example.net/', False),
+                                        ('GET', OTHER, True), ('GET', 'http://example.org/news', False)]:
+            route = Mock()
+            route.request.method = method
+            route.request.url = url
+            route.request.is_navigation_request.return_value = navigation
+            with patch.object(reader, 'resource') as fetch:
+                driver._public_request(route)
+                route.abort.assert_called_once()
+                fetch.assert_not_called()
+
+    def test_disabled_or_unlisted_reads_stay_on_original_driver(self):
+        for configured in ('', OTHER):
+            with patch.dict(operator.os.environ, {'KYREX_BLOOD_PUBLIC_URLS': configured}), patch.object(
+                    reader, 'batch') as batch:
+                result = self.execute(pair(URL))
+                self.assertEqual(result['status'], 'no_changes')
+                batch.assert_not_called()
+                self.assertFalse(getattr(self.driver, 'public_research', False))
+
     def test_no_redirect_or_cookie_forwarding(self):
         with patch.object(reader.http.client, 'HTTPSConnection') as cls, patch.object(
                 socket, 'getaddrinfo', return_value=[(2, 1, 6, '', ('8.8.8.8', 443))]):

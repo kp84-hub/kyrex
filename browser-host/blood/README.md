@@ -55,7 +55,7 @@ file. Stop the blood service using the overlay. Keep the profiles volume.
 ## Validation
 
 The Check isolated public browser reads workflow runs the policy tests,
-validates Compose, verifies the release archive against its upstream
+validates Compose, verifies the release archive against the pinned digest and upstream
 SHA256SUMS, and compares offline fixtures on one runner. It measures five
 samples per fixture, including process and IPC costs for Blood and using
 a warm Chromium page. Markdown and visible text are different outputs.
