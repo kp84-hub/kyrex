@@ -76,14 +76,14 @@ export default function VoiceControls({ voiceRelay, activeId, onConversation, on
   useEffect(() => { if (disabled) client.current?.stop(); }, [disabled]);
   useEffect(() => {
     // The native companion's explicit Talk shortcut enters this same voice
-    // session. It never takes over another device or restarts an active turn.
+    // session. It never takes over another device without confirmation.
     const talk = () => {
       const requested = window.__kyrexDesktopTalkPending;
       if (typeof requested !== 'number' || Date.now() - requested > 15000) return;
       if (disabled || document.hidden) return;
       window.__kyrexDesktopTalkPending = false;
       setOpen(true);
-      if (client.current?.phase === 'stopped') client.current.start(false);
+      client.current?.talkNow();
     };
     window.addEventListener('kyrex-desktop-talk', talk);
     document.addEventListener('visibilitychange', talk);
@@ -122,7 +122,7 @@ export default function VoiceControls({ voiceRelay, activeId, onConversation, on
   const level = Math.max(0, Math.min(100, Number(state.level) || 0));
   const heading = state.phase === 'stopped' && !state.error ? 'Ready'
     : compact ? status : (voiceHeadings[state.phase] || status);
-  const interruptible = ['working', 'synthesizing', 'speaking'].includes(state.phase);
+  const interruptible = ['transcribing', 'working', 'synthesizing', 'speaking'].includes(state.phase);
   const controls = <div className="voice-controls" ref={container}>
     {!compact && !active && <button type="button" className="voice-talk" aria-label="Start voice conversation"
       disabled={disabled} onClick={() => { setOpen(true); if (state.phase === 'stopped') start(false); }}>
@@ -131,7 +131,15 @@ export default function VoiceControls({ voiceRelay, activeId, onConversation, on
     <button ref={trigger} type="button" className={`voice-trigger${active ? ' is-active' : ''}`}
       disabled={disabled && !active} aria-label={compact && !active ? "Talk to Kbot" : "Voice controls"} aria-haspopup="dialog"
       aria-expanded={open} aria-controls={panelId} title={status}
-      onClick={() => { if (compact && state.phase === 'stopped') { setOpen(true); start(false); } else setOpen(value => !value); }}>
+      onClick={() => {
+        if (!compact || disabled || state.phase === 'elsewhere') {
+          setOpen(value => !value);
+          return;
+        }
+        setOpen(true);
+        if (client.current.phase === 'stopped') start(false);
+        else client.current.talkNow();
+      }}>
       <VoiceIcon name={compact ? 'mic' : 'wave'} width={compact ? 18 : 22} height={compact ? 18 : 22} />
       <span>{active ? 'Voice on' : 'Voice'}</span>
     </button>

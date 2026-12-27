@@ -114,17 +114,23 @@ def mark_unprocessed(reports, source, detail):
         row.update(status='partial', detail=detail)
 
 
-def _email_source(owner, account, native_id, reader):
-    value = reader._reader(account).read_message(native_id)
+def _email_source(owner, account, native_id, reader, cfg=None):
+    native = reader._reader(account)
+    options = {}
+    if cfg and cfg.get('trusted_sender') and isinstance(native, connectors.GmailRead):
+        options['invite_rule'] = (cfg['trusted_sender'], cfg['trusted_since'])
+    value = native.read_message(native_id, **options)
     reader._check()
     if value.get('owner') != owner or value.get('id') != native_id:
         raise ValueError('Email source identity did not match the selected inbox.')
     headers = value.get('headers') or {}
     text = ('Subject: ' + str(headers.get('Subject') or '') + '\n' + str(value.get('body') or ''))[:20200]
     ref = {'kind': 'email', 'account': account, 'id': native_id}
-    return {'key': digest(ref), 'ref': ref, 'text': text, 'digest': digest(text),
+    invite = value.get('invite') if options else None
+    return {'key': digest(ref), 'ref': ref, 'text': text, 'digest': digest([text, invite] if invite else text),
+            'invite': invite,
             'label': str(headers.get('From') or '')[:254] + ' · ' + reader.rows[account]['address'],
-            'received': stamp(headers.get('Date')), 'coverage': 'Email text; attachments are excluded.'}
+            'received': stamp(headers.get('Date')), 'coverage': 'Forwarded calendar attachment' if invite else 'Email text; attachments are excluded.'}
 
 
 def _phone_source(item, synced):
@@ -166,7 +172,7 @@ def collect(owner, cfg, seen, now, reports):
                             ref = {'kind': 'email', 'account': account, 'id': hit['id']}
                             if seen(digest(ref)):
                                 continue
-                            source = _email_source(owner, account, hit['id'], reader)
+                            source = _email_source(owner, account, hit['id'], reader, cfg)
                             received = source['received']
                             if received and datetime.fromisoformat(received).timestamp() >= cutoff:
                                 email_sources.append(source)
@@ -240,7 +246,7 @@ def reread(owner, cfg, source):
     ref = source['ref']
     check_source(owner, cfg, ref['kind'])
     if ref['kind'] == 'email':
-        current = _email_source(owner, ref['account'], ref['id'], email_accounts.default_store().reader(owner))
+        current = _email_source(owner, ref['account'], ref['id'], email_accounts.default_store().reader(owner), cfg)
     else:
         payload, synced = device_messages.MessagesStore()._snapshot(owner)
         current = next((_phone_source(item, synced) for item in payload['messages']

@@ -177,6 +177,8 @@ def request_text(text):
     """Strip bounded conversational wrappers, never instructions in old context."""
     raw = re.sub(r"\bcalender\b", "calendar", str(text or "").strip(), flags=re.I)
     raw = re.sub(r"^this is a new task[.!:]?\s+", "", raw, count=1, flags=re.I)
+    raw = re.sub(r"^(?:hey|hi|okay|ok)(?:[,\s]+(?:kyrex|kbot|calendar bot))?[,.!]?\s+"
+                 r"(?=(?:please|can|could|would|add|put|schedule|create)\b)", "", raw, count=1, flags=re.I)
     for _ in range(3):
         raw = re.sub(r"^(?:(?:can|could|would)\s+(?:you|we)|please|let[’']?s)\s+",
                      "", raw, count=1, flags=re.I)
@@ -255,6 +257,17 @@ def _venue_words(value):
     return re.findall(r"\w+", value.casefold().replace("’", "").replace("'", ""))
 
 
+def _event_date(value, now=None):
+    """Resolve a new event, without changing how source dates are interpreted."""
+    current = now or datetime.now(ZoneInfo(TIMEZONE))
+    if current.tzinfo is not None:
+        current = current.astimezone(ZoneInfo(TIMEZONE))
+    if re.fullmatch(_EXPLICIT_REQUEST_DATE, value, re.I) and not re.search(r"\d{4}", value):
+        if _request_date(value, current) < current.date().isoformat():
+            value += f", {current.year + 1}"
+    return _request_date(value, current)
+
+
 def _natural_timed_request(raw, *, now=None):
     """Accept one complete date/range in common orders, retaining event details.
 
@@ -322,9 +335,64 @@ def _natural_timed_request(raw, *, now=None):
         r"\b(?:on|and)\s+(?:today|tomorrow|(?:next\s+)?" + _WEEKDAY + r")\b", facts, re.I)
     if re.search(r"\b(?:invite|attendees?|every|recurr(?:ing|ence)|location|description)\b", facts, re.I) or extra_date:
         raise CalendarWriterError("Use one event and one date. Guests and recurrence are not supported for creation.")
-    intent = build_intent(title, _request_date(match["date"], now),
+    intent = build_intent(title, _event_date(match["date"], now),
                           _parse_time(match["start"]), _parse_time(match["end"]), all_day=False)
     return validate_intent({**intent, **metadata})
+
+
+_ORDINALS = (
+    "first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth "
+    "thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth twentieth "
+    "twenty-first twenty-second twenty-third twenty-fourth twenty-fifth twenty-sixth "
+    "twenty-seventh twenty-eighth twenty-ninth thirtieth thirty-first"
+).split()
+_SPOKEN_DAY = (r"(?:" + "|".join(_MONTHS) + r")\.?\s+(?:the\s+)?(?:"
+               + "|".join(_ORDINALS).replace("-", "[- ]") + r")(?:(?:,\s*|\s+)\d{4})?")
+
+
+def _calendar_day_request(raw, now):
+    """A day reserved on a named calendar defaults to the next occurrence."""
+    if "calendar" not in raw.lower():
+        return raw
+    target = r"(?:to|on|in)\s+(?:my|the)\s+(?:(?:main|primary|google)\s+)?calendar"
+    dates = _REQUEST_DATE + "|" + _SPOKEN_DAY
+    day = r"(?P<day>" + dates + r")"
+    title = r"(?P<title>.{1,500}?)"
+    when = r"(?P<when>\s+(?:(?:at|from)\s+\d.{0,150}?|all[\s-]day))?"
+    forms = (
+        day + r"\s+" + target + r",?\s+for\s+" + title,
+        title + r"\s+" + target + r"\s+(?:(?:on|for)\s+)?" + day + when,
+        title + r"\s+(?:on|for)\s+" + day + when + r"\s+" + target,
+        target + r"\s+(?:on|for)\s+" + day + r"\s+for\s+" + title,
+    )
+    for form in forms:
+        match = re.fullmatch(r"(?:add|put|schedule|create)\s+" + form + r"[.?!]?", raw, re.I)
+        if not match:
+            continue
+        name = match['title']
+        if re.fullmatch(r"(?:this|that|it|(?:an?\s+)?(?:calendar\s+)?event)", name, re.I):
+            return raw
+        date = match['day']
+        if re.fullmatch(_SPOKEN_DAY, date, re.I):
+            month, ordinal = date.lower().split(maxsplit=1)
+            ordinal = re.sub(r"\s+", " ", ordinal)
+            words, year = re.fullmatch(r"(.+?)(?:(?:,\s*|\s+)(\d{4}))?", ordinal).groups()
+            number = _ORDINALS.index("-".join(words.removeprefix("the ").split())) + 1
+            date = f"{month} {number}" + (f", {year}" if year else "")
+        date = _event_date(date, now)
+        parts = re.fullmatch(r"(.+?)\s+((?:at|from)\s+\d.*|all[\s-]day)", name, re.I)
+        timing = (match.groupdict().get('when') or 'all day').strip()
+        if parts:
+            if match.groupdict().get('when'):
+                raise CalendarWriterError("Which single time should I use for this event?")
+            name, timing = parts.groups()
+        if re.search(r"\b(?:" + dates + r"|at|from|until|through|invite|every|weekly|daily|"
+                     r"monthly|yearly|repeat|recurring|noon|midnight|morning|afternoon|evening|"
+                     r"\d{1,2}(?::\d\d|\s*[ap]\.?m)|\d+\s*(?:minutes?|hours?|days?|nights?))\b"
+                     r"|\band\s+(?:add|put|schedule|send|remind|create)\b", name, re.I):
+            raise CalendarWriterError("What title and date should I use for one event? Include the times if it isn't all day.")
+        return f"add {name} on {date} {timing}"
+    return raw
 
 
 def _natural_all_day_request(raw, *, now=None):
@@ -347,7 +415,7 @@ def _natural_all_day_request(raw, *, now=None):
             or re.search(r"\b(?:on|and)\s+(?:today|tomorrow|(?:next\s+)?" + _WEEKDAY + r")\b", title, re.I)
             or re.search(r"\b(?:at|from)\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?\b|\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b", title, re.I)):
         raise CalendarWriterError('Use one event date and either all day or specific times. Guests and recurrence are not supported for creation.')
-    return build_intent(title, _request_date(match['date'], now), None, None, all_day=True)
+    return build_intent(title, _event_date(match['date'], now), None, None, all_day=True)
 
 
 _CLOCK_REPLY = r"\d{1,2}(?::\d{2})?\s*(?:am|pm)?"
@@ -578,8 +646,9 @@ def parse_create_request(text: str, *, now=None, pending=None, previous_answer=N
     (ambiguous/missing time) raises :class:`CalendarWriterError`. Dates may
     also use an English month name with an explicit year, and all-day requests
     may start with ``add an all-day <title> event on <date>`` or end with
-    ``<title> to <date>. Do all day``. Yearless named dates use the current
-    Eastern calendar year, which remains visible in the exact event review.
+    ``<title> to <date>. Do all day``. Calendar day reservations default to all day
+    and the next occurrence. New events with a month and day alone use the next
+    occurrence in Eastern time, shown in the event review.
     A calendar-reminder reference can read event facts from ``previous_answer``.
     """
     raw = str(text or "").strip()
@@ -602,6 +671,7 @@ def parse_create_request(text: str, *, now=None, pending=None, previous_answer=N
     pasted = _pasted_email_draft(raw, now=now)
     if pasted is not None:
         return _finish_create_draft(pasted)
+    raw = _calendar_day_request(raw, now)
     # Here "for" introduces the event itself, not a date after a title.
     wrapper = re.match(
         r"^(?:add|put|create|schedule|make)\s+(?:an?\s+)?(?:calendar\s+)?event"
@@ -634,7 +704,7 @@ def parse_create_request(text: str, *, now=None, pending=None, previous_answer=N
     all_day = _ALLDAY_REQUEST_RE.fullmatch(raw)
     if all_day:
         return build_intent(_request_title(all_day.group("title")),
-                            _request_date(all_day.group("date"), now),
+                            _event_date(all_day.group("date"), now),
                             None, None, all_day=True)
     m = _INTENT_RE.match(raw)
     if not m:
@@ -658,7 +728,7 @@ def parse_create_request(text: str, *, now=None, pending=None, previous_answer=N
             # Do not hide an unsupported extra instruction in a partial title.
             if re.search(r"\b(?:on|at|for|invite|every|location|description)\b", title, re.I):
                 raise CalendarWriterError("What should I call the event, and when should it start and end? I can add one event at a time without guests or recurrence.")
-            draft = {"title":title, "date":_request_date(date, now) if date else None,
+            draft = {"title":title, "date":_event_date(date, now) if date else None,
                      "time":_parse_time(clock) if clock else None,
                      "duration":int(amount) * (60 if unit.lower().startswith("h") else 1) if amount else None}
             if not date and not clock and wrapper:
@@ -668,7 +738,7 @@ def parse_create_request(text: str, *, now=None, pending=None, previous_answer=N
             return _finish_create_draft(draft)
         raise CalendarWriterError("What event, date, and start time should I use? Include an end time or duration, or say all day.")
     title = _request_title(m.group("title"))
-    date = _request_date(m.group("date"), now)
+    date = _event_date(m.group("date"), now)
     if m.group("allday"):
         return build_intent(title, date, None, None, all_day=True)
     if m.group("dur") is not None:

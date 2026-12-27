@@ -128,26 +128,35 @@ class VoiceDevices:
                 db.execute('DELETE FROM codes WHERE owner=?', (owner,))
                 db.execute('DELETE FROM voice_leases WHERE owner=?', (owner,))
 
-    def claim(self, owner, client, name, takeover=False, *, pending=None):
+    def claim(self, owner, client, name, takeover=False, *, replace=False, previous=None):
         secret = secrets.token_urlsafe(32)
         now = time.time()
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE')
             row = db.execute('SELECT client, name, expires, secret FROM voice_leases WHERE owner=?', (owner,)).fetchone()
-            # A deferred claim must never take over a newer listening session.
-            if pending is not None and row and row[3] != pending.lease_digest:
+            if previous is not None and (not row or row[0] != client or row[3] != digest(previous)):
                 raise VoiceLeaseError('moved', 'Another listener started while waiting. Start again to switch.')
             if row and row[2] > now and row[0] != client and not takeover:
                 raise VoiceLeaseError('active', f'Voice is listening on {row[1]}. Select Use this browser to switch.')
             busy = db.execute('SELECT until, state, request FROM voice_turns WHERE owner=?', (owner,)).fetchone()
             if busy and busy[0] > now and busy[1] != 'cooldown':
-                raise VoiceTurnBusy(busy[2], row[3] if row else None)
+                if not replace:
+                    raise VoiceTurnBusy(busy[2], row[3] if row else None)
+                # Rotate the lease and detach only the observed reservation in
+                # one transaction. Late finish() calls match by request ID.
+                db.execute('DELETE FROM voice_turns WHERE owner=?', (owner,))
+                db.execute('DELETE FROM voice_approval_reviews WHERE owner=?', (owner,))
+            else:
+                busy = None
             # A deliberate new claim fences the previous lease. Its completed
             # turn's wake debounce must not prevent starting voice again.
             db.execute("DELETE FROM voice_turns WHERE owner=? AND state='cooldown'", (owner,))
             db.execute('INSERT OR REPLACE INTO voice_leases VALUES (?,?,?,?,?)',
                        (owner, client, digest(secret), name[:60], now + self.LEASE_SECONDS))
-        return {'lease': secret, 'expires_at': now + self.LEASE_SECONDS}
+        result = {'lease': secret, 'expires_at': now + self.LEASE_SECONDS}
+        if busy:
+            result['_replaced'] = busy[2]
+        return result
 
     def check(self, owner, client, secret, *, renew=False):
         now = time.time()
@@ -199,6 +208,18 @@ class VoiceDevices:
                 WHERE l.owner=? AND l.secret=? AND l.expires>? AND t.request=? AND t.state='running' AND t.until>?''',
                 (conversation, task_id, approval_id, now + 90, owner, digest(secret), now, request_id, now))
             return result.rowcount == 1
+
+    def interrupt_turn(self, owner, client, secret, request_id):
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            if not db.execute('SELECT 1 FROM voice_leases WHERE owner=? AND client=? AND secret=? AND expires>?',
+                              (owner, client, digest(secret), time.time())).fetchone():
+                raise ValueError('Voice session expired or moved to another device.')
+            row = db.execute('SELECT request FROM voice_turns WHERE owner=?', (owner,)).fetchone()
+            if row and row[0] != request_id:
+                raise ValueError('A newer voice request has started.')
+            db.execute('DELETE FROM voice_turns WHERE owner=? AND request=?', (owner, request_id))
+            db.execute('DELETE FROM voice_approval_reviews WHERE owner=?', (owner,))
 
     def finish(self, owner, request_id):
         # A short cooldown also excludes simultaneous wakes from a second client.

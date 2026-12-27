@@ -78,9 +78,6 @@ pub async fn background_voice(
     let cookie = session(&app).ok_or("Sign in to Kbot first.")?;
     let state = app.state::<Listener>();
     let mut guard = state.0.lock().unwrap();
-    if guard.is_some() {
-        return Err("Kbot voice is already running.".into());
-    }
     let path = app.path().resource_dir().map_err(|e| e.to_string())?;
     let mut command = Command::new(path.join("voice").join("kbot-worker.exe"));
     #[cfg(windows)]
@@ -110,6 +107,8 @@ pub async fn background_voice(
         return Err("Voice could not start.".into());
     }
     let id = child.id();
+    // Swap only after startup succeeded. Dropping the old stdin signals
+    // shutdown. Its monitor checks the PID before forwarding any more events.
     *guard = Some((id, input));
     let mode = match (desktop, control) {
         (true, true) => "control",
@@ -139,7 +138,11 @@ pub async fn background_voice(
             let valid = session(&app).as_ref() == Some(&cookie);
             let state = app.state::<Listener>();
             let mut slot = state.0.lock().unwrap();
-            if slot.as_ref().is_none_or(|(pid, _)| *pid != id) {
+            if slot.as_ref().is_some_and(|(pid, _)| *pid != id) {
+                let _ = child.kill();
+                break;
+            }
+            if slot.is_none() {
                 break;
             }
             if !valid {

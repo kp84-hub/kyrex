@@ -215,6 +215,9 @@ test('Kbot Control is explicit and chat cannot inherit PC control', async () => 
   assert.match(f.root.querySelector('#voice-mode').textContent, /PC control on/);
   assert.equal(bot.root.querySelector('.orb').dataset.mode, 'control');
   assert.equal(f.root.querySelector('#wake').disabled, true);
+  assert.equal(f.root.querySelector('#desktop').disabled, false);
+  click('desktop');
+  assert.deepEqual(f.calls.at(-1)[1], { enabled: true, desktop: true, control: true });
   for (const view of [f, bot]) view.handlers.get('native-voice')({ payload: 'off' });
   assert.equal(f.root.querySelector('#desktop-actions').checked, false);
   assert.equal(bot.root.querySelector('.orb').dataset.mode, undefined);

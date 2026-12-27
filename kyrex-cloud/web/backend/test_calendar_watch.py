@@ -818,3 +818,41 @@ def test_api_starts_disabled_binds_selected_calendars_and_rejects_account_switch
     monkeypatch.setattr(briefing, 'connection_revision', lambda owner: 456)
     with pytest.raises(ValueError, match='Google connection changed'):
         store.current('alice', revision)
+
+
+@pytest.mark.parametrize('case', ['clear', 'conflict', 'late', 'duplicate', 'pair'])
+def test_forwarded_invite_notifications(f, monkeypatch, case):
+    f.store.configure('alice', enabled=True, emails=True, messages=True, bot_id='assistant',
+                      interval_seconds=3600, trusted_sender='family@example.test')
+    draft = dict(events.draft(f.entry, f.source), uid='one')
+    found = [dict(f.source, invite=draft)]
+    if case == 'pair':
+        second = dict(f.entry, title_quote='School', evidence='School ' + f.entry['evidence'])
+        other = dict(f.source, key='two', text=second['evidence'])
+        second['source'] = 'two'
+        found.append(dict(other, invite=dict(events.draft(second, other), uid='two')))
+    monkeypatch.setattr(sources, 'collect', lambda *a: (found, []))
+    monkeypatch.setattr(serve, '_request_in_process_approval', lambda *a, **kw: pytest.fail('unexpected approval'))
+    event = cal_writer.to_google_event(draft['intent'])
+    if case in ('conflict','duplicate'):
+        f.existing.append(event if case == 'duplicate' else dict(event, summary='Other'))
+    watch.submit_due(f.tasks)
+    task = f.tasks.claim_next('scan-worker')
+    ctx = SimpleNamespace(bot_owner='alice', bot_id='assistant')
+    watch.run_scan(ctx, 'alice', task['task_text'], task['task_id'], lambda *a: None)
+    if case in ('clear','late'):
+        row, = f.store.rows('alice')
+        job = f.tasks.get(row['task_id'])
+        running = dict(job, status='running')
+        monkeypatch.setattr(watch, 'WatchStore', lambda: f.store)
+        monkeypatch.setattr(f.tasks, 'get', lambda tid: running)
+        if case == 'late':
+            reads = iter([[], [dict(event, summary='Other')]])
+            f.conn.calendar = lambda owner: SimpleNamespace(events=lambda **kw: next(reads))
+        watch.run_review(ctx, 'alice', job['task_text'], row['task_id'], watch.conversation_id('alice'), lambda *a: None)
+    assert len(f.writes) == int(case == 'clear')
+    alerts = chat_notifications.NotificationStore().list('alice')['notifications']
+    assert len(alerts) == {'pair':2, 'duplicate':0}.get(case, 1)
+    for alert in alerts:
+        assert alert['title'].startswith('Added' if case == 'clear' else 'Conflict')
+        assert f.date in alert['title']

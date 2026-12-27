@@ -102,6 +102,8 @@ def stop_pc_session(text):
 class Controller:
     def __init__(self, update, account):
         self.update = update; self.account = account; self.stopped = threading.Event(); self.thread = None
+        self._start_lock = threading.Lock()
+        self._claim_lock = threading.Lock()
         self.client = None
         self.listening = None
         self.playback = kbot_playback.Playback()
@@ -119,11 +121,25 @@ class Controller:
         self.update('Stopped. Sent requests can still finish in Chat.')
 
     def start(self, wake):
-        if self.thread and self.thread.is_alive():
-            self.update('Wait for the previous voice session to finish stopping.'); return
-        self.stopped = threading.Event()
-        self.thread = threading.Thread(target=self.run, args=(wake, self.stopped), daemon=True)
-        self.thread.start()
+        with self._start_lock:
+            if self.thread and self.thread.is_alive():
+                self.stopped.set()
+                if os.name == 'nt':
+                    import winsound
+                    winsound.PlaySound(None, 0)
+            stopped = self.stopped = threading.Event()
+
+            def current_update(*args, **kwargs):
+                if self.stopped is stopped:
+                    self.update(*args, **kwargs)
+
+            # Keep each runner's client and playback private. A slow finally
+            # from the previous request must never close the new microphone.
+            runner = Controller(current_update, self.account)
+            runner._claim_lock = self._claim_lock
+            runner.stopped = stopped
+            self.thread = threading.Thread(target=runner.run, args=(wake, stopped), daemon=True)
+            self.thread.start()
 
     def heartbeat(self, client, stopped, connection):
         failed_at = None
@@ -177,7 +193,10 @@ class Controller:
             if stopped.is_set(): return
             failure = 'lease_error'
             progress('lease_start')
-            client.claim()
+            with self._claim_lock:
+                if stopped.is_set(): return
+                client.claim()
+            if stopped.is_set(): return
             failure = 'wake_error'
             progress('wake_start')
             threading.Thread(target=self.heartbeat, args=(client, stopped, connection), daemon=True).start()

@@ -152,6 +152,7 @@ export function render(root, { mode, invoke, listen }) {
       <section class="voice-box">
         <strong id="voice-mode" aria-live="polite">Background voice</strong>
         <p id="voice-state" aria-live="polite">Background voice off</p>
+        <small>Press the active mode again to restart voice.</small>
         <div class="actions"><button id="wake" class="primary">Chat only</button><button id="desktop">Kbot Control</button><button id="silence">Stop</button></div>
         <small>PC control sends voice commands to Kbot only. Choose Review only to share a window or Chat only for conversation. Stop to switch modes.</small>
         <label class="option"><input id="desktop-actions" type="checkbox"><span>Allow PC actions for this session<small>The mic stays ready between commands without “Kyrex”. Direct commands can send active window images to Groq and use navigation keys and clicks without another prompt. Nearby speech can reach your provider, issue commands and approve actions. Say “Kbot, learn my voice for this session” for an optional local voice filter. It can make mistakes. Stop listening clears it. Say “Turn on video mode” to lower browser audio.</small></span></label>
@@ -190,7 +191,9 @@ export function render(root, { mode, invoke, listen }) {
     }).catch(report);
     subscribe('native-voice', phase => {
       if (!Object.hasOwn(states, phase)) return;
-      control.disabled = chatOnly.disabled = desktop.disabled = !ended(phase);
+      control.disabled = !ended(phase);
+      chatOnly.disabled = !ended(phase) && activeMode !== 'chat';
+      desktop.disabled = !ended(phase) && !['control', 'review'].includes(activeMode);
       if (ended(phase)) {
         control.checked = planning.checked = false;
         planning.disabled = true;
