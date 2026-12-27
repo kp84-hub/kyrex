@@ -132,7 +132,8 @@ def ask(controller, review, connection, stop_command):
             controller.update('PC listening ended')
             return
         approved, choice = decision(review, answer)
-        if approved:
+        listening = getattr(controller, "listening", None)
+        if approved and (not listening or listening.matches(frames)):
             controller.client.json('heartbeat')
             if not pending.is_set():
                 review.finish(True, choice=choice)
