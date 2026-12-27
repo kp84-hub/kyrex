@@ -1,0 +1,31 @@
+# Optional overlay for docker-compose.cloud.yml. Explicit public URLs only.
+services:
+  agent:
+    environment:
+      KYREX_BLOOD_PUBLIC_URLS: "${KYREX_BLOOD_PUBLIC_URLS:-}"
+    volumes:
+      - blood-ipc:/run/kyrex-blood:ro
+    depends_on:
+      blood:
+        condition: service_healthy
+  blood:
+    profiles: ["cloud"]
+    build: ./blood
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777"]
+    mem_limit: 512m
+    cpus: 2
+    pids_limit: 80
+    restart: unless-stopped
+    volumes:
+      - blood-ipc:/run/kyrex-blood
+    healthcheck:
+      test: ["CMD-SHELL", "test -S /run/kyrex-blood/read.sock"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+volumes:
+  blood-ipc:

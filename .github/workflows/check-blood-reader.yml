@@ -1,0 +1,36 @@
+name: Check isolated public browser reads
+on:
+  pull_request:
+    paths:
+      - 'browser-host/blood/**'
+      - 'browser-host/blood_reader.py'
+      - 'browser-host/docker-compose.blood.yml'
+      - 'kyrex-cloud/browser_operator.py'
+      - '.github/workflows/check-blood-reader.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify policy, order, redaction and fallback
+        run: PYTHONPATH=browser-host:kyrex-cloud python3 browser-host/blood/test_reader.py
+      - name: Validate optional host overlay
+        run: |
+          KYREX_HOST_ID=test KYREX_HOST_OWNER=test KYREX_HOST_CLOUD_URL=wss://example.org/browser-host KYREX_HOST_ENROLLMENT_SECRET=placeholder KYREX_HOST_ALLOWLIST=example.org \
+            docker compose -f browser-host/docker-compose.cloud.yml -f browser-host/docker-compose.blood.yml --profile cloud config -q
+      - name: Build renderer and compare offline fixtures
+        run: |
+          set -eu
+          python3 -m pip install playwright
+          docker build -t kyrex-blood-test browser-host/blood
+          mkdir "$RUNNER_TEMP/ipc"
+          docker run -d --name reader --user "$(id -u):$(id -g)" --network none --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp:rw,nodev,nosuid,noexec,size=64m --memory=512m --pids-limit 80 -v "$RUNNER_TEMP/ipc:/run/kyrex-blood" kyrex-blood-test
+          trap 'docker logs reader; docker rm -f reader' EXIT
+          for i in {1..20}; do test ! -S "$RUNNER_TEMP/ipc/read.sock" || break; sleep 1; done
+          BENCH_SOCKET="$RUNNER_TEMP/ipc/read.sock" CHROMIUM="$(which google-chrome)" python3 browser-host/blood/benchmark.py

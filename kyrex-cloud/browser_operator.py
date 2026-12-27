@@ -1157,12 +1157,16 @@ class PlaywrightDriver:
         headless = str(os.environ.get("KYREX_BROWSER_HEADLESS", "1")).strip().lower() \
             not in {"0", "false", "no", "off"}
         self._pw = sync_playwright().start()
-        if getattr(self, 'public_booking_lookup', False):
+        if getattr(self, 'public_booking_lookup', False) or getattr(self, 'public_research', False):
             # Run this public interaction in a fresh context without the owner profile.
             self._owns = True
             self._browser = self._pw.chromium.launch(executable_path=executable,
                 headless=True, args=['--no-sandbox'], timeout=15000)
             self._context = self._browser.new_context(service_workers='block', accept_downloads=False)
+            if getattr(self, 'public_research', False):
+                self._context.set_offline(True)
+                self._context.route('**/*', self._public_request)
+                self._context.route_web_socket('**/*', lambda ws: ws.close())
             self._page = self._context.new_page()
         elif self.endpoint:
             self._browser = self._pw.chromium.connect_over_cdp(self.endpoint)
@@ -1215,7 +1219,25 @@ class PlaywrightDriver:
             )
             self._page = self._context.new_page()
 
+    def _public_request(self, route):
+        request = route.request
+        url = urlsplit(request.url)
+        if (request.method != 'GET' or url.scheme != 'https'
+                or url.netloc != urlsplit(self._public_url).netloc
+                or (request.is_navigation_request() and request.url != self._public_url)):
+            return route.abort()
+        # Fulfill from the same pinned, bounded HTTPS transport. Chromium
+        # never receives network credentials, redirects or a persistent profile.
+        import blood_reader
+        try:
+            body, mime = blood_reader.resource(request.url, request.resource_type)
+        except Exception:
+            return route.abort()
+        return route.fulfill(body=body, content_type=mime)
+
     def navigate(self, url: str) -> None:
+        if getattr(self, 'public_research', False):
+            self._public_url = url
         self._page.goto(url, wait_until="domcontentloaded", timeout=30000)
 
     def current_url(self) -> str:
@@ -1805,6 +1827,64 @@ def _run_google_messages_level6(driver, proto, action, *, root, allowlist):
         )
 
 
+def _public_documents(actions, urls, driver, entries, proto, session_ref):
+    """Authorize each exact navigate/read pair before any parallel I/O."""
+    import blood_reader
+    import time
+
+    for action in actions:
+        name = action['action']
+        target = action.get('url', '')
+        op = action_operation(action)
+        if not proto.operation(op, target, _summarize(name, op, target, action), _detail(action, op)):
+            return _result_error(f'{op} denied')
+    try:
+        pages = blood_reader.batch(urls)
+    except blood_reader.Blocked:
+        return _result_error('Public document unavailable or destination blocked. No redirect was followed.')
+
+    texts, sources = [], []
+    chromium = False
+    try:
+        for url, content in pages.items():
+            actual = url
+            if not content:
+                # Use a clean context. Never retry in the owner's signed-in profile.
+                started = time.monotonic()
+                if not chromium:
+                    driver.public_research = True
+                    chromium = True
+                    driver.open()
+                driver.navigate(url)
+                actual = driver.current_url()
+                if actual != url or not domain_allowed(actual, entries)[0]:
+                    return _result_error('Public document changed location.')
+                content = '\n\n'.join(filter(None, [
+                    driver.title(), _discovered_links(proto, driver.links()), driver.text()]))
+                if driver.current_url() != actual:
+                    return _result_error('Public document changed during read.')
+                print(json.dumps({'engine': 'chromium', 'outcome': 'fallback',
+                                  'elapsed_ms': round((time.monotonic() - started) * 1000)}),
+                      file=sys.stderr, flush=True)
+            if not content.strip():
+                return _result_error('The public page returned no readable content.')
+            sources.append(_safe_text(proto, actual))
+            texts.append(_safe_text(proto, actual + '\n' + content)[:MAX_TEXT // len(pages) - 2])
+    except Exception:
+        return _result_error('Public document fallback failed.')
+    finally:
+        if chromium:
+            try:
+                driver.close()
+            except Exception:
+                pass
+    result = {'status': 'no_changes', 'mode': 'browser_read', 'browser_sources': sources,
+              'browser_artifacts': [], 'errors': [], 'final_response': _join_text(proto, texts)}
+    if session_ref:
+        result['browser_ref'] = session_ref
+    return result
+
+
 def run_actions(actions, driver, *, root, allowlist, proto=None,
                 session_ref: str = "") -> dict:
     """Execute a validated action list, returning the executor result dict.
@@ -1827,6 +1907,14 @@ def run_actions(actions, driver, *, root, allowlist, proto=None,
         return _result_error(
             "no browser allowlist configured for this bot — all navigation is blocked"
         )
+
+    # Only the enrolled host can opt specific public documents into this path.
+    public_urls = os.environ.get('KYREX_BLOOD_PUBLIC_URLS', '')
+    if public_urls and isinstance(driver, PlaywrightDriver) and driver.managed and not driver.endpoint:
+        import blood_reader
+        urls = blood_reader.candidates(actions, public_urls, lambda url: domain_allowed(url, entries)[0])
+        if urls:
+            return _public_documents(actions, urls, driver, entries, proto, session_ref)
 
     texts: list[str] = []
     artifacts: list[str] = []
