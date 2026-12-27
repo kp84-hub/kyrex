@@ -14,6 +14,7 @@ import task_store
 
 @pytest.fixture
 def pilot(tmp_path, monkeypatch):
+    monkeypatch.delenv(ha.ENV_PREFIX + "DISCOVERY", raising=False)
     values = {
         'OWNER': 'alice', 'BOT': 'chief', 'SWITCH_NAME': 'Desk Lamp',
         'ENTITY': 'switch.desk_lamp', 'URL': 'http://100.64.0.99:8123',
@@ -282,3 +283,107 @@ def test_probe_diagnostics_are_redacted(pilot, monkeypatch, response, hint):
     with pytest.raises(ha.HomeAssistantError, match=hint) as error:
         ha._execute(ha._connection('alice'), 'read', lambda: pytest.fail('Unexpected write'))
     assert all(pilot.values[key] not in str(error.value) for key in ('TOKEN', 'URL', 'PROXY', 'ENTITY'))
+
+
+def inventory():
+    return [
+        ['switch.desk_lamp', 'Desk Lamp', 'off', None, 'Office', 'desk', False],
+        ['switch.wall', 'Wall Outlet', 'off', 'outlet', 'Downstairs', 'wall', False],
+        ['light.table', 'Table Lamp', 'on', None, 'Downstairs', 'table', False],
+        ['light.landing', 'Landing', 'off', None, 'Downstairs', 'landing', False],
+        ['light.bed', 'Table Lamp', 'off', None, 'Bedroom', 'bed', False],
+        ['light.group', 'Group', 'on', None, 'Downstairs', 'group', True],
+        ['switch.reboot', 'Reboot', 'on', 'switch', 'Downstairs', 'router', False],
+        ['lock.front', 'Lock', 'on', None, 'Downstairs', 'front', False],
+    ]
+
+
+def test_discovery_scope_and_language(pilot, monkeypatch):
+    from home_assistant_chat import requested
+    assert not requested('alice', 'List home devices')
+    monkeypatch.setenv(ha.ENV_PREFIX + 'DISCOVERY', '1')
+    assert requested('alice', 'List home devices')
+    assert not requested('bob', 'List home devices')
+    assert not requested('alice', 'Do not turn on the lights.')
+    assert not requested('alice', 'Turn off the lights tomorrow')
+    assert not requested('alice', 'Turn off everything')
+    conn = ha._connection('alice')
+    def targets(text):
+        return [d.entity for d in ha.hd.select(inventory(), conn, ha.hd.command(text))]
+    assert targets('Can you turn off all the downstairs lights?') == ['light.landing', 'light.table']
+    assert targets('Turn off everything downstairs') == ['light.landing', 'light.table', 'switch.wall']
+    assert targets('Turn on the desk lamp and the wall outlet') == ['switch.desk_lamp', 'switch.wall']
+    assert targets('Which lights are still on?') == ['light.bed', 'light.landing', 'light.table']
+    assert targets('Switch the bedroom table lamp off') == ['light.bed']
+    with pytest.raises(ha.hd.DeviceError):
+        targets('Turn off the table lamp')
+
+
+def test_discovery_guard_and_partial_receipt(pilot, monkeypatch):
+    monkeypatch.setenv(ha.ENV_PREFIX + 'DISCOVERY', '1')
+    conn = ha._connection('alice')
+    rows = inventory()
+    request = ha.hd.command('Turn on everything downstairs')
+    monkeypatch.setattr(ha, '_inventory', lambda *a: rows)
+    monkeypatch.setattr(ha.time, 'sleep', lambda _: None)
+    calls = []
+    def send(session, connection, method, path, payload):
+        calls.append((path, payload))
+        rows[1][2] = 'on'
+        raise requests.Timeout()
+    monkeypatch.setattr(ha, '_call', send)
+    digest = ha.hd.binding(ha.hd.select(rows, conn, request))
+    rows[1][4] = 'Office'
+    with pytest.raises(ha.HomeAssistantError, match='changed'):
+        ha._execute_devices(conn, request, digest, lambda: True)
+    rows[1][4] = 'Downstairs'
+    rows[1][2] = 'unavailable'
+    with pytest.raises(ha.hd.DeviceError, match='unavailable'):
+        ha._execute_devices(conn, request, digest, lambda: True)
+    rows[1][2] = 'off'
+    assert ha._execute_devices(conn, request, digest, lambda: False) is None
+    assert calls == []
+    with pytest.raises(ha.HomeAssistantError, match='Confirmed on.*Wall Outlet.*Could not verify on.*Landing'):
+        ha._execute_devices(conn, request, digest, lambda: True)
+    assert calls == [('/api/services/homeassistant/turn_on', {'entity_id': ['light.landing', 'switch.wall']})]
+
+
+def test_discovery_chat_worker(pilot, monkeypatch):
+    monkeypatch.setenv(ha.ENV_PREFIX + 'DISCOVERY', '1')
+    rows = inventory()
+    changes = []
+    class Body(Response):
+        def iter_content(self, **kwargs):
+            yield json.dumps(rows).encode()
+
+    class InventoryTransport(SwitchTransport):
+        def request(self, method, url, **kwargs):
+            assert not self.trust_env and not kwargs['allow_redirects']
+            assert kwargs['proxies'] == {'http': pilot.values['PROXY']}
+            assert method == 'POST'
+            if url == pilot.values['URL'] + '/api/template':
+                assert kwargs['json'] == {'template': ha.hd.INVENTORY}
+                return Body()
+            assert url == pilot.values['URL'] + '/api/services/homeassistant/turn_on'
+            changes.append(kwargs['json']['entity_id'])
+            for row in rows:
+                if row[0] in changes[-1]:
+                    row[2] = 'on'
+            return Response()
+    monkeypatch.setattr(ha.requests, 'Session', lambda: InventoryTransport(pilot))
+
+    async def turn(text, identity):
+        return [f async for f in chat_service.stream_chat('alice', pilot.conv, text, request_id=identity)]
+    worker = task_store.TaskWorker(pilot.store, worker_id='home-inventory-test', idle_sleep=0.01)
+    worker.start()
+    try:
+        reply = asyncio.run(turn('List home devices', 'list'))[-1]['content']
+        assert 'Wall Outlet' in reply and 'Reboot' not in reply and 'Lock' not in reply
+        reply = asyncio.run(turn('What lights are still on?', 'active'))[-1]['content']
+        assert 'Table Lamp (Downstairs)' in reply and 'Landing' not in reply
+        for _ in range(2):
+            result = asyncio.run(turn('Turn on the desk lamp and wall outlet', 'group'))[-1]
+            assert 'confirms on' in result['content']
+        assert changes == [['switch.desk_lamp', 'switch.wall']]
+    finally:
+        worker.stop()

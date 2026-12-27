@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 import requests
 
+import home_devices as hd
 import bots
 import policy
 from task_store import CloudTaskStore, DuplicateTaskId, STATUS_RUNNING
@@ -39,11 +40,12 @@ class Connection:
     proxy: str
     token: str = field(repr=False)
     read_only: bool = False
+    discovery: bool = False
 
     @property
     def revision(self):
         data = json.dumps([self.owner, self.bot_id, self.label, self.entity, self.base, self.proxy,
-                           hashlib.sha256(self.token.encode()).hexdigest(), self.read_only])
+                           hashlib.sha256(self.token.encode()).hexdigest(), self.read_only, self.discovery])
         return hashlib.sha256(data.encode()).hexdigest()
 
 
@@ -82,7 +84,8 @@ def _connection(owner):
             raise ValueError
     except ValueError:
         raise HomeAssistantError('Check the private Home Assistant connection settings in Railway.') from None
-    return Connection(owner, bot_id, label, entity, base.rstrip('/'), proxy.rstrip('/'), token, mode == 'read_only')
+    return Connection(owner, bot_id, label, entity, base.rstrip('/'), proxy.rstrip('/'), token, mode == 'read_only',
+                      os.environ.get(ENV_PREFIX + 'DISCOVERY') == '1')
 
 
 def requested(text, label):
@@ -121,7 +124,7 @@ def _authorize(connection, bot, operation):
 
 def setup_summary(owner, bot):
     """Describe local configuration only. Never probe a device or disclose credentials."""
-    support = 'Kyrex supports one Home Assistant switch.'
+    support = 'Kyrex supports Home Assistant lights and outlets.'
     if not owner or not bot or bot.get('owner') != owner:
         return support + ' Open your own Kyrex conversation to check setup.'
     if owner != os.environ.get(ENV_PREFIX + 'OWNER', '').strip():
@@ -150,19 +153,142 @@ def setup_summary(owner, bot):
     except HomeAssistantError:
         access = ('Read-only mode allows state checks only.' if connection.read_only
                   else 'The current policy allows state checks only.')
+    if connection.discovery:
+        return f'Home Assistant discovery is enabled for lights and outlets. {access} Say “List home devices” to check live states.'
     return (f'Home Assistant is configured for {connection.label}. {access} '
             f'I haven’t checked connectivity. Say “Test Home Assistant” for a read-only check.')
 
 
-def submit(owner, bot, conversation, text, turn, store):
+def discovery_request(owner, text):
+    label = owner_label(owner)
+    if (not label or os.environ.get(ENV_PREFIX + 'DISCOVERY') != '1'
+            or requested(text, label) is not None):
+        return None
+    return hd.command(text)
+
+
+def _read_json(response):
+    data = bytearray()
+    deadline = time.monotonic() + 6
+    for chunk in response.iter_content(chunk_size=16384):
+        if len(data) + len(chunk) > 4194304 or time.monotonic() > deadline:
+            raise HomeAssistantError('Home Assistant inventory exceeded its read limit.')
+        data.extend(chunk)
+    return json.loads(data)
+
+
+def _inventory(session, connection):
+    try:
+        with _call(session, connection, 'POST', '/api/template', {'template': hd.INVENTORY}) as response:
+            if response.status_code == 200:
+                return _read_json(response)
+            if response.status_code not in (400, 403, 404, 405):
+                raise HomeAssistantError('Home Assistant could not read the device inventory.')
+        # Some installations disable template access. Never infer areas.
+        with _call(session, connection, 'GET', '/api/states') as response:
+            if response.status_code != 200:
+                raise HomeAssistantError('Check Home Assistant device read permissions.')
+            states = _read_json(response)
+        if not isinstance(states, list):
+            raise ValueError
+        rows = []
+        for state in states:
+            entity = state['entity_id']
+            if not hd.ID.fullmatch(entity):
+                continue
+            attrs = state['attributes']
+            rows.append([entity, attrs.get('friendly_name'), state['state'],
+                         attrs.get('device_class'), None, None, 'entity_id' in attrs])
+        return rows
+    except HomeAssistantError:
+        raise
+    except (requests.RequestException, KeyError, TypeError, AttributeError, ValueError, RecursionError):
+        raise HomeAssistantError('Unable to read the Home Assistant inventory. Check connectivity and permissions.') from None
+
+
+def _targets(session, connection, request):
+    selected = hd.select(_inventory(session, connection), connection, request)
+    if request[0] != 'read':
+        hd.validate_write(selected)
+    return selected
+
+
+def prepare(owner, bot, text):
+    """Bind names and room membership before queuing a multi-device write."""
+    request = discovery_request(owner, text)
+    if not request or request[0] == 'read':
+        return None
+    connection = _connection(owner)
+    _authorize(connection, bot, request[0])
+    try:
+        with requests.Session() as session:
+            session.trust_env = False
+            return connection.revision, hd.binding(_targets(session, connection, request))
+    except hd.DeviceError as exc:
+        raise HomeAssistantError(str(exc)) from None
+
+
+def _execute_devices(connection, request, binding, before_write):
+    operation, mode, target = request
+    with requests.Session() as session:
+        session.trust_env = False
+        selected = _targets(session, connection, request)
+        if operation == 'read':
+            return hd.report(selected, mode)
+        if hd.binding(selected) != binding:
+            raise HomeAssistantError('The selected Home Assistant devices changed. Review them and try again.')
+        pending = [d for d in selected if d.state != operation]
+        if not pending:
+            return 'Already ' + operation + ' — ' + ', '.join(d.display for d in selected)
+        if connection.read_only or not connection.discovery:
+            raise HomeAssistantError('Home Assistant device control is disabled.')
+        if not before_write():
+            return None
+        # One call for exactly the selected IDs. No domain-wide or area-wide
+        # selectors, retries, or membership expansion after the read.
+        try:
+            with _call(session, connection, 'POST', '/api/services/homeassistant/turn_' + operation,
+                       {'entity_id': [d.entity for d in pending]}):
+                pass
+        except requests.RequestException:
+            pass
+        confirmed = set()
+        for delay in (0, .25, .75):
+            if delay:
+                time.sleep(delay)
+            try:
+                fresh = hd.devices(_inventory(session, connection), connection)
+            except (HomeAssistantError, hd.DeviceError):
+                break
+            confirmed = {(d.entity, d.device) for d in fresh if d.state == operation}
+            if all((d.entity, d.device) in confirmed for d in selected):
+                break
+        yes = [d.display for d in selected if (d.entity, d.device) in confirmed]
+        unknown = [d.display for d in selected if (d.entity, d.device) not in confirmed]
+        if unknown:
+            detail = ('Confirmed ' + operation + ' — ' + ', '.join(yes) + '. ') if yes else ''
+            raise HomeAssistantError(detail + 'Could not verify ' + operation + ' — ' +
+                                     ', '.join(unknown) + '. Check their states before retrying.')
+        return 'Home Assistant confirms ' + operation + ' — ' + ', '.join(yes) + '.'
+
+
+def submit(owner, bot, conversation, text, turn, store, prepared=None):
     label = owner_label(owner)
     operation = requested(text, label)
+    request = discovery_request(owner, text)
+    if request:
+        operation = request[0]
     if operation is None:
         raise HomeAssistantError('Ask for the configured switch by name and specify on, off, or check its state.')
     task_id = 'home-assistant-' + hashlib.sha256(json.dumps([owner, conversation, turn]).encode()).hexdigest()[:32]
     connection = _connection(owner)
     _authorize(connection, bot, operation)
-    payload = json.dumps({'operation': operation, 'revision': connection.revision}, sort_keys=True)
+    data = {'operation': operation, 'revision': connection.revision}
+    if request:
+        if operation != 'read' and (not prepared or prepared[0] != connection.revision):
+            raise HomeAssistantError('Review the current Home Assistant devices before requesting a change.')
+        data.update(command=text, binding=prepared[1] if prepared else None)
+    payload = json.dumps(data, sort_keys=True)
     try:
         return store.submit(bot['id'], payload, executor_prefix=EXECUTOR, bot_id=bot['id'],
                             chat_id=owner, conversation_id=conversation, task_id=task_id,
@@ -258,7 +384,8 @@ def run_task(ctx, owner, task_text, task_id, conversation, on_result):
                     STATUS_RUNNING, owner, ctx.bot_id, conversation, EXECUTOR, task_text)):
             raise HomeAssistantError('This Home Assistant task is no longer authorized.')
         payload = json.loads(task_text)
-        if not isinstance(payload, dict) or set(payload) != {'operation', 'revision'}:
+        if not isinstance(payload, dict) or set(payload) not in (
+                {'operation', 'revision'}, {'operation', 'revision', 'command', 'binding'}):
             raise HomeAssistantError('This Home Assistant request is invalid.')
         operation = payload['operation']
         if operation not in ('read', 'on', 'off'):
@@ -278,10 +405,16 @@ def run_task(ctx, owner, task_text, task_id, conversation, on_result):
         connection = live_connection()
         if store.is_cancel_requested(task_id):
             return
-        answer = _execute(connection, operation, before_write)
+        if 'command' in payload:
+            request = discovery_request(owner, payload['command'])
+            if not request or request[0] != operation or not connection.discovery:
+                raise HomeAssistantError('Invalid Home Assistant device request.')
+            answer = _execute_devices(connection, request, payload['binding'], before_write)
+        else:
+            answer = _execute(connection, operation, before_write)
         if answer is not None and on_result:
             on_result({'status': 'no_changes', 'mode': EXECUTOR, 'final_response': answer})
-    except HomeAssistantError as exc:
+    except (HomeAssistantError, hd.DeviceError) as exc:
         if on_result:
             on_result({'status': 'error', 'mode': EXECUTOR, 'errors': [str(exc)]})
     except (ValueError, TypeError):
