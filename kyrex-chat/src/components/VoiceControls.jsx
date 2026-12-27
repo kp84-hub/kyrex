@@ -131,7 +131,15 @@ export default function VoiceControls({ voiceRelay, activeId, onConversation, on
     <button ref={trigger} type="button" className={`voice-trigger${active ? ' is-active' : ''}`}
       disabled={disabled && !active} aria-label={compact && !active ? "Talk to Kbot" : "Voice controls"} aria-haspopup="dialog"
       aria-expanded={open} aria-controls={panelId} title={status}
-      onClick={() => { if (compact && !disabled && state.phase !== 'elsewhere') { setOpen(true); client.current.talkNow(); } else setOpen(value => !value); }}>
+      onClick={() => {
+        if (!compact || disabled || state.phase === 'elsewhere') {
+          setOpen(value => !value);
+          return;
+        }
+        setOpen(true);
+        if (client.current.phase === 'stopped') start(false);
+        else client.current.talkNow();
+      }}>
       <VoiceIcon name={compact ? 'mic' : 'wave'} width={compact ? 18 : 22} height={compact ? 18 : 22} />
       <span>{active ? 'Voice on' : 'Voice'}</span>
     </button>
