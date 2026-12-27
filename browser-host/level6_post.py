@@ -282,6 +282,7 @@ def run_ocr(png_path, *, tesseract_bin: str | None = None,
         # spawned, otherwise an orphan holding the stdout pipe would keep the
         # bounded wait from actually returning.
         proc = subprocess.Popen(command, stdout=subprocess.PIPE,
+                                env={"OMP_THREAD_LIMIT": "1", **os.environ},
                                 stderr=subprocess.PIPE,
                                 start_new_session=True)
     except (FileNotFoundError, OSError) as exc:
@@ -797,6 +798,59 @@ def _layout_read(source, block, convert_bin, tesseract_bin):
         return dict(marker=MARKER, week=monday.isoformat(), rows=rows)
 
 
+def _read_individual_rows(source, monday, convert_bin=None, tesseract_bin=None):
+    """Last resort for display only. Require each title's own stacked MM/DD."""
+    import time
+    deadline = time.monotonic() + 14
+    binary = convert_bin or os.environ.get(CONVERT_BIN_ENV) or DEFAULT_CONVERT_BIN
+    found = {}
+
+    def remaining():
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError
+        return min(left, 3)
+
+    with tempfile.TemporaryDirectory() as directory:
+        image = str(Path(directory) / "poster.png")
+        target = str(Path(directory) / "row.png")
+
+        def convert(*args):
+            subprocess.run([binary, "-limit", "thread", "1", *args], timeout=remaining(), check=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        def read(box, digits=False):
+            convert(image, "-crop", box, "+repage", "-resize", "200%",
+                    "-colorspace", "Gray", "-contrast-stretch", "1%x1%",
+                    "-bordercolor", "white", "-border", "18", target)
+            text, truncated = run_ocr(target, tesseract_bin=tesseract_bin,
+                                      whitelist="0123456789" if digits else None,
+                                      psm="6", timeout=remaining())
+            return "" if truncated else text.strip()
+
+        convert(str(source), "-resize", "1418x1418!", "-strip", image)
+        for i in range(6):
+            expected = monday + timedelta(days=i)
+            top = 329 + 146*i
+            try:
+                parts = read(f"48x142+88+{top}", digits=True).split()
+                if (len(parts) != 2 or not all(re.fullmatch(r"[0-9]{1,2}", p) for p in parts)
+                        or tuple(map(int, parts)) != (expected.month, expected.day)):
+                    continue
+                raw = read(f"884x142+389+{top}")
+            except (TimeoutError, subprocess.SubprocessError, Level6OcrError):
+                break
+            lines = raw.splitlines()
+            if not 1 <= len(lines) <= 2 or _has_clipped_timed_title(raw):
+                continue
+            title = " ".join(raw.split())
+            if (re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ,.&'’!+%():/–—-]{2,115}", title)
+                    and re.search(r"[A-Za-z]{3}", title)
+                    and not re.search(r"(?i)\b(?:weekly six|week of|level6training)\b", title)):
+                found[expected.isoformat()] = title
+    return found
+
+
 def run_weekly_ocr(png_path, *, convert_bin=None,
                    tesseract_bin=None, capture_info=None) -> tuple[str, bool]:
     """Run bounded OCR with separate date and row recovery on the same image."""
@@ -869,6 +923,27 @@ def run_weekly_ocr(png_path, *, convert_bin=None,
                 recovered = Level6OcrError("visual_preview", "Visual read requires review")
                 recovered.partial_week, recovered.partial_workouts = week, workouts
                 raise recovered from exc
+        if re.fullmatch(r"workout_rows_[0-5]", exc.code):
+            # Cropped evidence never becomes a verified week or a message draft.
+            # Do not undo a disagreement between earlier labeled layouts.
+            monday = _printed_week(*layouts)
+            exc.partial_week = monday.isoformat()
+            try:
+                extra = _read_individual_rows(png_path, monday, convert_bin, tesseract_bin)
+            except (OSError, TimeoutError, subprocess.SubprocessError):
+                extra = {}
+            known = dict(exc.partial_workouts or {})
+            for index, weekday in enumerate(WEEKDAYS):
+                day = (monday + timedelta(days=index)).isoformat()
+                if day not in extra:
+                    continue
+                if day in known:
+                    if known[day].casefold() != extra[day].casefold():
+                        known.pop(day)
+                elif not any(weekday in _recover_labeled_workouts(monday, (layout,))[1]
+                             for layout in layouts):
+                    known[day] = extra[day]
+            exc.partial_workouts = known
         _save_ocr_diagnostic(
             png_path, block, sparse, exc.code, capture_info=capture_info,
             alternate=alternate, native=native)
@@ -1163,7 +1238,7 @@ def run_level6_weekly(driver, proto, *, root, allowlist,
                 # This recent post is not a Weekly Six; continue newest-first.
                 continue
             failure = _result_error(exc.code, str(exc))
-            if exc.partial_workouts and (exc.code == "visual_preview" or re.fullmatch(r"workout_rows_[0-5]", exc.code)):
+            if exc.partial_week and (exc.code == "visual_preview" or re.fullmatch(r"workout_rows_[0-5]", exc.code)):
                 failure["level6_weekly"].update(
                     partial_week=exc.partial_week, partial_workouts=exc.partial_workouts)
             return failure

@@ -676,6 +676,32 @@ with tempfile.TemporaryDirectory(prefix="l6-native-recovery-") as tmp:
         l6._run_preprocess, l6.run_ocr = real_preprocess, real_run_ocr
 
 
+
+# A broken row must not shift the remaining workouts across the year boundary.
+from unittest.mock import patch
+with tempfile.TemporaryDirectory() as tmp:
+    source = Path(tmp) / "poster.png"
+    source.touch()
+    reads = iter(["12 28", "SQUAT", "12 29", "RUN", "12 31", "12 31",
+                  "CORE", "01 01", "CLOSED", "01 02", "STRENGTH"])
+    with patch.object(l6.subprocess, "run"), patch.object(
+            l6, "run_ocr", side_effect=lambda *a, **kw: (next(reads), False)):
+        found = l6._read_individual_rows(source, l6.date(2026, 12, 28))
+    check("cropped titles require matching dates even across New Year",
+          found == {"2026-12-28": "SQUAT", "2026-12-29": "RUN", "2026-12-31": "CORE",
+                    "2027-01-01": "CLOSED", "2027-01-02": "STRENGTH"})
+    with patch.object(l6, "_run_preprocess"), patch.object(l6, "_layout_read", return_value=None), \
+            patch.object(l6, "_local_vision", return_value=None), \
+            patch.object(l6, "_read_individual_rows", return_value=found), \
+            patch.object(l6, "run_ocr", return_value=("THE WEEKLY SIX\nWEEK OF 12.28.26", False)):
+        try:
+            l6.run_weekly_ocr(source)
+        except l6.Level6OcrError as exc:
+            check("individual reads remain preview-only", exc.code == "workout_rows_0"
+                  and exc.partial_week == "2026-12-28" and exc.partial_workouts == found)
+        else:
+            check("unexpected automatic recovery from cropped rows", False)
+
 # Real OCR from the Nov 9 graphic. The first pass merges or loses two rows,
 # while the alternate pass has all six chevrons and a wrapped Saturday title.
 november_block = """THE WEEKLY¥S> § € ey
