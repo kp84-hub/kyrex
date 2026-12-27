@@ -6,7 +6,7 @@ RUN set -eu; url=https://github.com/context-dot-dev/blood-browser/releases/downl
     curl -fsSL --retry 3 "$url/SHA256SUMS" -o sums; \
     curl -fsSL --retry 3 "$url/$asset" -o "$asset"; \
     awk -v file="$asset" '$2==file {print}' sums > selected; \
-    sha256sum -c selected && gzip -dc "$asset" > blood-browser && chmod 0555 blood-browser
+    cat selected && sha256sum -c selected && gzip -dc "$asset" > blood-browser && chmod 0555 blood-browser
 
 FROM python:3.12-slim-bookworm
 COPY --from=download /download/blood-browser /usr/local/bin/blood-browser

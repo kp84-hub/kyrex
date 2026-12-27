@@ -41,39 +41,58 @@ def candidates(actions, configured, allowed):
     return urls
 
 
-def fetch(url):
-    parts = urlsplit(url)
-    host = parts.hostname
+def public_address(host):
     # Resolve once, validate every result and connect to the checked numeric
     # IPv4 address. HTTPSConnection still uses the original hostname for TLS.
     addresses = socket.getaddrinfo(host, 443, socket.AF_INET, socket.SOCK_STREAM)
     if not addresses or any(not ipaddress.ip_address(a[4][0]).is_global
                             or ipaddress.ip_address(a[4][0]).is_multicast for a in addresses):
         raise Blocked()
-    address = addresses[0][4]
+    return addresses[0][4]
+
+
+def resource(url, kind):
+    types = {
+        'document': ('text/html',),
+        'script': ('application/javascript', 'text/javascript'),
+        'stylesheet': ('text/css',),
+    }
+    if kind not in types:
+        raise Blocked()
+    parts = urlsplit(url)
+    host = parts.hostname
+    address = public_address(host)
     conn = http.client.HTTPSConnection(host, timeout=4, context=ssl.create_default_context())
+    # Keep the default SSL context and SNI for the original server name.
     conn._create_connection = lambda *args, **kwargs: socket.create_connection(address, timeout=4)
     try:
-        conn.request('GET', parts.path, headers={'Accept': 'text/html', 'User-Agent': 'KyrexPublicReader/1'})
+        path = parts.path + ('?' + parts.query if parts.query else '')
+        conn.request('GET', path, headers={'Accept': ', '.join(types[kind]), 'User-Agent': 'KyrexPublicReader/1'})
         response = conn.getresponse()
         if response.status != 200:
             raise Blocked()
-        if (response.headers.get_content_type() != 'text/html'
+        mime = response.headers.get_content_type()
+        if (mime not in types[kind]
                 or response.headers.get_content_charset('utf-8') not in ('utf-8', 'us-ascii')
                 or response.getheader('Content-Encoding')):
-            return None
+            raise Blocked()
         start = time.monotonic()
         data = bytearray()
-        while len(data) <= MAX_HTML:
+        while len(data) <= 1024 * 1024:
             chunk = response.read1(16384)
             if not chunk:
-                return bytes(data)
+                return bytes(data), mime + '; charset=utf-8'
             if time.monotonic() - start > 5:
                 break
             data.extend(chunk)
-        return None
+        raise Blocked()
     finally:
         conn.close()
+
+
+def fetch(url):
+    data, _ = resource(url, 'document')
+    return data if len(data) <= MAX_HTML else None
 
 
 def render(data):
@@ -92,7 +111,7 @@ def one(url):
     reason = 'transport'
     try:
         data = fetch(url)
-        if not data or re.search(rb'<(?:form|iframe|noscript)\b|http-equiv\s*=|<script\b[^>]*\bsrc\s*=', data, re.I):
+        if not data or re.search(rb'<(?:form|iframe|noscript|script)\b|http-equiv\s*=', data, re.I):
             reason = 'dynamic_or_unsupported'
             return None
         reason = 'renderer'

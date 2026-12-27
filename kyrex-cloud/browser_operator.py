@@ -1163,6 +1163,10 @@ class PlaywrightDriver:
             self._browser = self._pw.chromium.launch(executable_path=executable,
                 headless=True, args=['--no-sandbox'], timeout=15000)
             self._context = self._browser.new_context(service_workers='block', accept_downloads=False)
+            if getattr(self, 'public_research', False):
+                self._context.set_offline(True)
+                self._context.route('**/*', self._public_request)
+                self._context.route_web_socket('**/*', lambda ws: ws.close())
             self._page = self._context.new_page()
         elif self.endpoint:
             self._browser = self._pw.chromium.connect_over_cdp(self.endpoint)
@@ -1215,7 +1219,25 @@ class PlaywrightDriver:
             )
             self._page = self._context.new_page()
 
+    def _public_request(self, route):
+        request = route.request
+        url = urlsplit(request.url)
+        if (request.method != 'GET' or url.scheme != 'https'
+                or url.netloc != urlsplit(self._public_url).netloc
+                or (request.is_navigation_request() and request.url != self._public_url)):
+            return route.abort()
+        # Fulfill from the same pinned, bounded HTTPS transport. Chromium
+        # never receives network credentials, redirects or a persistent profile.
+        import blood_reader
+        try:
+            body, mime = blood_reader.resource(request.url, request.resource_type)
+        except Exception:
+            return route.abort()
+        return route.fulfill(body=body, content_type=mime)
+
     def navigate(self, url: str) -> None:
+        if getattr(self, 'public_research', False):
+            self._public_url = url
         self._page.goto(url, wait_until="domcontentloaded", timeout=30000)
 
     def current_url(self) -> str:

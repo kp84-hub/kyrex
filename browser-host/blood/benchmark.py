@@ -45,3 +45,34 @@ if __name__ == '__main__':
 
         benchmark('chromium-warm', read)
         browser.close()
+
+    # Exercise the operator itself with one real offline renderer, one
+    # JavaScript fallback, and a transport fixture in place of public DNS.
+    from tempfile import TemporaryDirectory
+    from unittest.mock import patch
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'kyrex-cloud'))
+    import browser_operator as operator
+
+    urls = ['https://example.org/article', 'https://example.org/script']
+    actions = [{'action': 'navigate', 'url': urls[0]}, {'action': 'read'},
+               {'action': 'navigate', 'url': urls[1]}, {'action': 'read'}]
+    docs = {urls[0]: FIXTURES['article'].encode(),
+            urls[1]: b'<body>draft<script>document.body.innerText="Rendered fallback"</script></body>'}
+
+    def resource(url, kind):
+        return docs[url], 'text/html'
+
+    if '--chromium-only' not in sys.argv:
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, {
+            'KYREX_BROWSER_EXECUTABLE': os.environ['CHROMIUM'],
+            'KYREX_BLOOD_PUBLIC_URLS': ','.join(urls),
+        }), patch.object(blood_reader, 'resource', side_effect=resource):
+            driver = operator.PlaywrightDriver(Path(tmp), managed=True)
+            result = operator.run_actions(actions, driver, root=tmp, allowlist=['example.org'],
+                                          proto=operator.FakeProto())
+            assert result['status'] == 'no_changes', result
+            assert result['browser_sources'] == urls
+            assert 'Research notes' in result['final_response']
+            assert 'Rendered fallback' in result['final_response']
+            assert driver._session_cookies is None and not list(Path(tmp).iterdir())
+            print('Mixed public read passed with an empty profile directory')
