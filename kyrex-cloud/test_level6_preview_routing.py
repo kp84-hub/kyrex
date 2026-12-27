@@ -283,6 +283,8 @@ def test_workout_preview_from_queue_to_chat(monkeypatch, tmp_path, scenario):
             assert "Thursday 2026-11-19 — Studio closed · Conflict: Glofox lists an 8:30 AM class" in reply
             assert "Metcon (Weekly Six) · Lung Cancer White Out Workout! (Glofox)" in reply
         else:
+            if scenario == "incomplete_ocr_wrong_week":
+                assert "poster is for the week of 2026-11-23" in reply
             assert "(Weekly Six)" not in reply
             assert "Monday 2026-11-16 — 8:30 AM · Workout name unavailable" in reply
         return
@@ -301,6 +303,7 @@ def test_workout_preview_from_queue_to_chat(monkeypatch, tmp_path, scenario):
         assert result["preview_state"] == "source_incomplete"
         assert result["message_text"] == ""
         assert "matched 0 of 6 workout titles" in reply
+        assert "Browser Host returned no dated rows" in reply
         assert "Monday 2026-11-16 — 8:30 AM · Workout name unavailable · Trainer Coach One" in reply
         assert "Thursday 2026-11-19 — No 8:30 AM class listed in Glofox" in reply
         assert "Saturday 2026-11-21 — 8:30 AM · Lung Cancer White Out Workout!" in reply

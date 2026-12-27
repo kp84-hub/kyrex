@@ -141,11 +141,25 @@ class IncompleteWeeklyPost(Level6Error):
 
     def __init__(self, message: str, *, partial_week=None, partial_workouts=None):
         super().__init__(message)
+        self.preview_monday = None
         self.partial_week = partial_week
         self.partial_workouts = partial_workouts
 
+    def missing_titles_reason(self):
+        """Explain a zero match without echoing raw OCR or host errors."""
+        if not self.partial_week:
+            return "The Browser Host returned no dated rows. Check that the host agent is up to date."
+        try:
+            printed = date.fromisoformat(self.partial_week)
+        except (TypeError, ValueError):
+            return "The poster date was unreadable."
+        if printed != self.preview_monday:
+            return f"The Facebook poster is for the week of {printed.isoformat()}, outside this preview."
+        return "The poster week matches, but no title could be verified against its date."
+
     def workouts_for_week(self, monday: date, dates: list[str]) -> dict[str, str]:
         """Accept only bounded, explicitly dated evidence for this preview."""
+        self.preview_monday = monday
         workouts = self.partial_workouts
         if (self.partial_week != monday.isoformat() or not isinstance(workouts, dict)
                 or not 1 <= len(workouts) <= len(dates)
