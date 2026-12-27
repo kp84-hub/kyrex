@@ -42,8 +42,14 @@ android {
     testOptions {
         unitTests.isIncludeAndroidResources = true
         unitTests.all {
-            // Match the standalone Voice app's Robolectric runtime repository.
-            it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+            // Robolectric downloads its Android runtime outside Gradle's dependency cache.
+            val runtimeRepo = if (System.getenv("GITHUB_ACTIONS") == "true") {
+                it.testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+                "https://maven-central.storage-download.googleapis.com/maven2"
+            } else {
+                "https://repo.maven.apache.org/maven2"
+            }
+            it.systemProperty("robolectric.dependency.repo.url", runtimeRepo)
         }
     }
 }

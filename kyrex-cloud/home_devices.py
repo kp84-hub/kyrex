@@ -44,6 +44,15 @@ def command(text):
     if not isinstance(text, str) or len(text) > 240 or not text.isprintable():
         return None
     value = normalize(text).rstrip('.!?')
+    # A pasted example can be a question. Never execute a quoted action.
+    if len(value) >= 2 and (value[0], value[-1]) in (
+            ('“', '”'), ('"', '"'), ("'", "'"), ('‘', "'")):
+        parsed = _command(value[1:-1].strip().rstrip('.!?'))
+        return parsed if parsed and parsed[0] == 'read' else None
+    return _command(value)
+
+
+def _command(value):
     value = re.sub(r'^(?:(?:hey )?kyrex[, ]+)?(?:(?:can|could|would) you )?(?:please )?', '', value)
     value = value.removesuffix(' please')
     if re.fullmatch(r'(?:list|show(?: me)?|discover|find|refresh|scan for) (?:all )?(?:my |the )?(?:home assistant|homeclaw|smart home|home) devices', value):
