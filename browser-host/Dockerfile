@@ -55,6 +55,7 @@ RUN chmod 0755 /usr/local/bin/healthcheck.sh
 
 WORKDIR /host
 COPY kyrex-cloud/browser_operator.py /host/browser_operator.py
+COPY browser-host/blood_reader.py /host/blood_reader.py
 COPY kyrex-cloud/browser_session_cookies.py /host/browser_session_cookies.py
 COPY kyrex-cloud/browser_diagnostics.py /host/browser_diagnostics.py
 COPY browser-host/browser_diagnostic_driver.py /host/browser_diagnostic_driver.py
