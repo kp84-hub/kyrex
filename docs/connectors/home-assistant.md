@@ -1,11 +1,35 @@
-# Home Assistant switch pilot
+# Home Assistant controls
 
-This opt-in connection gives one existing Overwatcher access to one `switch.*`
+By default this opt-in connection gives one existing Overwatcher access to one `switch.*`
 entity. Open that Bot's Chat and ask for the switch by name. For example, use
 “Is the desk lamp on?”, “Turn on the desk lamp”, or “Switch the desk lamp off”.
 The Bot reports the state returned by Home Assistant. Compound requests,
 relative toggles, scheduled actions and model-selected entity IDs are outside
 this pilot.
+
+## Optional discovery
+
+After configuring the pilot, set `KYREX_HOME_ASSISTANT_DISCOVERY=1` once on the
+cloud service. Keep the original switch settings for “Test Home Assistant”.
+Discovery uses the same owner, Bot, proxy, grants and mode. In control mode,
+this expands write access to eligible devices, including future additions.
+Review the inventory in read-only mode first. Unset discovery to revert.
+
+- Ask “List home devices” or “What lights are still on?”
+- Try “Turn off the downstairs lights” or “Turn on the desk lamp and wall outlet”.
+- For a name without a device type, say “Home Assistant, turn on Landing”.
+
+Kyrex reads lights, the original switch and outlet switches (outlet class or
+ordinary switches named with a Plug or Outlet suffix, optionally numbered).
+Use distinct friendly names and assign areas in Home Assistant. Groups with
+member lists are excluded. “Everything downstairs” covers supported lights
+and outlets assigned to that area. Room lookup uses a fixed template at
+`/api/template`. If template access is disabled, the states fallback supports
+names without areas. No per-device Railway settings are required.
+
+Writes require a unique match for each name or a matching group of up to 20
+available devices. Kyrex rechecks membership before dispatch and reports
+unverified states separately. Check those devices before repeating a command.
 
 ## First setup or migration to a new gateway
 
