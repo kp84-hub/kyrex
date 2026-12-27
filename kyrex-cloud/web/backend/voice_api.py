@@ -15,7 +15,7 @@ import chat_identity
 import voice_approval
 from voice_progress import VoiceProgress
 from chat_api import _drive_stream, _with_chat_keepalive
-from voice_devices import VoiceDevices, VoiceTurnBusy
+from voice_devices import VoiceDevices
 from voice_speech import VoiceSpeech, SpeechError
 
 router = APIRouter()
@@ -235,24 +235,16 @@ async def listen(request: Request):
     try:
         devices = VoiceDevices()
         takeover = data.get('takeover') is True
-        try:
-            result = devices.claim(user, client, name.strip(), takeover)
-        except VoiceTurnBusy as busy:
-            # Only wait for a known local producer. Never resubmit a command,
-            # cancel work, or clear an unknown reservation on disconnect.
-            entry = chat_api._active_streams.get(busy.request_id)
-            if (not takeover or name.strip() != 'Windows PC' or not entry
-                    or entry.get('user') != user or not entry.get('voice_client')):
-                raise
-            deadline = asyncio.get_running_loop().time() + 12
-            while chat_api._active_streams.get(busy.request_id) is entry:
-                if asyncio.get_running_loop().time() >= deadline or await request.is_disconnected():
-                    raise
-                await asyncio.sleep(.25)
-            current_user, _, current_client = identity(request)
-            if (current_user, current_client) != (user, client) or await request.is_disconnected():
-                raise
-            result = devices.claim(user, client, name.strip(), takeover, pending=busy)
+        # A deliberate new Talk or device takeover supersedes voice only.
+        # Heartbeats, disconnects and ordinary chat submissions never do.
+        result = devices.claim(user, client, name.strip(), takeover,
+                               replace=takeover or request.headers.get('x-voice-replace') == '1',
+                               previous=request.headers.get('x-voice-lease'))
+        replaced = result.pop('_replaced', None)
+        entry = chat_api._active_streams.get(replaced) if replaced else None
+        if entry and entry.get('user') == user and entry.get('voice_client'):
+            entry['event'].set()
+            chat_api.cancel_request(user, replaced)
     except ValueError as exc:
         raise HTTPException(409, str(exc), headers={'X-Voice-Reason': getattr(exc, 'reason', 'unavailable')}) from None
     return JSONResponse(result, headers={'Cache-Control': 'no-store'})
@@ -441,6 +433,9 @@ async def _voice_turn(request, data, screenshot, identity):
         terminal = None
         async def observed():
             nonlocal complete
+            if cancel_event.is_set():
+                yield {'type': 'status', 'status': 'cancelled', 'content': ''}
+                return
             if command in voice_approval.APPROVE:
                 content = await voice_approval.approve(chat_service._task_store(), user, cid, review, cancel_event)
                 complete = True
@@ -457,6 +452,9 @@ async def _voice_turn(request, data, screenshot, identity):
             delegated = False
             progress = VoiceProgress(text)
             async for frame in source:
+                if cancel_event.is_set():
+                    yield {'type': 'status', 'status': 'cancelled', 'content': ''}
+                    return
                 if frame.get('type') == 'voice_effort':
                     progress.detailed |= frame.get('effort') == 'detailed'
                     continue
@@ -546,8 +544,8 @@ async def _voice_turn(request, data, screenshot, identity):
 @router.post('/api/voice/interrupt')
 async def interrupt(request: Request):
     """Explicitly interrupt this lease's turn through ordinary Chat cancellation."""
-    user, _, client, _ = require_lease(request)
     data = await body(request)
+    user, _, client, secret = require_lease(request)
     request_id = data.get('request_id')
     if not isinstance(request_id, str) or not re.fullmatch('[a-f0-9]{32}', request_id):
         raise HTTPException(400, 'A voice request identity is required.')
@@ -556,6 +554,16 @@ async def interrupt(request: Request):
     if entry is not None:
         if entry.get('user') != user or entry.get('voice_client') != client:
             raise HTTPException(403, 'This voice request belongs to another session.')
+    if data.get('replace_turn') is True:
+        try:
+            VoiceDevices().interrupt_turn(user, client, secret, request_id)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+        if entry is not None:
+            entry['event'].set()
+            cancelled = chat_api.cancel_request(user, request_id)
+        return {'cancelled': cancelled, 'ready': True}
+    if entry is not None:
         cancelled = chat_api.cancel_request(user, request_id)
         deadline = asyncio.get_running_loop().time() + INTERRUPT_WAIT_SECONDS
         while chat_api._active_streams.get(request_id) is entry:

@@ -153,7 +153,7 @@ export function render(root, { mode, invoke, listen }) {
         <strong id="voice-mode" aria-live="polite">Background voice</strong>
         <p id="voice-state" aria-live="polite">Background voice off</p>
         <div class="actions"><button id="wake" class="primary">Chat only</button><button id="desktop">Kbot Control</button><button id="silence">Stop</button></div>
-        <small>PC control sends voice commands to Kbot only. Choose Review only to share a window or Chat only for conversation. Stop to switch modes.</small>
+        <small>PC control sends voice commands to Kbot only. Choose Review only to share a window or Chat only for conversation. Press the active mode again to restart voice. Stop to switch modes.</small>
         <label class="option"><input id="desktop-actions" type="checkbox"><span>Allow PC actions for this session<small>The mic stays ready between commands without “Kyrex”. Nearby speech can reach your provider, issue commands and approve actions. Say “Start smart vision” to share a window on request, “Vision budget” for costs, or “Stop listening” to finish.</small></span></label>
         <label class="option"><input id="plan-text" type="checkbox" disabled><span>Use Groq text planning for this session<small>Send unfamiliar PC commands to Vision Bot automatically. Images still require review.</small></span></label>
         <small>Chat only and Review only wait for “Kyrex”. Starting moves listening here. Commands go to your speech provider.</small>
@@ -190,7 +190,9 @@ export function render(root, { mode, invoke, listen }) {
     }).catch(report);
     subscribe('native-voice', phase => {
       if (!Object.hasOwn(states, phase)) return;
-      control.disabled = chatOnly.disabled = desktop.disabled = !ended(phase);
+      control.disabled = !ended(phase);
+      chatOnly.disabled = !ended(phase) && activeMode !== 'chat';
+      desktop.disabled = !ended(phase) && !['control', 'review'].includes(activeMode);
       if (ended(phase)) {
         control.checked = planning.checked = false;
         planning.disabled = true;

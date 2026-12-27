@@ -391,7 +391,7 @@ def test_finished_turn_cooldown_does_not_block_explicit_restart_or_clear_a_new_t
     store.reserve('alice', 'browser:' + 'b' * 32, restarted['X-Voice-Lease'], 'd' * 32)
     store.finish('alice', rid)  # A delayed old completion cannot release new work.
     assert store.turn_remaining('alice', 'd' * 32) > 300
-    assert client.post('/api/voice/listen', headers=browser(), json={'name': 'Phone', 'takeover': True}).status_code == 409
+    assert client.post('/api/voice/listen', headers=browser(), json={'name': 'Phone', 'takeover': False}).status_code == 409
     assert store.turn_remaining('bob', rid) == 0
 
 
@@ -523,7 +523,7 @@ def test_two_simultaneous_submissions_reserve_only_one_turn(client):
         except ValueError:return False
     with ThreadPoolExecutor(max_workers=2) as executor: results=list(executor.map(reserve,[1,2]))
     assert results.count(True)==1
-    assert client.post('/api/voice/listen',headers=browser(identity='b'*32),json={'name':'Phone','takeover':True}).status_code==409
+    assert client.post('/api/voice/listen',headers=browser(identity='b'*32),json={'name':'Phone','takeover':False}).status_code==409
 
 
 def test_legacy_credentials_migrate_without_exposing_or_revoking(tmp_path,monkeypatch):
@@ -938,34 +938,34 @@ def test_running_read_deliveries_do_not_poll_for_an_approval(tmp_path, monkeypat
     assert store.status(tid) == 'running'
 
 
-@pytest.mark.parametrize('race', ['finish', 'new_listener', 'unknown'])
-def test_windows_restart_waits_only_for_known_voice_work(client, monkeypatch, race):
+@pytest.mark.parametrize('mode', ['windows', 'browser', 'interrupt', 'disconnected'])
+def test_new_voice_supersedes_without_waiting_for_old_completion(client, monkeypatch, mode):
     headers = claim(client, browser())
     store = VoiceDevices()
     rid = 'd' * 32
     previous = 'browser:' + 'a' * 32
     store.reserve('alice', previous, headers['X-Voice-Lease'], rid)
-    if race != 'unknown':
-        chat_api._active_streams[rid] = {'user': 'alice', 'voice_client': previous}
-    waits = []
-    async def finish(delay):
-        waits.append(delay)
-        chat_api._active_streams.pop(rid)
-        store.finish('alice', rid)
-        if race == 'new_listener':
-            store.claim('alice', 'new', 'New PC', True)
-    monkeypatch.setattr(api, 'asyncio', SimpleNamespace(get_running_loop=asyncio.get_running_loop, sleep=finish))
-    response = client.post('/api/voice/listen', headers=browser(identity='b'*32),
-                           json={'name': 'Windows PC', 'takeover': True})
-    assert waits == ([] if race == 'unknown' else [.25])
-    if race == 'finish':
-        assert response.status_code == 200
-        store.check('alice', 'browser:' + 'b'*32, response.json()['lease'])
+    event = asyncio.Event()
+    if mode != 'disconnected':
+        chat_api._active_streams[rid] = {'user': 'alice', 'voice_client': previous, 'event': event}
+    if mode == 'interrupt':
+        response = client.post('/api/voice/interrupt', headers=headers,
+                               json={'request_id': rid, 'replace_turn': True})
+        assert response.json() == {'cancelled': True, 'ready': True}
+        lease = headers['X-Voice-Lease']
     else:
-        assert response.status_code == 409
-        assert response.headers['X-Voice-Reason'] == ('moved' if race == 'new_listener' else 'turn_busy')
-        if race == 'unknown':
-            assert store.turn_remaining('alice', rid) > 300
+        response = client.post('/api/voice/listen', headers={**browser(), 'X-Voice-Replace': '1'},
+                               json={'name': 'Windows PC' if mode == 'windows' else 'Phone',
+                                     'takeover': mode == 'windows'})
+        assert response.status_code == 200 and '_replaced' not in response.json()
+        lease = response.json()['lease']
+        assert client.post('/api/voice/heartbeat', headers=headers).status_code == 409
+    assert event.is_set() == (mode != 'disconnected')
+    store.reserve('alice', previous, lease, 'e' * 32)
+    store.finish('alice', rid)
+    with pytest.raises(ValueError):
+        store.interrupt_turn('alice', previous, lease, rid)
+    assert store.turn_remaining('alice', 'e' * 32) > 300
 
 
 @pytest.mark.parametrize('mode', ['chat', 'review', 'control', 'untrusted'])

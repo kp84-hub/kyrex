@@ -37,7 +37,11 @@ function fixture({ working = false, delayedHeaders = false, ready = true, holdIn
             controller.close();
           }
         } }) };
-        if (delayedHeaders) await headers.promise;
+        if (delayedHeaders) {
+          await headers.promise;
+          stream.enqueue(new TextEncoder().encode('data: {"type":"done","content":"Late reply"}\n\n'));
+          stream.close();
+        }
         return response;
       }
       if (url.endsWith('/speech')) {
@@ -88,18 +92,20 @@ test('interrupt stops the current audio immediately, retains the lease, and reco
   } finally { await f.client.stop(); }
 });
 
-test('an early interrupt waits for server registration and cooperative cancellation before recording', async () => {
-  const f = fixture({ working: true, delayedHeaders: true, holdInterrupt: true }); const run = f.run();
+test('Talk rotates the lease and records before the old chat returns headers', async () => {
+  const f = fixture({ working: true, delayedHeaders: true }); const run = f.run();
   try {
     await until(() => f.client.phase === 'working');
-    const interrupted = f.client.interrupt(); await tick();
-    assert.equal(f.count('interrupt'), 0); assert.equal(f.tones, 1);
-    f.headers.resolve(); await until(() => f.count('interrupt') === 1);
-    assert.equal(f.client.phase, 'interrupting'); assert.equal(f.tones, 1);
-    f.acknowledged.resolve(); await interrupted; await run;
+    await f.client.talkNow();
+    assert.equal(f.client.phase, 'recording'); assert.equal(f.tones, 2);
+    assert.equal(f.count('listen'), 2);
+    assert.equal(f.calls.at(-1).options.headers['X-Voice-Replace'], '1');
+    assert.equal(f.calls.at(-1).options.headers['X-Voice-Lease'], 'test-voice-lease');
+    assert.ok(f.calls.find(c => c.url.endsWith('/chat')).options.signal.aborted);
+    f.headers.resolve(); await run;
     assert.equal(f.client.phase, 'recording'); assert.equal(f.count('speech'), 0);
     assert.equal(f.count('chat'), 1); assert.deepEqual(f.errors, []); assert.equal(f.results, 1);
-  } finally { await f.client.stop(); }
+  } finally { f.headers.resolve(); await f.client.stop(); }
 });
 
 test('wake detection runs during work and playback; the keyword interrupts without submitting another command', async () => {

@@ -158,14 +158,15 @@ export class VoiceClient {
       if (wake) await this.loadWake(token);
       if (token !== this.generation) return;
       this.state('starting');
-      const lease = (await (await this.request('listen', { body: JSON.stringify({ name: /Android|iPhone|iPad/.test(navigator.userAgent) ? 'Phone browser' : 'PC browser', takeover }), headers: { 'Content-Type': 'application/json' } })).json()).lease;
+      const lease = (await (await this.request('listen', { body: JSON.stringify({ name: /Android|iPhone|iPad/.test(navigator.userAgent) ? 'Phone browser' : 'PC browser', takeover }), headers: { 'Content-Type': 'application/json', 'X-Voice-Replace': '1' } })).json()).lease;
       if (token !== this.generation) { try { await this.fetcher('/api/voice/stop', { method: 'POST', headers: { 'X-Voice-Client': this.clientId, 'X-Voice-Lease': lease } }); } catch {} return; }
       this.lease = lease;
       this.heartbeat = setInterval(async () => {
-        if (this.heartbeatBusy) return;
+        if (this.heartbeatBusy || this.interruption) return;
+        const leaseAtSend = this.lease;
         this.heartbeatBusy = true;
         try { await this.request('heartbeat'); }
-        catch (error) { if (token === this.generation) await this.fail(error); }
+        catch (error) { if (token === this.generation && leaseAtSend === this.lease && !this.interruption) await this.fail(error); }
         finally { this.heartbeatBusy = false; }
       }, 15000);
       this.onConversation(this.cid);
@@ -262,43 +263,59 @@ export class VoiceClient {
     try { this.player?.stop(); } catch {} this.player = null;
     window.speechSynthesis?.cancel(); done?.();
   }
+  talkNow() {
+    if (this.phase === 'stopped') return this.start(false);
+    if (this.phase === 'listening') return this.capture();
+    if (this.phase === 'paused') this.toggleCapturePause();
+    if (['recording', 'followup', 'followup_wait'].includes(this.phase)) {
+      clearTimeout(this.followTimer);
+      this.state('starting'); this.capture();
+      return;
+    }
+    return this.interrupt();
+  }
   interrupt() {
     if (this.interruption) return this.interruption;
-    if (!this.canInterrupt()) return Promise.resolve();
+    if (!this.canInterrupt() && this.phase !== 'transcribing') return Promise.resolve();
     const pending = this.interruptTurn(); this.interruption = pending;
     const clear = () => { if (this.interruption === pending) this.interruption = null; };
     pending.then(clear, clear); return pending;
   }
   async interruptTurn() {
-    const token = this.generation, pending = this.pendingTurn, accepted = this.chatResponse;
-    const requestId = this.turnRequestId, controller = this.turnAbort, working = this.chatRunning;
+    const token = this.generation, requestId = this.turnRequestId, working = this.chatRunning;
     ++this.turnGeneration;
     this.state('interrupting'); this.worker?.postMessage({ type: 'pause' });
     this.pending = new Float32Array(); this.stopPlayback();
-    if (!working) controller?.abort();
+    // Keep the stream registered until the server has signalled cancellation.
+    const oldController = this.turnAbort;
+    if (!working) oldController?.abort();
+    this.turnRequestId = null; this.chatRunning = false; this.chatResponse = null;
     try {
-      if (requestId) {
-        // Wait for server acceptance before cancelling: a fast interruption
-        // cannot race ahead of registration and leave a command running.
-        await accepted;
-        if (token !== this.generation) return;
-        const result = await (await this.request('interrupt', {
-          body: JSON.stringify({ request_id: requestId }), headers: { 'Content-Type': 'application/json' },
+      if (working) {
+        // Rotate the lease even before chat headers arrive. A late upload
+        // from the old turn can no longer reserve a slot on this microphone.
+        const { lease } = await (await this.request('listen', {
+          body: JSON.stringify({ name: /Android|iPhone|iPad/.test(navigator.userAgent) ? 'Phone browser' : 'PC browser' }),
+          headers: { 'Content-Type': 'application/json', 'X-Voice-Replace': '1' },
         })).json();
+        if (token !== this.generation) {
+          await this.fetcher('/api/voice/stop', { method: 'POST', headers: { 'X-Voice-Client': this.clientId, 'X-Voice-Lease': lease } });
+          return;
+        }
+        this.lease = lease;
+        this.onResult(this.cid);
+      } else if (requestId) {
+        const result = await (await this.request('interrupt', {
+          body: JSON.stringify({ request_id: requestId, replace_turn: true }), headers: { 'Content-Type': 'application/json' },
+        })).json();
+        if (token !== this.generation) return;
         this.onResult(this.cid);
         if (!result.ready) throw new Error('The previous request is still stopping. Check voice chat before starting another.');
-        if (working) await pending;
       }
-      controller?.abort();
-      if (token !== this.generation) return;
-      // Discard the speaker tail before beeping for a NEW explicit command.
-      await new Promise(resolve => {
-        this.interruptReady = resolve;
-        this.followTimer = setTimeout(() => { this.interruptReady = null; resolve(); }, 250);
-      });
       if (token !== this.generation) return;
       this.state('starting', { error: null }); this.capture();
     } catch (error) { if (token === this.generation) await this.fail(error); }
+    finally { oldController?.abort(); }
   }
   capture() {
     if (!['starting', 'listening'].includes(this.phase)) return;
@@ -454,7 +471,7 @@ export class VoiceClient {
     this.waitingApproval = false;
     this.screenLock.setActive(false);
     ++this.generation; ++this.turnGeneration; clearTimeout(this.followTimer); this.recording = null;
-    this.interruptReady?.(); this.interruptReady = null; this.interruption = null;
+    this.interruption = null; this.turnRequestId = null; this.chatRunning = false; this.chatResponse = null;
     this.audioResume = null;
     this.turnAbort?.abort(); this.abort?.abort(); clearInterval(this.heartbeat); this.heartbeat = null;
     this.wakeReject?.(new Error('Listening stopped.')); this.wakeReject = null;

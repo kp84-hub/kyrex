@@ -147,3 +147,29 @@ def test_recovered_wake_discards_old_frames_without_submitting(monkeypatch):
     controller.run(True, threading.Event())
     assert len(opens) == len(closes) == 2 and captures == [True]
     assert calls == ['session', 'claim', 'stop']
+
+
+def test_talk_replaces_busy_runner_and_discards_late_updates(monkeypatch):
+    entered, release, fresh = threading.Event(), threading.Event(), threading.Event()
+    messages = []
+    def run(self, wake, stopped):
+        if wake:
+            entered.set()
+            release.wait(3)
+            self.update('old reply')
+        else:
+            self.update('new mic')
+            fresh.set()
+    monkeypatch.setattr(Controller, 'run', run)
+    controller = Controller(messages.append, None)
+    controller.start(True)
+    old, stopped = controller.thread, controller.stopped
+    try:
+        assert entered.wait(1)
+        controller.start(False)
+        assert stopped.is_set() and fresh.wait(1) and old.is_alive()
+    finally:
+        release.set()
+        old.join(2)
+        controller.thread.join(2)
+    assert messages == ['new mic']
