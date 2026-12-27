@@ -702,6 +702,99 @@ with tempfile.TemporaryDirectory() as tmp:
         else:
             check("unexpected automatic recovery from cropped rows", False)
 
+
+# Actual 12/28 capture. Sparse segmentation preserved all six titles, but
+# three wrap onto the following line and not one weekday is clearly legible.
+year_end = ("""THE WEEKLYS> fl OC ss WEEK oF
+re ION » UPPER BODY LADDERS
+— GR] >> NEW YEAR, NEW GOALS, NEW YOu “
+Mismamnc.com Fi ELD [SVErS..""",
+"""WEEK OF
+
+12.28.26
+
+THE wees EXC 4
+
+rey
+
+avon »
+
+UPPER BODY LADDERS
+
+Ee »> PUSH/PULL =
+
+jo WAVED >> MUSCULAR ENDURANCE TRAINING *
+
+a UW>>
+
+ROCKIN’ NYE FULL BODY SPECIAL ®%
+
+(>| >> NEW YEAR, NEW GOALS. NEW YOU“
+
+SAY >>
+
+METABOLIC MAYHEM
+
+Be.
+
+oy tail
+
+L _— COM""",
+"""THE WEEKS EX 4 wan
+
+ri 5 aN » UPPER BODY LADDERS /
+SSL
+°! [EP] >> NEW YEAR, NEW GOALS, NEW YOU.
+
+a SAY >> _ METABOLIC MAYHEM ©)”
+
+: agli: [EVELS...""",
+"""aS => dn. >
+Fe aon » UPPER BODY LADDERS ©
+a
+3 gp roger gy real
+_. GR] >> NEW YEAR, NEW GOALS, NEW YOU ~
+why > anon»
+a>
+re arkamnvieen af a iy 2 [SVELG. -""")
+expected_year_end = {
+    "2026-12-28": "UPPER BODY LADDERS", "2026-12-29": "PUSH/PULL",
+    "2026-12-30": "MUSCULAR ENDURANCE TRAINING",
+    "2026-12-31": "ROCKIN’ NYE FULL BODY SPECIAL",
+    "2027-01-01": "NEW YEAR, NEW GOALS, NEW YOU", "2027-01-02": "METABOLIC MAYHEM",
+}
+with tempfile.TemporaryDirectory() as tmp:
+    source = Path(tmp) / "poster.png"
+    source.touch()
+    with patch.object(l6, "_run_preprocess"), patch.object(l6, "_layout_read", return_value=None), \
+            patch.object(l6, "_local_vision", return_value=None), \
+            patch.object(l6, "_read_individual_rows", return_value={}), \
+            patch.object(l6, "run_ocr", side_effect=[(s, False) for s in year_end]):
+        try:
+            l6.run_weekly_ocr(source)
+        except l6.Level6OcrError as exc:
+            check("sparse New Year capture recovers six titles for review only",
+                  exc.code == "visual_preview" and exc.partial_workouts == expected_year_end,
+                  repr((exc.code, exc.partial_workouts)))
+        else:
+            check("sparse titles must never authorize a direct send", False)
+
+
+for reason, altered in [
+    ("missing arrow", year_end[1].replace("SAY >>", "SAY")),
+    ("extra arrow", year_end[1] + "\nDAY >> EXTRA"),
+    ("conflicting weekday", year_end[1].replace("avon »", "TUE »")),
+    ("special hours", year_end[1].replace("PUSH/PULL", "8:30 AM CLASS ONLY PUSH/PULL")),
+    ("missing title", year_end[1].replace("UPPER BODY LADDERS", "")),
+    ("unconfirmed last workout", year_end[1].replace("METABOLIC MAYHEM", "CORE TRAINING")),
+]:
+    check("sparse fallback rejects " + reason,
+          not l6._sparse_week_preview(l6.date(2026, 12, 28), (year_end[0], altered, *year_end[2:]), {}))
+check("sparse fallback rejects contradictory dated crops",
+      not l6._sparse_week_preview(l6.date(2026, 12, 28), year_end, {}, {"2026-12-29": "CORE"}))
+check("sparse fallback rejects a different requested week",
+      not l6._sparse_week_preview(l6.date(2026, 12, 21), year_end, {}))
+
 # Real OCR from the Nov 9 graphic. The first pass merges or loses two rows,
 # while the alternate pass has all six chevrons and a wrapped Saturday title.
 november_block = """THE WEEKLY¥S> § € ey

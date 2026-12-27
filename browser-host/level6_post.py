@@ -798,6 +798,72 @@ def _layout_read(source, block, convert_bin, tesseract_bin):
         return dict(marker=MARKER, week=monday.isoformat(), rows=rows)
 
 
+def _sparse_week_preview(monday, layouts, dated, crops=None):
+    """Recover a complete sequence for review only, never for automatic use."""
+    block, sparse, alternate, native = layouts
+    if not _marker_line_count(block) or _printed_week(*layouts) != monday:
+        return None
+    # The date is printed before the graphic's six row markers. PSM 11 often
+    # separates the title from the marker and mistakes the left column for text.
+    lines = [s.strip() for s in sparse.splitlines() if s.strip()]
+    starts = [i for i, line in enumerate(lines) if re.search(r"[»>]", line)]
+    if len(starts) != 6 or not _FULL_PRINTED_DATE_RE.search(" ".join(lines[:starts[0]])):
+        return None
+    if re.search(r"\b(?:[0-9]{1,2}[:.][0-9]{2}\s*(?:AM|PM)|(?:CLASS ONLY|MEAL PACKING))\b",
+                 "\n".join(layouts), re.I):
+        return None
+
+    def key(title):
+        return re.sub(r"[,.\s]+", " ", title.replace("’", "'").upper()).strip()
+
+    # Independent reads of the same image must support both ends and at
+    # least one interior title. Ignore glyphs around the right-hand icons.
+    evidence = {}
+    for layout in (block, alternate, native):
+        for line in layout.splitlines():
+            match = _ARROW_ROW_RE.search(line)
+            if match:
+                candidate = _workout_title(re.sub(r"\s+[©®™]\W*$", "", match["workout"]).strip(" _/"))
+                if candidate:
+                    evidence.setdefault(key(candidate), candidate.upper())
+    titles = {}
+    supported = set()
+    for i, start in enumerate(starts):
+        day = monday + timedelta(days=i)
+        prefix, raw = re.split(r"[»>]+", lines[start], maxsplit=1)
+        if re.search(r"[A-Za-z0-9].*[»>]", raw):
+            return None
+        if len(prefix) > 20 or re.search(r"\d", prefix):
+            return None
+        labels = re.findall(rf"\b({_WEEKDAY_LABEL})\b", prefix, re.I)
+        if labels and (len(labels) > 1 or
+                       not WEEKDAYS[i].lower().startswith(labels[0].lower())):
+            return None
+        end = starts[i+1] if i < 5 else len(lines)
+        following = lines[start+1:end]
+        if not raw.strip():
+            if not following:
+                return None
+            raw, *following = following
+        if any(re.search(r"[A-Z]{3}", line) and not (i == 5 and line.endswith(" COM"))
+               for line in following):
+            return None
+        title = re.sub(r"\s+[=*@©®™]+%?$", "", raw.strip()).strip(_WORKOUT_TRAILING_NOISE)
+        if (not re.fullmatch(r"[A-Z0-9][A-Z0-9 ,.&'’!+%():/–—-]{2,115}", title)
+                or not re.search("[A-Z]{3}", title) or _WEEKDAY_ONLY_RE.fullmatch(title)):
+            return None
+        confirmed = dated.get(day.isoformat())
+        cropped = (crops or {}).get(day.isoformat())
+        if any(value and key(value) != key(title) for value in (confirmed, cropped)):
+            return None
+        if confirmed or cropped or key(title) in evidence:
+            supported.add(i)
+        titles[day.isoformat()] = evidence.get(key(title), title)
+    if not {0, 5} <= supported or len(supported) < 3 or len(set(map(key, titles.values()))) != 6:
+        return None
+    return titles
+
+
 def _read_individual_rows(source, monday, convert_bin=None, tesseract_bin=None):
     """Last resort for display only. Require each title's own stacked MM/DD."""
     import time
@@ -933,6 +999,12 @@ def run_weekly_ocr(png_path, *, convert_bin=None,
             except (OSError, TimeoutError, subprocess.SubprocessError):
                 extra = {}
             known = dict(exc.partial_workouts or {})
+            sparse_titles = _sparse_week_preview(monday, layouts, known, extra)
+            if sparse_titles:
+                recovered = Level6OcrError("visual_preview", "Sparse poster read requires review")
+                recovered.partial_week = monday.isoformat()
+                recovered.partial_workouts = sparse_titles
+                raise recovered from exc
             for index, weekday in enumerate(WEEKDAYS):
                 day = (monday + timedelta(days=index)).isoformat()
                 if day not in extra:
