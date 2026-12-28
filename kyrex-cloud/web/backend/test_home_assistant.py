@@ -608,3 +608,45 @@ def test_specialist_no_replay_or_false_confirmation(pilot, monkeypatch):
     monkeypatch.setenv(ha.ENV_PREFIX + 'MODE', 'read_only')
     with pytest.raises(ha.HomeAssistantError, match='read-only'):
         ha.prepare('alice', pilot.chief, 'Mute the TV')
+
+
+def test_named_tv_states_only(pilot, monkeypatch):
+    monkeypatch.setenv(ha.ENV_PREFIX + 'DISCOVERY', '1')
+    conn = ha._connection('alice')
+    calls = []
+
+    class States(Response):
+        def iter_content(self, **kwargs):
+            yield json.dumps([{'entity_id': 'media_player.living_room_tv', 'state': 'on',
+                               'attributes': {'friendly_name': 'Living Room TV', 'device_class': 'tv',
+                                              'supported_features': 256}}]).encode()
+
+    def call(session, connection, method, path, *args):
+        calls.append((method, path))
+        return States() if path == '/api/states' else Response(status=401)
+
+    monkeypatch.setattr(ha, '_call', call)
+    for phrase in ('Turn off android tv', 'Turn off the living room TV', 'Is the TV on?'):
+        assert ha._targets(None, conn, ha.hd.command(phrase))[0].entity == 'media_player.living_room_tv'
+    assert calls == [('GET', '/api/states')] * 3
+    with pytest.raises(ha.HomeAssistantError, match='401'):
+        ha._targets(None, conn, ha.hd.command('Turn everything off in the living room'))
+    assert calls[-1] == ('POST', '/api/template')
+
+
+def test_tv_class_override(pilot, monkeypatch):
+    rows = specialist_inventory()
+    rows[0][3] = None
+    req = ha.hd.command('Turn off Android TV')
+    monkeypatch.setenv(ha.ENV_PREFIX + 'TV_ENTITY', '')
+    with pytest.raises(ha.hd.DeviceError, match='no supported TV'):
+        ha.hd.select(rows, ha._connection('alice'), req)
+    monkeypatch.setenv(ha.ENV_PREFIX + 'TV_ENTITY', 'media_player.lounge')
+    conn = ha._connection('alice')
+    assert ha.hd.select(rows, conn, req)[0].entity == 'media_player.lounge'
+    rows[0][3] = 'speaker'
+    with pytest.raises(ha.hd.DeviceError):
+        ha.hd.select(rows, conn, req)
+    monkeypatch.setenv(ha.ENV_PREFIX + 'TV_ENTITY', 'remote.lounge')
+    with pytest.raises(ha.HomeAssistantError):
+        ha._connection('alice')

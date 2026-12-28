@@ -144,12 +144,16 @@ def devices(rows, connection):
         seen.add(entity)
         if entity == connection.entity:
             name = connection.label
+        pinned_tv = entity == getattr(connection, 'tv_entity', '')
+        if entity.startswith('media_player.') and (cls == 'tv' or pinned_tv) and (
+                not isinstance(name, str) or not NAME.fullmatch(name)):
+            name = entity.split('.', 1)[1].replace('_', ' ').strip().title()
         if not isinstance(name, str) or not NAME.fullmatch(name):
             continue
         if entity.startswith('light.'):
             kind = 'light'
         elif entity.startswith('media_player.'):
-            if cls != 'tv':
+            if cls != 'tv' and not (pinned_tv and cls is None):
                 continue
             kind = 'tv'
             if state in ('playing', 'paused', 'idle', 'buffering', 'on'):
@@ -168,6 +172,10 @@ def devices(rows, connection):
 
 def needs_areas(request):
     _, mode, target = request
+    # A named TV can be resolved against authenticated states alone.
+    # Keep room and mixed requests on the area-aware inventory path.
+    if specialist.tv_name(target) and not _group(target) and not re.search(r',|\band\b', target):
+        return False
     return mode != 'list' and not (mode in ('active', 'diagnose') and target == 'devices')
 
 
@@ -208,6 +216,12 @@ def select(rows, connection, request):
                 aliases.update({normalize(d.area) + ' ' + name, name + ' in ' + normalize(d.area)})
             if key in aliases:
                 matches.append(d)
+        if specialist.tv_name(key) and not matches:
+            if not any(d.kind == 'tv' for d in available):
+                raise DeviceError('Home Assistant responded but no supported TV was listed. '
+                                  'Check that Android TV Remote has an enabled media_player entity. '
+                                  'For an unclassified TV, set KYREX_HOME_ASSISTANT_TV_ENTITY to its exact ID.')
+            raise DeviceError('No matching TV. Say “List my home devices” and use the exact TV name.')
         if len(matches) != 1:
             raise DeviceError('I need one exact name per device. Say “List home devices” and include the area for duplicate names.')
         if matches[0] not in chosen:
