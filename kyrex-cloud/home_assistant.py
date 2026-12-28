@@ -290,19 +290,29 @@ def _execute_devices(connection, request, binding, before_write):
         except requests.RequestException:
             pass
         confirmed = set()
+        sent_only = None
         for delay in (0, .25, .75):
             if delay:
                 time.sleep(delay)
             try:
                 fresh = hd.devices(_inventory(session, connection, hd.needs_areas(request)), connection)
             except (HomeAssistantError, hd.DeviceError):
+                sent_only = None
                 break
+            sent_only = None
             current = {d.entity: d for d in fresh}
             confirmed = set()
             for d in selected:
                 now = current.get(d.entity)
                 if not now or hd.binding([d]) != hd.binding([now]):
                     continue
+                if accepted and operation == 'adjust' and len(selected) == 1 and now.state == 'on':
+                    # Android TV Remote can report power without playback or mute status.
+                    # Only acknowledge delivery when fresh state lacks this feedback.
+                    if mode in ('pause', 'play', 'resume', 'stop') and now.attrs.get('playback') == 'on':
+                        sent_only = f'Sent {mode} to {d.name}. The TV didn’t report playback status.'
+                    elif mode in ('mute', 'unmute') and now.attrs.get('is_volume_muted') is None:
+                        sent_only = f'Sent {mode} to {d.name}. The TV didn’t report mute status.'
                 if (specialist.matches(request, d, now) if operation == 'adjust' else now.state == operation):
                     confirmed.add(d.entity)
             if len(confirmed) == len(selected):
@@ -311,6 +321,8 @@ def _execute_devices(connection, request, binding, before_write):
         unknown = [d.display for d in selected if d.entity not in confirmed]
         description = specialist.describe(mode) if operation == 'adjust' else operation
         if unknown:
+            if sent_only:
+                return sent_only
             detail = ('Confirmed ' + description + ' — ' + ', '.join(yes) + '. ') if yes else ''
             if accepted and operation == 'adjust':
                 return detail + 'Home Assistant accepted ' + description + ' but could not verify it on ' + ', '.join(unknown) + '.'

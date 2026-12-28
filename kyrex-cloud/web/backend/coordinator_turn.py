@@ -176,6 +176,7 @@ def project(owner, conv):
     except sqlite3.Error:
         return conv
     messages = list(conv.get('messages') or [])
+    unlinked = []
     for task in tasks:
         request_id = task['run_id']
         aid, uid = f'turn-{request_id}-assistant', f'turn-{request_id}-user'
@@ -199,6 +200,26 @@ def project(owner, conv):
         if index is not None:
             messages[index] = reply
         else:
-            after_user = next((i + 1 for i, m in enumerate(messages) if m.get('id') == uid), len(messages))
-            messages.insert(after_user, reply)
+            after_user = next((i + 1 for i, m in enumerate(messages) if m.get('id') == uid), None)
+            if after_user is None and status == 'failed':
+                unlinked.append(reply)
+                continue
+            messages.insert(len(messages) if after_user is None else after_user, reply)
+
+    # A preflight failure can precede persistence of the user message. Never
+    # append historical failures to the latest successful turn on every reload.
+    gaps = {}
+    for reply in unlinked:
+        stamp = reply['created_at'][:19]
+        slot = next((i for i, m in enumerate(messages)
+                     if m.get('role') == 'user' and (m.get('created_at') or '')[:19] >= stamp),
+                    len(messages))
+        gaps.setdefault(slot, []).append(reply)
+    for slot in sorted(gaps, reverse=True):
+        group = gaps[slot]
+        notice = max(group, key=lambda item: item['created_at'])
+        if len(group) > 1:
+            notice['error'] = (f'{len(group)} Overwatcher requests were interrupted. '
+                               'Check delegated work for saved results.')
+        messages.insert(slot, notice)
     return {**conv, 'messages': messages}
