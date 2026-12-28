@@ -53,17 +53,20 @@ async def stream(chat, owner, conv, text, request_id, cancel, workspace_id):
     cid = conv['conversation_id']
     identity = f'turn-{request_id or uuid.uuid4().hex}-user'
     store = chat._task_store()
-    prepared = None
+    prepared = blocked = None
     request = home_assistant.discovery_request(owner, text)
     if request and request[0] != 'read':
         try:
             bot = chat.resolve_bot_for_user(owner, conv['bot_id'])
             prepared = await asyncio.to_thread(home_assistant.prepare, owner, bot, text)
+        except home_assistant.HomeRequestBlocked as exc:
+            blocked = str(exc)
         except (chat.BotUnavailable, chat.BotRegistryError, home_assistant.HomeAssistantError) as exc:
             raise chat.ChatUnavailable(str(exc)) from None
         if cancel is not None and cancel.is_set():
             yield {'type': 'status', 'status': 'cancelled', 'content': ''}
             return
+    reply = None
     with chat._bot_conversation_lock(owner, 'home-assistant:' + cid):
         current = chat.get_conversation(owner, cid)
         if not current or current.get('bot_id') != conv['bot_id'] or current.get('workspace_id'):
@@ -73,12 +76,23 @@ async def stream(chat, owner, conv, text, request_id, cancel, workspace_id):
             raise chat.ChatUnavailable('This request ID already belongs to a different message.')
         try:
             bot = chat.resolve_bot_for_user(owner, current['bot_id'])
-            task_id = home_assistant.submit(owner, bot, cid, text, identity, store, prepared=prepared)
+            refusal_id = identity + '-home-blocked'
+            reply = next((m for m in current['messages'] if m.get('id') == refusal_id), None)
+            if blocked and not previous:
+                chat._append_message(owner, current, 'user', text, identity=identity)
+                reply = chat._append_message(owner, current, 'assistant', blocked, identity=refusal_id)
+                chat._write(owner, current)
+            if not reply:
+                task_id = home_assistant.submit(owner, bot, cid, text, identity, store, prepared=prepared)
         except (chat.BotUnavailable, chat.BotRegistryError, home_assistant.HomeAssistantError) as exc:
             raise chat.ChatUnavailable(str(exc)) from None
-        if not previous:
+        if not previous and not reply:
             chat._append_message(owner, current, 'user', text, identity=identity)
             chat._write(owner, current)
+    if reply:
+        yield {'type': 'conversation', 'conversation_id': cid}
+        yield {'type': 'status', 'status': 'complete', 'content': reply['content']}
+        return
     async with contextlib.aclosing(chat._stream_existing_bot_task(
             owner, current, store, task_id, cancel, conversation_id=cid)) as frames:
         async for frame in frames:

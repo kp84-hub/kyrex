@@ -4,22 +4,32 @@ import hashlib
 import json
 import re
 
+import home_specialist as specialist
+from home_specialist import DeviceError
+
 # Fixed server-authored template. User input is never interpreted as Jinja.
 INVENTORY = """[
-{% for s in (states.light | list) + (states.switch | list) %}
+{% for s in (states.light | list) + (states.switch | list) + (states.media_player | list) %}
 {{ [s.entity_id, s.name, s.state, s.attributes.get('device_class'),
-    area_name(s.entity_id), device_id(s.entity_id), s.attributes.get('entity_id') is not none] | to_json }}
+    area_name(s.entity_id), device_id(s.entity_id), s.attributes.get('entity_id') is not none,
+    {
+     'supported_features': s.attributes.get('supported_features'),
+     'volume_level': s.attributes.get('volume_level'),
+     'is_volume_muted': s.attributes.get('is_volume_muted'),
+     'app_id': s.attributes.get('app_id'),
+     'brightness': s.attributes.get('brightness'),
+     'rgb_color': s.attributes.get('rgb_color'),
+     'supported_color_modes': s.attributes.get('supported_color_modes'),
+     'color_temp_kelvin': s.attributes.get('color_temp_kelvin'),
+     'min_color_temp_kelvin': s.attributes.get('min_color_temp_kelvin'),
+     'max_color_temp_kelvin': s.attributes.get('max_color_temp_kelvin')}] | to_json }}
 {{ "," if not loop.last else "" }}
 {% endfor %}
 ]"""
-ID = re.compile(r'(light|switch)\.[a-z0-9_]{1,160}')
+ID = re.compile(r'(light|switch|media_player)\.[a-z0-9_]{1,160}')
 NAME = re.compile(r"[\w][\w '’&.-]{0,78}", re.UNICODE)
-KINDS = {'lights': 'light', 'lamps': 'light', 'outlets': 'outlet', 'plugs': 'outlet'}
+KINDS = {'bulbs': 'light', 'tvs': 'tv', 'lights': 'light', 'lamps': 'light', 'outlets': 'outlet', 'plugs': 'outlet'}
 MAX_GROUP = 20
-
-
-class DeviceError(ValueError):
-    pass
 
 
 @dataclass(frozen=True)
@@ -30,6 +40,7 @@ class Device:
     area: str
     device: str
     kind: str
+    attrs: dict
 
     @property
     def display(self):
@@ -42,6 +53,8 @@ def normalize(text):
 
 def command(text):
     if not isinstance(text, str) or len(text) > 240 or not text.isprintable():
+        return None
+    if re.search(r'(?:^|\s)[-−] *[0-9]', text):
         return None
     value = normalize(text).rstrip('.!?')
     # A pasted example can be a question. Never execute a quoted action.
@@ -61,6 +74,13 @@ def _command(value):
         return 'read', 'list', ''
     explicit_home = value.startswith(('home assistant ', 'home assistant, '))
     value = value.removeprefix('home assistant, ').removeprefix('home assistant ')
+    if re.search(r'\b(?:except|unless|later|then|after|before|tomorrow|tonight|every|in \d+)\b', value):
+        return None
+    special = specialist.parse(value)
+    if special and (special[0] == 'read' or not re.search(r'\bnot\b', value)):
+        return special
+    if re.search(r'\bat\b', value) and value != "what's on at home":
+        return None
     match = re.fullmatch(r'(?:what|which) (.+?) (?:are|is) (?:still )?on', value)
     if match:
         return ('read', 'active', match[1]) if _group(match[1]) else None
@@ -77,18 +97,20 @@ def _command(value):
         if not match:
             return None
         op, target = 'read', match[1]
-    if re.search(r'\b(?:except|unless|later|then|after|before|tomorrow|tonight|every|at|in \d+|not|or)\b', target):
+    if re.search(r'\b(?:except|unless|later|then|after|before|tomorrow|tonight|every|in \d+|not|or)\b', target):
         return None
+    if specialist.tv_name(target) or re.search(r'\bbulbs?\b', target):
+        return op, 'state', target
     if not explicit_home and not _group(target) and not re.search(r'\b(?:lights?|lamps?|outlets?|plugs?|switch(?:es)?)\b', target):
         return None
     return op, 'state', target
 
 
 def _group(target):
-    target = target.removeprefix('all ').removeprefix('the ')
+    target = target.removeprefix('my ').removeprefix('all ').removeprefix('the ')
     combined = re.fullmatch(r"(?:everything|lights and outlets|outlets and lights) (?:in )?(?:the )?(.+)", target)
     if combined and NAME.fullmatch(combined[1]):
-        return 'room', combined[1]
+        return ('room' if target.startswith('everything ') else 'lighting'), combined[1]
     if target == 'devices':
         return 'devices', ''
     for word, kind in KINDS.items():
@@ -111,9 +133,10 @@ def devices(rows, connection):
     result = []
     seen = set()
     for row in rows:
-        if not isinstance(row, list) or len(row) != 7:
+        if not isinstance(row, list) or len(row) not in (7, 8):
             raise DeviceError('Home Assistant returned incomplete device information.')
-        entity, name, state, cls, area, device, group = row
+        entity, name, state, cls, area, device, group = row[:7]
+        attrs = dict(row[7]) if len(row) == 8 and isinstance(row[7], dict) else {}
         if not isinstance(entity, str) or not ID.fullmatch(entity) or group is not False:
             continue
         if entity in seen:
@@ -125,6 +148,13 @@ def devices(rows, connection):
             continue
         if entity.startswith('light.'):
             kind = 'light'
+        elif entity.startswith('media_player.'):
+            if cls != 'tv':
+                continue
+            kind = 'tv'
+            if state in ('playing', 'paused', 'idle', 'buffering', 'on'):
+                attrs['playback'] = state
+                state = 'on'
         elif entity == connection.entity or cls == 'outlet' or (
                 cls in (None, 'switch') and re.search(r'\b(?:plug|outlet)(?: \d+)?$', name, re.I)):
             kind = 'outlet'
@@ -132,8 +162,13 @@ def devices(rows, connection):
             continue
         area = area if isinstance(area, str) and NAME.fullmatch(area) else ''
         result.append(Device(entity, name, state if state in ('on','off') else 'unavailable',
-                             area, device if isinstance(device, str) else '', kind))
+                             area, device if isinstance(device, str) else '', kind, attrs))
     return sorted(result, key=lambda d: d.entity)
+
+
+def needs_areas(request):
+    _, mode, target = request
+    return mode != 'list' and not (mode in ('active', 'diagnose') and target == 'devices')
 
 
 def select(rows, connection, request):
@@ -144,22 +179,31 @@ def select(rows, connection, request):
         return available
     if group:
         kind, area = group
+        if area and not any(d.area for d in available):
+            raise DeviceError('I could not read any Home Assistant room assignments. Check areas and template access, or use exact device names.')
         if kind == 'devices' and op != 'read':
-            raise DeviceError('Specify lights or outlets to change a group.')
-        matches = [d for d in available if (kind in ('room', 'devices') or d.kind == kind)
+            raise DeviceError('Specify lights, outlets or TVs to change a group.')
+        matches = [d for d in available if (kind in ('room', 'devices') or d.kind == kind
+                       or (kind == 'lighting' and d.kind in ('light', 'outlet')))
                    and (not area or normalize(d.area) == area)]
         if not matches:
             raise DeviceError('No matching devices. Check the area in Home Assistant or say “List home devices”.')
         return matches
     chosen = []
     for part in re.split(r',\s*(?:and )?|\s+and\s+', target):
-        key = part.removeprefix('the ')
+        key = part.removeprefix('the ').removeprefix('my ')
         matches = []
         for d in available:
+            if specialist.tv_name(key) and d.kind != 'tv':
+                continue
             name = normalize(d.name)
             aliases = {name, name + ' ' + d.kind}
             if d.kind == 'light':
-                aliases.add(name + ' lamp')
+                aliases.update({name + ' lamp', name + ' bulb'})
+            if d.kind == 'tv':
+                aliases.update({'tv', 'television', 'android tv', 'android television'})
+                if d.area:
+                    aliases.add(normalize(d.area) + ' tv')
             if d.area:
                 aliases.update({normalize(d.area) + ' ' + name, name + ' in ' + normalize(d.area)})
             if key in aliases:
@@ -178,18 +222,22 @@ def binding(selected):
 
 def validate_write(selected):
     if not 1 <= len(selected) <= MAX_GROUP:
-        raise DeviceError('Choose between 1 and 20 lights or outlets.')
+        raise DeviceError('Choose between 1 and 20 lights, outlets or TVs.')
     if any(d.state == 'unavailable' for d in selected):
-        raise DeviceError('At least one requested device is unavailable. Nothing was changed.')
+        missing = ', '.join(d.display for d in selected if d.state == 'unavailable')
+        raise DeviceError('Home Assistant reports unavailable devices — ' + missing + '. Nothing was changed.')
 
 
 def report(selected, mode):
     if not selected:
-        return 'No supported lights or outlets were found.'
+        return 'No supported lights, outlets or TVs were found.'
     shown = [d for d in selected if mode != 'active' or d.state != 'off']
     if not shown:
         return 'All matching devices are off.'
-    lines = [f'- {d.display} — {d.state}' for d in shown[:60]]
+    lines = [f'- {d.display} — {specialist.details(d)}' for d in shown[:60]]
     if len(shown) > 60:
         lines.append(f'Plus {len(shown)-60} more. Ask for one area.')
+    if mode in ('list', 'diagnose', 'state') and any(d.state == 'unavailable' for d in shown):
+        lines.append('Home Assistant responded but did not report a usable state for every device. '
+                     'Check power and the device integration. The cause is unknown.')
     return 'Home Assistant\n' + '\n'.join(lines)
