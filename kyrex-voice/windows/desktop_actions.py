@@ -298,6 +298,15 @@ class Windows:
             raise OSError()
         return result.value
 
+    def document_text(self, hwnd, length):
+        # WM_GETTEXT counts UTF-16 units. Leave room to detect unexpected growth.
+        if length > 1_000_000:
+            raise Unavailable('This document is too long to verify.')
+        buffer = c.create_unicode_buffer(length + 2)
+        if self.message(hwnd, 0x000D, len(buffer), c.addressof(buffer)) != length:
+            raise Unavailable('The document changed. Check Notepad before repeating.')
+        return buffer.value.encode('utf-16-le')
+
     def editor(self, identity):
         class Info(c.Structure):
             _fields_ = [('cbSize', w.DWORD), ('flags', w.DWORD)] + [
@@ -382,13 +391,16 @@ class Windows:
                 return 'Window ' + action.value + 'd.'
             return 'I could not verify the window change.'
         if action.kind == 'type':
+            before = self.document_text(target[3], target[5])
+            offset = target[4] * 2
+            inserted = action.value.encode('utf-16-le')
+            expected = before[:offset] + inserted + before[offset:]
             buffer = c.create_unicode_buffer(action.value)
             if not live() or self.target(action) != target:
                 return 'Dictation cancelled.'
             self.message(target[3], 0x00C2, 1, c.addressof(buffer))
-            expected = len(action.value.encode('utf-16-le')) // 2
-            if self.message(target[3], 0x000E) == target[5] + expected:
-                return 'Inserted into Notepad.'
+            if live() and self.document_text(target[3], len(expected) // 2) == expected:
+                return 'Verified in Notepad. Nothing sent.'
             return 'I could not verify the insertion. Check Notepad before repeating.'
         return self.press(action, target, live)
 

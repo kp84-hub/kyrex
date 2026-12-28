@@ -55,9 +55,18 @@ def intent(phrase):
             return Action('keys', name)
     if phrase in ('show the mouse grid', 'show mouse grid', 'mouse grid'):
         return Action('mouse', 'grid', 'move')
-    move = re.fullmatch(r'(?:move|nudge)(?: the)?(?: mouse| pointer| cursor)? (left|right|up|down) (\d{1,4})(?: pixels)?', phrase)
+    phrase = re.sub(r'^move (?:my |the )?(?:mouse(?: pointer| cursor)?|pointer|cursor) (?:over to |to )?',
+                    'move the mouse ', phrase)
+    move = re.fullmatch(r'(?:move|nudge)(?: (?:the |my )?(mouse|pointer|cursor))? '
+                        r'(?:(\d{1,4})(?: pixels?)? |(a little|a bit|slightly) )?(?:(?:to )?the )?'
+                        r'(left|right|up|down)(?: (\d{1,4})(?: pixels?)?| (a little|a bit|slightly))?', phrase)
     if move:
-        return Action('mouse', move[1] + ' ' + move[2], 'move')
+        device, before, small, direction, after, little = move.groups()
+        if (before or small) and (after or little):
+            return
+        if device or before or after or phrase.startswith('nudge'):
+            distance = before or after or ('20' if small or little else '50')
+            return Action('mouse', direction + ' ' + distance, 'move')
     drag = re.fullmatch(r'drag (.{1,90}?) (?:over )?to (.{1,90})', phrase)
     if drag:
         return Action('drag', drag[1], drag[2])
@@ -263,6 +272,8 @@ def gesture(action, points, crop, desktop, identity, root, turn, *, target=None)
         after = ui.snapshot(desktop, identity, turn)
         if after.origin != crop.origin or after.image.size != crop.image.size or (root.CurrentName or '') != title:
             raise TargetError('The window moved while pointing. Please point again.')
+        if cursor(desktop) != points[0]:
+            raise TargetError('You have the pointer.')
         turn.point = points[0], fingerprint(after, points[0])
         return 'I moved the pointer there.'
     if action == 'click' and target is None and getattr(turn, 'hit_api', None):
@@ -329,6 +340,20 @@ def focus_key(api):
     return item, ui.binding(item)
 
 
+def unicode_events(text):
+    # KEYEVENTF_UNICODE takes one UTF-16 code unit per down/up pair.
+    raw = text.encode('utf-16-le')
+    return [Input(1, Event(key=Key(0, int.from_bytes(raw[i:i+2], 'little'), flags, 0, 0)))
+            for i in range(0, len(raw), 2) for flags in (4, 6)]
+
+
+def editor_text(pattern):
+    document = pattern.DocumentRange
+    if document.GetAttributeValue(40015) is not False:  # UIA_IsReadOnlyAttributeId
+        raise TargetError('Focus a writable editor first.')
+    return document.GetText(10001).removesuffix('\r')
+
+
 def keyboard(step, crop, desktop, identity, root, module, api, turn, search=False):
     item, key_id = focus_key(api)
     title = root.CurrentName or ''
@@ -338,13 +363,26 @@ def keyboard(step, crop, desktop, identity, root, module, api, turn, search=Fals
             raise TargetError('Focus an editable text field, outside the address bar.')
         try:
             value = item.GetCurrentPattern(10002).QueryInterface(module.IUIAutomationValuePattern)
+        except Exception:
+            value = None
+        if value is not None:
             if value.CurrentIsReadOnly:
-                raise ValueError
+                raise TargetError('Focus a writable editor first.')
             previous = value.CurrentValue or ''
             if len(previous) > 10000:
-                raise ValueError
-        except Exception:
-            raise TargetError('Windows does not expose a writable value for this field.') from None
+                raise TargetError('This field is too long to verify.')
+        else:
+            # Rich editors may expose TextPattern only. Never retry a SetValue
+            # attempt with keystrokes, or replace an unknown selection.
+            if search or not getattr(turn, 'direct', False) or not step.value.isprintable():
+                raise TargetError('Windows does not expose a writable value for this field.')
+            try:
+                pattern = item.GetCurrentPattern(10014).QueryInterface(module.IUIAutomationTextPattern)
+                previous = editor_text(pattern)
+            except Exception:
+                raise TargetError('Windows cannot verify this editor.') from None
+            if previous:
+                raise TargetError('Focus an empty editor so I can verify the draft.')
         if search and (previous or item.CurrentControlType != 50004 or 'search' not in key_id[3].split()):
             raise TargetError('I need an empty, focused search box.')
         prompt = 'Append this exact text to the focused field? It will not press Enter.\n' + step.value
@@ -352,7 +390,9 @@ def keyboard(step, crop, desktop, identity, root, module, api, turn, search=Fals
         if step.value in BROWSER_KEYS and desktop.process(identity[1]) not in ui.pointer.BROWSERS:
             raise TargetError('Bring a browser to the front for that shortcut.')
         prompt = 'Press ' + step.value + ' once? Check the focused control and any consequences.'
-    automatic = (((typing and getattr(turn, "watch", None)) or step.value == 'enter') and kbot_cloud.navigation(turn, desktop, identity, item)
+    search_action = ((typing and value is not None and getattr(turn, 'watch', None))
+                     or (not typing and step.value == 'enter'))
+    automatic = (search_action and kbot_cloud.navigation(turn, desktop, identity, item)
                  and ui.pointer.search_field(item))
     navigation_key = (not typing and step.value in {
         'tab', 'shift tab', 'escape', 'home', 'end', 'page up', 'page down',
@@ -375,13 +415,24 @@ def keyboard(step, crop, desktop, identity, root, module, api, turn, search=Fals
     if automatic and not kbot_cloud.navigation(turn, desktop, identity, same):
         raise TargetError('Search permission ended.')
     if typing:
-        if value.CurrentIsReadOnly or value.CurrentValue != previous:
-            raise TargetError('The text changed before insertion.')
-        guard(desktop, identity, turn)
-        value.SetValue(previous + step.value)
-        if not wait_for(lambda: value.CurrentValue == previous + step.value, turn.live, 1):
+        expected = previous + step.value
+        if value is None:
+            if editor_text(pattern) or not same.CurrentHasKeyboardFocus:
+                raise TargetError('The editor or focus changed before insertion.')
+            guard(desktop, identity, turn)
+            if not api.CompareElements(item, api.GetFocusedElement()):
+                raise TargetError('The focused control changed.')
+            send(desktop, unicode_events(step.value))
+            read = lambda: editor_text(pattern)
+        else:
+            if value.CurrentIsReadOnly or value.CurrentValue != previous:
+                raise TargetError('The text changed before insertion.')
+            guard(desktop, identity, turn)
+            value.SetValue(expected)
+            read = lambda: value.CurrentValue
+        if not wait_for(lambda: read() == expected, turn.live, 1):
             raise TargetError('I couldn’t verify the text. Check the field before repeating.')
-        return 'I verified the inserted text.'
+        return 'Text verified. Nothing sent.'
     keys = KEYS[step.value]
     if step.value == 'control c':
         sequence = desktop.ui.GetClipboardSequenceNumber()
@@ -422,6 +473,8 @@ def execute(step, turn):
             points = [point_for(t, crop, desktop, root, api, turn) for t in targets]
             if step.value == 'grid':
                 ui.refocus(desktop, identity, turn)
+            if step.kind == 'mouse' and step.app == 'click':
+                turn.hit_api = module, api
             reply = gesture('drag' if step.kind == 'drag' else step.app, points, crop, desktop, identity, root, turn)
         turn.expected_window = identity
         return reply

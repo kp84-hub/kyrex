@@ -182,3 +182,74 @@ class SessionControl(TestCase):
         controller.speak_device.assert_called_once_with('Opened Chrome.', self.stop)
         self.assertIsNone(controller.listening)
         self.client.ask.assert_not_called()
+
+    def test_mouse_phrasing_and_opaque_dictation(self):
+        for phrase, value in [('move the mouse left', 'left 50'),
+                              ('move my mouse 50 pixels right', 'right 50'),
+                              ('move the mouse up a little', 'up 20'),
+                              ('move the pointer to the left', 'left 50'),
+                              ('move my cursor over to the top right', 'the top right')]:
+            self.assertEqual(plan.local_plan(phrase), [plan.Action('mouse', value, 'move')])
+        self.assertEqual(plan.local_plan('Hey Kyrex, could you type in this text box: Hi, then click Send!'),
+                         [plan.Action('write', 'Hi, then click Send!')])
+
+    def test_silent_pointer_followup_and_audible_error(self):
+        controller = companion.Controller(Mock(), self.session)
+        controller.heartbeat = Mock()
+        controller.speak_device = Mock()
+        controller.record_pc_speech = Mock(return_value=[bytes(3200)])
+        self.session.connect = lambda _: self.client
+        self.session.desktop = Mock(side_effect=['I moved the pointer there.',
+                                                'I clicked once and the interface changed.',
+                                                'That target has changed.'])
+        transcripts = iter(['Move the mouse left', 'Click that', 'Click here', 'Stop listening'])
+        import time
+        self.session.last_target = types.SimpleNamespace(expires=time.monotonic()+45)
+        def server(path, **kwargs):
+            if path == 'transcribe':
+                return {'text': next(transcripts)}
+            if path == 'settings':
+                return {'configured': True, 'engine': 'device'}
+            raise AssertionError(path)
+        self.client.json.side_effect = server
+        controller.run(True, self.stop)
+        self.assertEqual(self.session.desktop.call_count, 3)
+        controller.speak_device.assert_called_once_with('That target has changed.', self.stop)
+
+    def test_empty_rich_editor_readback(self):
+        item = Mock(CurrentControlType=50030, CurrentHasKeyboardFocus=True)
+        pattern = Mock()
+        document = pattern.DocumentRange
+        document.GetAttributeValue.return_value = False
+        pattern_ref = Mock()
+        pattern_ref.QueryInterface.return_value = pattern
+        item.GetCurrentPattern.side_effect = [OSError(), pattern_ref]*2
+        self.turn.confirm = Mock()
+        text = 'Hi 👋'
+        with patch.object(controls, 'focus_key', return_value=(item, (1,2,3,'editor'))), \
+             patch.object(controls, 'marked'), patch.object(ui, 'refocus'), \
+             patch.object(controls, 'guard'), patch.object(controls, 'idle'), \
+             patch.object(controls, 'send') as send, \
+             patch.object(controls, 'wait_for', side_effect=lambda test, *_: test()):
+            def run():
+                return controls.keyboard(plan.Action('write', text), None, self.win, self.identity,
+                                         Mock(CurrentName='Editor'), Mock(), Mock(), self.turn)
+            document.GetText.side_effect = ['', '', text, '', '', 'Hi !!']
+            self.assertIn('verified', run())
+            events = send.call_args.args[1]
+            self.assertEqual([e.event.key.flags for e in events], [4,6]*5)
+            self.assertTrue(all(e.event.key.vk == 0 for e in events))
+            with self.assertRaisesRegex(controls.TargetError, 'verify'):
+                run()
+            self.assertEqual(send.call_count, 2)
+            self.assertEqual(self.turn.confirm.call_count, 2)
+
+    def test_notepad_equal_length_mismatch(self):
+        desktop = plan.desktop.Windows.__new__(plan.desktop.Windows)
+        target = (1,2,3,4,1,2)
+        desktop.target = Mock(return_value=target)
+        desktop.message = Mock()
+        desktop.document_text = Mock(side_effect=[s.encode('utf-16-le') for s in ('ab','aXb','ab','aYb')])
+        for expected in ('Verified', 'could not verify'):
+            self.assertIn(expected, desktop.perform(plan.Action('type','X'), target, lambda: True))
+        self.assertEqual(desktop.message.call_count, 2)
