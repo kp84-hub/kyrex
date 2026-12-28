@@ -33,7 +33,13 @@ def tv_name(value):
     return bool(re.search(r'\b' + TV + r'\b', value))
 
 
-def parse(value):
+def numbered_names(target):
+    """Recognize explicit numbered device labels without guessing room membership."""
+    return all(re.fullmatch(r'(?:the |my )?[a-z]{1,8} [0-9]{1,3}', part)
+               for part in re.split(r',\s*(?:and )?|\s+and\s+', target))
+
+
+def parse(value, explicit_home=False):
     """Match the entire utterance. No untrusted service, URL or package input."""
     if re.fullmatch(r"(?:what's|what is|whats) (?:still )?on (?:in (?:the |my )?house|at home)", value):
         return 'read', 'active', 'devices'
@@ -74,7 +80,8 @@ def parse(value):
     if m and tv_name(m[1] or m[2]):
         return 'adjust', 'volume:' + m[3], m[1] or m[2]
     m = re.fullmatch(r'(?:set|dim|change|turn|make) (.+?) (?:to )?(\d{1,5}(?:%| percent| ?k| kelvin)|[a-z]+(?: white)?)', value)
-    if m and re.search(r'\b(?:lights?|lamps?|bulbs?)\b', m[1]):
+    if m and (explicit_home or re.search(r'\b(?:lights?|lamps?|bulbs?)\b', m[1])
+              or numbered_names(m[1].removesuffix(' brightness').removesuffix(' color temperature'))):
         target, setting = m[1].removesuffix(' brightness').removesuffix(' color temperature'), m[2]
         if setting in ('on', 'off'):
             return None

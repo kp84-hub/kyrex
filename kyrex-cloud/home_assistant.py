@@ -235,7 +235,14 @@ def _inventory(session, connection, include_areas=True):
 
 def _targets(session, connection, request):
     rows = _inventory(session, connection, hd.needs_areas(request))
-    selected = hd.select(rows, connection, request)
+    try:
+        selected = hd.select(rows, connection, request)
+    except hd.NameNotFound:
+        # Only consult areas when a supplied label could be area-qualified.
+        # Never retry an ambiguous match or a failed authenticated request.
+        if hd.needs_areas(request) or specialist.numbered_names(request[2]):
+            raise
+        selected = hd.select(_inventory(session, connection, True), connection, request)
     if request[0] != 'read':
         hd.validate_write(selected)
         specialist.plan(request, selected)
@@ -295,7 +302,8 @@ def _execute_devices(connection, request, binding, before_write):
             if delay:
                 time.sleep(delay)
             try:
-                fresh = hd.devices(_inventory(session, connection, hd.needs_areas(request)), connection)
+                areas = hd.needs_areas(request) or any(d.area or d.device for d in selected)
+                fresh = hd.devices(_inventory(session, connection, areas), connection)
             except (HomeAssistantError, hd.DeviceError):
                 sent_only = None
                 break

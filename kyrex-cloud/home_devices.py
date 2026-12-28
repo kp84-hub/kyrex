@@ -76,7 +76,7 @@ def _command(value):
     value = value.removeprefix('home assistant, ').removeprefix('home assistant ')
     if re.search(r'\b(?:except|unless|later|then|after|before|tomorrow|tonight|every|in \d+)\b', value):
         return None
-    special = specialist.parse(value)
+    special = specialist.parse(value, explicit_home)
     if special and (special[0] == 'read' or not re.search(r'\bnot\b', value)):
         return special
     if re.search(r'\bat\b', value) and value != "what's on at home":
@@ -99,7 +99,7 @@ def _command(value):
         op, target = 'read', match[1]
     if re.search(r'\b(?:except|unless|later|then|after|before|tomorrow|tonight|every|in \d+|not|or)\b', target):
         return None
-    if specialist.tv_name(target) or re.search(r'\bbulbs?\b', target):
+    if specialist.numbered_names(target) or specialist.tv_name(target) or re.search(r'\bbulbs?\b', target):
         return op, 'state', target
     if not explicit_home and not _group(target) and not re.search(r'\b(?:lights?|lamps?|outlets?|plugs?|switch(?:es)?)\b', target):
         return None
@@ -172,11 +172,12 @@ def devices(rows, connection):
 
 def needs_areas(request):
     _, mode, target = request
-    # A named TV can be resolved against authenticated states alone.
-    # Keep room and mixed requests on the area-aware inventory path.
-    if specialist.tv_name(target) and not _group(target) and not re.search(r',|\band\b', target):
-        return False
-    return mode != 'list' and not (mode in ('active', 'diagnose') and target == 'devices')
+    group = _group(target)
+    return bool(group and (group[1] or (mode == 'active' and target != 'devices')))
+
+
+class NameNotFound(DeviceError):
+    """A name may need area metadata to resolve."""
 
 
 def select(rows, connection, request):
@@ -222,6 +223,8 @@ def select(rows, connection, request):
                                   'Check that Android TV Remote has an enabled media_player entity. '
                                   'For an unclassified TV, set KYREX_HOME_ASSISTANT_TV_ENTITY to its exact ID.')
             raise DeviceError('No matching TV. Say “List my home devices” and use the exact TV name.')
+        if not matches:
+            raise NameNotFound('No matching device. Check the exact name in “List home devices”.')
         if len(matches) != 1:
             raise DeviceError('I need one exact name per device. Say “List home devices” and include the area for duplicate names.')
         if matches[0] not in chosen:
