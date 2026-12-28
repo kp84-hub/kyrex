@@ -141,3 +141,44 @@ def conflict(event, existing):
     except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
         return True
     return False
+
+
+def family_label(title, cfg):
+    def matches(term):
+        return bool(term.strip() and re.search(r'(?<!\w)' + re.escape(term.strip()) + r'(?!\w)', title, re.I))
+    if any(matches(word) for word in cfg['child_terms'].split(',')):
+        return '🟣 ' + cfg['child_terms'].split(',')[0].strip()
+    if re.search(r'\b(family|everyone|all of us)\b', title, re.I):
+        return '🟢 Family'
+    return '🔴 ' + cfg['organizer_name']
+
+
+def family_alerts(items, cfg):
+    """One receipt per series, with a separate warning if a conflict appears later."""
+    zone = ZoneInfo(cal_writer.TIMEZONE)
+    busy, incoming = {}, {}
+    for item in items:
+        if item.get('status') == 'cancelled':
+            continue
+        guests = [a for a in item.get('attendees', []) if a.get('self')]
+        if any(a.get('responseStatus') == 'declined' for a in guests):
+            continue
+        uid = item.get('iCalUID') or item.get('recurringEventId') or item['id']
+        if item.get('transparency') != 'transparent':
+            busy.setdefault(uid, []).append(item)
+        org = item.get('organizer') or {}
+        if not guests or org.get('self') or org.get('email', '').lower() != cfg['family_organizer']:
+            continue
+        changed = item.get('updated') or item.get('created')
+        if not changed or datetime.fromisoformat(changed.replace('Z', '+00:00')).timestamp() < cfg['family_since']:
+            continue
+        incoming.setdefault(uid, []).append(item)
+    for uid, series in incoming.items():
+        others = [e for k, group in busy.items() if k != uid for e in group]
+        clash = next((e for e in series if e.get('transparency') != 'transparent' and conflict(e, others)), None)
+        event = clash or series[0]
+        title = ' '.join((event.get('summary') or 'Invitation').split())
+        start = event['start']
+        when = start.get('date') or datetime.fromisoformat(
+            start['dateTime'].replace('Z', '+00:00')).astimezone(zone).strftime('%b %d %I:%M %p')
+        yield uid, bool(clash), f"{family_label(title, cfg)} · {when} · {title}"

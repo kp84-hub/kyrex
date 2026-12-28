@@ -131,13 +131,20 @@ class WatchStore:
         # contract as an unconfigured owner, including after save/restart.
         return {**dict(row), **connectors.unseal_tokens(row['data']), 'enabled': bool(row['enabled'])}
 
-    def configure(self, owner, *, enabled, emails, messages, bot_id, interval_seconds, trusted_sender=''):
+    def configure(self, owner, *, enabled, emails, messages, bot_id, interval_seconds, trusted_sender='',
+                  family_organizer='', organizer_name='', child_terms=''):
+        family_organizer = family_organizer.strip().lower() if enabled else ''
+        if family_organizer:
+            if not re.fullmatch(r"[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}", family_organizer):
+                raise ValueError('Enter one family organizer email address.')
+            if not organizer_name.strip() or not child_terms.split(',')[0].strip():
+                raise ValueError('Enter the organizer and child names.')
         trusted_sender = trusted_sender.strip().lower() if enabled and emails else ''
         if trusted_sender and not re.fullmatch(r"[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}", trusted_sender):
             raise ValueError('Enter one sender email address.')
         if interval_seconds not in (3600, 7200, 21600, 86400):
             raise ValueError('Choose hourly, every 2 hours, every 6 hours, or daily.')
-        if enabled and not (emails or messages): raise ValueError('Choose email, messages, or both.')
+        if enabled and not (emails or messages or family_organizer): raise ValueError('Choose email, messages, or a family organizer.')
         old = self.settings(owner)
         cfg = {'emails': emails, 'messages': messages, 'bot_id': bot_id,
                'interval_seconds': interval_seconds, 'since': old.get('since', time.time() - 86400)}
@@ -157,6 +164,13 @@ class WatchStore:
         else:
             cfg['binding'] = old.get('binding', {})
             cfg['destination'] = old.get('destination', {})
+        if family_organizer:
+            context_bot(owner, bot_id, cfg)
+            binding = destination(owner, write=False)
+            same = old.get('family_binding') == binding and old.get('family_organizer') == family_organizer
+            cfg.update(family_binding=binding, family_since=old['family_since'] if same else time.time(),
+                       family_organizer=family_organizer, organizer_name=organizer_name.strip(),
+                       child_terms=child_terms.strip())
         if trusted_sender:
             context_bot(owner, bot_id, cfg, write=True)
             if not cfg['destination']:
@@ -539,6 +553,34 @@ def pending_event(owner, row, *, check_overlap=False):
     return event, matches
 
 
+def check_family(owner, cfg, now, active):
+    from chat_notifications import NotificationStore
+
+    def verify():
+        active()
+        context_bot(owner, cfg['bot_id'], cfg)
+        if destination(owner, write=False) != cfg['family_binding']:
+            raise ScanStopped('Calendar connection changed. Save Event Review again.')
+
+    verify()
+    low = datetime.fromtimestamp(now, ZoneInfo(cal_writer.TIMEZONE))
+    items = connectors.default_store().calendar(owner)._family_window(
+        low.isoformat(), (low + timedelta(days=180)).isoformat())
+    alerts = list(invites.family_alerts(items, cfg))
+    verify()
+    inbox = NotificationStore()
+    count = 0
+    for uid, clash, text in alerts:
+        key = 'family-invite:' + sources.digest([cfg['family_organizer'], uid])
+        verify()
+        if inbox.record(owner, key, 'automation', 'On calendar · ' + text, conversation_id(owner)):
+            count += 1
+        if clash and inbox.record(owner, key + ':conflict', 'automation', '⚠️ Conflict · ' + text,
+                                  conversation_id(owner)):
+            count += 1
+    return f'Family calendar checked. New alerts: {count}.'
+
+
 def run_scan(ctx, owner, text, task_id, send, *, on_result=None, on_progress=None):
     import asyncio
     import sys
@@ -570,8 +612,22 @@ def run_scan(ctx, owner, text, task_id, send, *, on_result=None, on_progress=Non
 
         stage = 'sources'
         if on_progress:
-            on_progress({'message':'Checking selected inboxes and synced phone messages for events.'})
-        found, notes = sources.collect(owner, cfg, lambda key: store.seen(owner, key), now, reports)
+            on_progress({'message':'Checking selected sources for events.'})
+        family_note = ''
+        if cfg.get('family_organizer'):
+            try:
+                family_note = check_family(owner, cfg, now, active)
+            except ScanStopped:
+                raise
+            except Exception:
+                family_note = 'Family calendar check incomplete. Check Google Calendar access and retry.'
+                if not (cfg['emails'] or cfg['messages']):
+                    raise ScanStopped(family_note) from None
+        found, notes = [], []
+        if cfg['emails'] or cfg['messages']:
+            found, notes = sources.collect(owner, cfg, lambda key: store.seen(owner, key), now, reports)
+        if family_note:
+            notes.append(family_note)
         batch, scanned = [], []
         characters = 0
         for index, source in enumerate(found):
@@ -642,7 +698,7 @@ def run_scan(ctx, owner, text, task_id, send, *, on_result=None, on_progress=Non
         # Replayable delivery. The same suggestion is announced once.
         stage = 'notifications'
         pending = []
-        for item in store.rows(owner):
+        for item in (store.rows(owner) if cfg['emails'] or cfg['messages'] else []):
             row = {**item, **connectors.unseal_tokens(item['data'])}
             if row['state'] == 'added' and row.get('automatic'):
                 store.announce_added(owner, row)
