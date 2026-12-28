@@ -1,3 +1,4 @@
+import { workoutCopy } from '../lib/workoutCopy.js';
 import PlaceParagraph, { PlaceList } from './PlaceParagraph.jsx';
 import WorkResult from './WorkResult.jsx';
 import React, { useState } from 'react';
@@ -33,7 +34,7 @@ function CodeBlock({ lang, className, text }) {
 
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(schedule ? workoutCopy(text) : text);
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch {
