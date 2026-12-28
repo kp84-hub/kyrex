@@ -650,3 +650,61 @@ def test_tv_class_override(pilot, monkeypatch):
     monkeypatch.setenv(ha.ENV_PREFIX + 'TV_ENTITY', 'remote.lounge')
     with pytest.raises(ha.HomeAssistantError):
         ha._connection('alice')
+
+
+def test_tv_delivery_and_readback(pilot, monkeypatch):
+    monkeypatch.setenv(ha.ENV_PREFIX + 'DISCOVERY', '1')
+    rows = specialist_inventory()
+    rows[0][2] = 'on'
+    rows[0][7] = {'supported_features': 153529}
+    conn = ha._connection('alice')
+    calls = []
+    monkeypatch.setattr(ha, '_inventory', lambda *args: rows)
+    monkeypatch.setattr(ha.time, 'sleep', lambda _: None)
+
+    def post(*args):
+        calls.append(args[3])
+        return Response()
+
+    monkeypatch.setattr(ha, '_call', post)
+
+    def run(command):
+        req = ha.hd.command(command)
+        digest = ha.hd.binding(ha.hd.select(rows, conn, req))
+        return ha._execute_devices(conn, req, digest, lambda: True)
+
+    assert run('Pause the TV.').startswith('Sent pause to Living Room TV.')
+    assert run('Mute the living room TV').startswith('Sent mute to Living Room TV.')
+    rows[0][2] = 'paused'
+    assert 'confirms pause' in run('Pause the TV.')
+    assert len(calls) == 3
+    monkeypatch.setattr(ha, '_call', lambda *args: Response(status=503))
+    rows[0][2] = 'on'
+    with pytest.raises(ha.HomeAssistantError, match='Could not verify'):
+        run('Pause the TV.')
+
+
+def test_old_unlinked_interruptions_stay_before_new_reply(monkeypatch):
+    import coordinator_turn as turns
+
+    def failure(key, second):
+        return dict(run_id=key, task_id='job-' + key, status='failed', result={},
+                    created_at=f'2026-12-28T14:00:0{second}Z')
+
+    tasks = [failure('b', 2), failure('a', 1)]
+    store = SimpleNamespace(tasks_for_conversation=lambda *a, **kw: tasks)
+    monkeypatch.setattr(chat_service, '_task_store', lambda: store)
+    messages = [
+        dict(id='turn-c-user', role='user', content='Pause the TV.', created_at='2026-12-28T14:00:04Z'),
+        dict(id='task-pause-result', role='assistant', content='Sent pause to Living Room TV.'),
+    ]
+    conv = dict(bot_id='chief', conversation_id='test', messages=messages)
+    for _ in range(2):
+        result = turns.project('alice', conv)['messages']
+        assert result[1:] == messages
+        assert result[0]['error'].startswith('2 Overwatcher requests')
+        assert len(messages) == 2
+    tasks.append(failure('c', 4))
+    result = turns.project('alice', conv)['messages']
+    assert result[2]['error'] == turns.INTERRUPTED
+    assert result[2]['turn_user_id'] == 'turn-c-user'
