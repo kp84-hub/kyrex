@@ -19,11 +19,11 @@ Review the inventory in read-only mode first. Unset discovery to revert.
 - Try “Turn off the downstairs lights” or “Turn on the desk lamp and wall outlet”.
 - For a name without a device type, say “Home Assistant, turn on Landing”.
 
-Kyrex reads lights, the original switch and outlet switches (outlet class or
+Kyrex reads TV-class media players, lights, the original switch and outlet switches (outlet class or
 ordinary switches named with a Plug or Outlet suffix, optionally numbered).
 Use distinct friendly names and assign areas in Home Assistant. Groups with
 member lists are excluded. “Everything downstairs” covers supported lights
-and outlets assigned to that area. “List my home devices” reads `/api/states` directly and omits room labels.
+outlets and TVs assigned to that area. “List my home devices” reads `/api/states` directly and omits room labels.
 Room lookup uses a fixed template at
 `/api/template`. If template access is disabled, the states fallback supports
 names without areas. No per-device Railway settings are required.
@@ -31,6 +31,26 @@ names without areas. No per-device Railway settings are required.
 Writes require a unique match for each name or a matching group of up to 20
 available devices. Kyrex rechecks membership before dispatch and reports
 unverified states separately. Check those devices before repeating a command.
+
+## TV and lighting commands
+
+With discovery and control enabled, the existing home:switch grant also
+covers eligible TVs and lighting adjustments. Review this expanded access
+before deploying. Read-only mode allows inventory and status queries.
+
+- “What’s still on in the house?” and “Check my home devices” query live state.
+- “Turn off Android TV”, “Mute the TV”, “Set TV volume to 25%”,
+  “Pause the TV”, “Resume the TV” and “Launch Netflix on the TV”
+  require a matching TV with the relevant capability. Use a unique name
+  if several TVs are present. Remote-only entities are excluded.
+- “Dim the living room lights to 30%”, “Make the fireplace bulb 1 blue”
+  and “Set the lights to warm white” require compatible bulbs.
+
+App launches use fixed package IDs for YouTube, Netflix, Prime Video,
+Disney+, Plex, Kodi and Twitch. Availability depends on the TV and installed apps.
+A successful service request can leave playback or app state unverified.
+Unavailable bulbs block a group write. Check the integration in Home Assistant
+before retrying. Device state alone cannot identify a Bluetooth problem.
 
 ## First setup or migration to a new gateway
 

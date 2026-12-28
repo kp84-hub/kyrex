@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 import requests
 
 import home_devices as hd
+import home_specialist as specialist
 import bots
 import policy
 from task_store import CloudTaskStore, DuplicateTaskId, STATUS_RUNNING
@@ -28,6 +29,10 @@ _PROXY = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.railway\.internal')
 
 class HomeAssistantError(ValueError):
     """An error with a fixed, safe user-facing message."""
+
+
+class HomeRequestBlocked(HomeAssistantError):
+    """User-correctable device selection or capability issue before submission."""
 
 
 @dataclass(frozen=True)
@@ -112,8 +117,8 @@ def _authorize(connection, bot, operation):
             or not bots.is_running(bot) or not coordinator_granted(bot)):
         raise HomeAssistantError('Use the running Overwatcher connected to this Home Assistant switch.')
     if connection.read_only and operation != 'read':
-        raise HomeAssistantError('Home Assistant is in read-only mode. Switch changes are disabled.')
-    # The operator's exact owner/Bot/switch configuration supplies the grant.
+        raise HomeAssistantError('Home Assistant is in read-only mode. Device changes are disabled.')
+    # Discovery extends the same explicit owner/Bot grant.
     # An explicit Bot policy can deny or raise the tier for either operation.
     operations = ('home:read',) if operation == 'read' else ('home:read', 'home:switch')
     for name in operations:
@@ -149,12 +154,12 @@ def setup_summary(owner, bot):
         return support + ' ' + str(exc)
     try:
         _authorize(connection, bot, 'on')
-        access = 'I can check it and request on or off changes.'
+        access = 'I can read states and request supported changes.'
     except HomeAssistantError:
         access = ('Read-only mode allows state checks only.' if connection.read_only
                   else 'The current policy allows state checks only.')
     if connection.discovery:
-        return f'Home Assistant discovery is enabled for lights and outlets. {access} Say “List home devices” to check live states.'
+        return f'Home Assistant discovery covers lights, outlets and TVs. {access} Device support varies. I haven’t checked connectivity. Say “List home devices” to check live states.'
     return (f'Home Assistant is configured for {connection.label}. {access} '
             f'I haven’t checked connectivity. Say “Test Home Assistant” for a read-only check.')
 
@@ -186,7 +191,7 @@ def _inventory(session, connection, include_areas=True):
                 if status == 200:
                     try:
                         rows = _read_json(response)
-                        if isinstance(rows, list) and all(isinstance(row, list) and len(row) == 7 for row in rows):
+                        if isinstance(rows, list) and all(isinstance(row, list) and len(row) in (7, 8) for row in rows):
                             return rows
                     except (ValueError, RecursionError):
                         pass  # A proxy can return HTML even with HTTP 200.
@@ -212,7 +217,7 @@ def _inventory(session, connection, include_areas=True):
                 continue
             attrs = state['attributes']
             rows.append([entity, attrs.get('friendly_name'), state['state'],
-                         attrs.get('device_class'), None, None, 'entity_id' in attrs])
+                         attrs.get('device_class'), None, None, 'entity_id' in attrs, attrs])
         return rows
     except HomeAssistantError:
         raise
@@ -225,14 +230,11 @@ def _inventory(session, connection, include_areas=True):
 
 
 def _targets(session, connection, request):
-    # Simple lists need only the states visible to this account.
-    if request[0] == 'read' and request[1] == 'list':
-        rows = _inventory(session, connection, include_areas=False)
-    else:
-        rows = _inventory(session, connection)
+    rows = _inventory(session, connection, hd.needs_areas(request))
     selected = hd.select(rows, connection, request)
     if request[0] != 'read':
         hd.validate_write(selected)
+        specialist.plan(request, selected)
     return selected
 
 
@@ -248,31 +250,39 @@ def prepare(owner, bot, text):
             session.trust_env = False
             return connection.revision, hd.binding(_targets(session, connection, request))
     except hd.DeviceError as exc:
-        raise HomeAssistantError(str(exc)) from None
+        raise HomeRequestBlocked(str(exc)) from None
 
 
 def _execute_devices(connection, request, binding, before_write):
-    operation, mode, target = request
+    operation, mode, _ = request
     with requests.Session() as session:
         session.trust_env = False
-        selected = _targets(session, connection, request)
+        try:
+            selected = _targets(session, connection, request)
+        except hd.DeviceError as exc:
+            if operation == 'read':
+                return str(exc)
+            raise
         if operation == 'read':
             return hd.report(selected, mode)
         if hd.binding(selected) != binding:
             raise HomeAssistantError('The selected Home Assistant devices changed. Review them and try again.')
+        service, parameters = specialist.plan(request, selected)
         pending = [d for d in selected if d.state != operation]
         if not pending:
             return 'Already ' + operation + ' — ' + ', '.join(d.display for d in selected)
         if connection.read_only or not connection.discovery:
             raise HomeAssistantError('Home Assistant device control is disabled.')
+        payload = {'entity_id': [d.entity for d in pending], **parameters}
         if not before_write():
             return None
-        # One call for exactly the selected IDs. No domain-wide or area-wide
-        # selectors, retries, or membership expansion after the read.
+        # One call, even after a timeout. Only read back during reconciliation.
+        accepted = False
         try:
-            with _call(session, connection, 'POST', '/api/services/homeassistant/turn_' + operation,
-                       {'entity_id': [d.entity for d in pending]}):
-                pass
+            with _call(session, connection, 'POST', '/api/services/' + service, payload) as response:
+                if 400 <= response.status_code < 500:
+                    raise HomeAssistantError(f'Home Assistant rejected the command (HTTP {response.status_code}).')
+                accepted = 200 <= response.status_code < 300
         except requests.RequestException:
             pass
         confirmed = set()
@@ -280,19 +290,29 @@ def _execute_devices(connection, request, binding, before_write):
             if delay:
                 time.sleep(delay)
             try:
-                fresh = hd.devices(_inventory(session, connection), connection)
+                fresh = hd.devices(_inventory(session, connection, hd.needs_areas(request)), connection)
             except (HomeAssistantError, hd.DeviceError):
                 break
-            confirmed = {(d.entity, d.device) for d in fresh if d.state == operation}
-            if all((d.entity, d.device) in confirmed for d in selected):
+            current = {d.entity: d for d in fresh}
+            confirmed = set()
+            for d in selected:
+                now = current.get(d.entity)
+                if not now or hd.binding([d]) != hd.binding([now]):
+                    continue
+                if (specialist.matches(request, d, now) if operation == 'adjust' else now.state == operation):
+                    confirmed.add(d.entity)
+            if len(confirmed) == len(selected):
                 break
-        yes = [d.display for d in selected if (d.entity, d.device) in confirmed]
-        unknown = [d.display for d in selected if (d.entity, d.device) not in confirmed]
+        yes = [d.display for d in selected if d.entity in confirmed]
+        unknown = [d.display for d in selected if d.entity not in confirmed]
+        description = specialist.describe(mode) if operation == 'adjust' else operation
         if unknown:
-            detail = ('Confirmed ' + operation + ' — ' + ', '.join(yes) + '. ') if yes else ''
-            raise HomeAssistantError(detail + 'Could not verify ' + operation + ' — ' +
+            detail = ('Confirmed ' + description + ' — ' + ', '.join(yes) + '. ') if yes else ''
+            if accepted and operation == 'adjust':
+                return detail + 'Home Assistant accepted ' + description + ' but could not verify it on ' + ', '.join(unknown) + '.'
+            raise HomeAssistantError(detail + 'Could not verify ' + description + ' — ' +
                                      ', '.join(unknown) + '. Check their states before retrying.')
-        return 'Home Assistant confirms ' + operation + ' — ' + ', '.join(yes) + '.'
+        return 'Home Assistant confirms ' + description + ' — ' + ', '.join(yes) + '.'
 
 
 def submit(owner, bot, conversation, text, turn, store, prepared=None):
@@ -414,7 +434,7 @@ def run_task(ctx, owner, task_text, task_id, conversation, on_result):
                 {'operation', 'revision'}, {'operation', 'revision', 'command', 'binding'}):
             raise HomeAssistantError('This Home Assistant request is invalid.')
         operation = payload['operation']
-        if operation not in ('read', 'on', 'off'):
+        if operation not in ('read', 'on', 'off') and not (operation == 'adjust' and 'command' in payload):
             raise HomeAssistantError('This Home Assistant request is invalid.')
 
         def live_connection():

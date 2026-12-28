@@ -475,3 +475,136 @@ def test_inventory_invalid_response(pilot):
 
     with pytest.raises(ha.HomeAssistantError, match='invalid inventory response'):
         ha._inventory(Invalid(pilot), ha._connection('alice'), include_areas=False)
+
+
+def specialist_inventory():
+    return [
+        ['media_player.lounge', 'Living Room TV', 'playing', 'tv', 'Living Room', 'tv1', False,
+         {'supported_features': 65535, 'volume_level': .2, 'is_volume_muted': False}],
+        ['media_player.stereo', 'Stereo', 'on', 'speaker', 'Living Room', 'speaker', False, {}],
+        ['light.fire', 'Fireplace bulb 1', 'on', None, 'Living Room', 'bulb', False,
+         {'supported_color_modes': ['rgb', 'color_temp'], 'brightness': 255,
+          'min_color_temp_kelvin': 2000, 'max_color_temp_kelvin': 6000}],
+        ['switch.wall', 'Wall Outlet', 'on', 'outlet', 'Living Room', 'outlet', False, {}],
+    ]
+
+
+@pytest.mark.parametrize('phrase, service, data', [
+    ('Turn off Android TV', 'homeassistant/turn_off', {}),
+    ('Mute the TV', 'media_player/volume_mute', {'is_volume_muted': True}),
+    ('Unmute my TV', 'media_player/volume_mute', {'is_volume_muted': False}),
+    ('Turn the TV volume up', 'media_player/volume_up', {}),
+    ('Turn down the volume on the TV', 'media_player/volume_down', {}),
+    ('Set the living room TV volume to 30%', 'media_player/volume_set', {'volume_level': .3}),
+    ('Pause the TV', 'media_player/media_pause', {}),
+    ('Resume the TV', 'media_player/media_play', {}),
+    ('Stop the TV', 'media_player/media_stop', {}),
+    ('Launch Netflix on the TV', 'media_player/play_media',
+     {'media_content_type': 'app', 'media_content_id': 'com.netflix.ninja'}),
+    ('Dim the living room lights to 30%', 'light/turn_on', {'brightness_pct': 30}),
+    ('Make the fireplace bulb 1 blue', 'light/turn_on', {'rgb_color': [0, 0, 255]}),
+    ('Set the lights to warm white', 'light/turn_on', {'color_temp_kelvin': 2700}),
+    ('Set the lights to 4100 K', 'light/turn_on', {'color_temp_kelvin': 4100}),
+])
+def test_specialist_actions(phrase, service, data):
+    request = ha.hd.command(phrase)
+    chosen = ha.hd.select(specialist_inventory(), SimpleNamespace(entity='switch.other'), request)
+    assert len(chosen) == 1
+    assert ha.specialist.plan(request, chosen) == (service, data)
+
+
+def test_specialist_scope():
+    rows = specialist_inventory()
+    conn = SimpleNamespace(entity='switch.other')
+
+    def select(phrase):
+        return ha.hd.select(rows, conn, ha.hd.command(phrase))
+
+    assert len(select('Turn everything off in the living room')) == 3
+    assert len(select('Turn off the lights and outlets in the living room')) == 2
+    answer = ha.hd.report(select('What’s still on in the house?'), 'active')
+    assert 'volume 20%' in answer and 'Stereo' not in answer and '100% brightness' in answer
+    assert ha.hd.command('“Turn off Android TV”') is None
+    assert ha.hd.command('Turn off the TV tomorrow') is None
+    assert ha.hd.command('Set TV volume to -20%') is None
+    for phrase in ['Set TV volume to 101%', 'Open https://example.org on TV',
+                   'Set lights to 9999K', 'Dim the lights to 0%']:
+        with pytest.raises(ha.hd.DeviceError):
+            ha.specialist.plan(ha.hd.command(phrase), select(phrase))
+    rows[2][7]['supported_color_modes'] = ['brightness']
+    with pytest.raises(ha.hd.DeviceError):
+        ha.specialist.plan(ha.hd.command('Make lights red'), select('Make lights red'))
+    rows[2][2] = 'unavailable'
+    assert 'cause is unknown' in ha.hd.report(select('Why are my lights unavailable?'), 'diagnose')
+    with pytest.raises(ha.hd.DeviceError, match='Fireplace bulb 1'):
+        ha.hd.validate_write(select('Turn everything off in the living room'))
+    rows.append(['media_player.bed', 'Bedroom TV', 'on', 'tv', 'Bedroom', 'tv2', False, {}])
+    with pytest.raises(ha.hd.DeviceError):
+        select('Turn off Android TV')
+    assert select('Turn off the living room TV')[0].device == 'tv1'
+
+
+def test_specialist_chat_worker(pilot, monkeypatch):
+    monkeypatch.setenv(ha.ENV_PREFIX + 'DISCOVERY', '1')
+    rows = specialist_inventory()
+    calls = []
+    monkeypatch.setattr(ha, '_inventory', lambda *args: rows)
+
+    def service(session, connection, method, path, payload):
+        calls.append((path, payload))
+        assert method == 'POST'
+        if path.endswith('volume_set'):
+            rows[0][7]['volume_level'] = payload['volume_level']
+        elif path.endswith('turn_off'):
+            rows[0][2] = 'off'
+        return Response()
+
+    monkeypatch.setattr(ha, '_call', service)
+
+    async def turn(phrase, key):
+        frames = [f async for f in chat_service.stream_chat(
+            'alice', pilot.conv, phrase, request_id=key, voice_reply=True)]
+        return frames[-1]['content']
+
+    worker = task_store.TaskWorker(pilot.store, worker_id='home-specialist', idle_sleep=0.01)
+    worker.start()
+    try:
+        assert '20%' in asyncio.run(turn('What’s still on in the house?', 'live'))
+        for _ in range(2):
+            assert 'confirms volume 25%' in asyncio.run(turn('Set TV volume to 25%', 'volume'))
+        assert calls == [('/api/services/media_player/volume_set',
+                          {'entity_id': ['media_player.lounge'], 'volume_level': .25})]
+        assert 'confirms off' in asyncio.run(turn('Turn off Android TV', 'power'))
+        assert 'is off' in asyncio.run(turn('Mute the TV', 'blocked'))
+        rows[0][2] = 'on'
+        assert 'is off' in asyncio.run(turn('Mute the TV', 'blocked'))
+        assert len(calls) == 2
+    finally:
+        worker.stop()
+
+
+def test_specialist_no_replay_or_false_confirmation(pilot, monkeypatch):
+    monkeypatch.setenv(ha.ENV_PREFIX + 'DISCOVERY', '1')
+    rows = specialist_inventory()
+    monkeypatch.setattr(ha, '_inventory', lambda *args: rows)
+    monkeypatch.setattr(ha.time, 'sleep', lambda _: None)
+    req = ha.hd.command('Pause the TV')
+    conn = ha._connection('alice')
+    digest = ha.hd.binding(ha.hd.select(rows, conn, req))
+    calls = []
+
+    def post(*args):
+        calls.append(args[3])
+        return Response()
+
+    monkeypatch.setattr(ha, '_call', post)
+    assert ha._execute_devices(conn, req, digest, lambda: False) is None
+    assert 'could not verify' in ha._execute_devices(conn, req, digest, lambda: True)
+    assert calls == ['/api/services/media_player/media_pause']
+    rows[0][7]['supported_features'] = 0
+    with pytest.raises(ha.hd.DeviceError):
+        ha._execute_devices(conn, req, digest, lambda: True)
+    assert len(calls) == 1
+    monkeypatch.setenv(ha.ENV_PREFIX + 'MODE', 'read_only')
+    with pytest.raises(ha.HomeAssistantError, match='read-only'):
+        ha.prepare('alice', pilot.chief, 'Mute the TV')
