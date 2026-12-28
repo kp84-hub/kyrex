@@ -153,7 +153,7 @@ class Commands(unittest.TestCase):
             target = (None, None, None, hwnd, 0, 0)
             desktop.target = lambda action: target
             reply = desktop.perform(Action('type', 'Hello Kbot'), target, lambda: True)
-            self.assertEqual(reply, 'Inserted into Notepad.')
+            self.assertEqual(reply, 'Verified in Notepad. Nothing sent.')
             buf = c.create_unicode_buffer(32)
             ui.GetWindowTextW(w.HWND(hwnd), buf, len(buf))
             self.assertEqual(buf.value, 'Hello Kbot')
