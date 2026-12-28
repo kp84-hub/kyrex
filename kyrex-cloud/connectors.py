@@ -1216,6 +1216,28 @@ class CalendarRead:
         return [_calendar_event(e, self._owner) for e in items
                 if isinstance(e, dict)]
 
+    def _family_window(self, low, high):
+        """Private Event Review input. Never expose guest metadata to model tools."""
+        token = self._authorize()
+        url = PROVIDERS[self._provider]["calendar_api"] + "/calendars/primary/events"
+        params = {"timeMin": low, "timeMax": high, "singleEvents": "true",
+                  "orderBy": "startTime", "maxResults": 250,
+                  "fields": "nextPageToken,items(id,iCalUID,recurringEventId,organizer(email,self),"
+                            "attendees(self,responseStatus),summary,start,end,status,transparency,created,updated)"}
+        items = []
+        for _ in range(8):
+            page = self._transport("GET", url, token, params)
+            if not isinstance(page, dict) or not isinstance(page.get("items"), list):
+                break
+            items.extend(page["items"])
+            cursor = page.get("nextPageToken")
+            if not cursor:
+                return items
+            if not isinstance(cursor, str) or len(cursor) > 2048 or cursor == params.get("pageToken"):
+                break
+            params["pageToken"] = cursor
+        raise ConnectorUnavailable("Incomplete family calendar window")
+
     def confirm_created_event(self, expected: dict, *, binding: dict) -> dict | None:
         """Read back one approved event and return a safe receipt on an exact match."""
         event_id = expected.get("id")

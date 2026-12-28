@@ -53,3 +53,65 @@ class TestForward(unittest.TestCase):
         self.assertTrue(invites.conflict(event, [{}]))
         self.assertTrue(invites.conflict(event, [dict(start={'date':'2030-01-09'},end={'date':'2030-01-10'})]))
         self.assertFalse(invites.conflict(event, [dict(start={'dateTime':'2030-01-09T23:00:00Z'},end={'dateTime':'2030-01-10T00:00:00Z'})]))
+
+
+class FamilyWindow(unittest.TestCase):
+    def setUp(self):
+        self.cfg = dict(family_organizer='parent@example.test', organizer_name='Sam',
+                        child_terms='Alex, school, dance', family_since=100,
+                        family_binding={'calendar': 'primary'}, bot_id='bot')
+        self.event = dict(id='one', iCalUID='series', updated='2030-01-01T00:00:00Z',
+                          organizer={'email': 'Parent@example.test'}, attendees=[{'self': True}],
+                          start={'date': '2030-01-02'}, end={'date': '2030-01-03'}, summary='Dance')
+
+    def test_labels(self):
+        for title, label in [('Family dance','🟣 Alex'), ('Family dinner','🟢 Family'),
+                             ('Alexandra','🔴 Sam'), ('School','🟣 Alex')]:
+            self.assertEqual(invites.family_label(title, self.cfg), label)
+
+    def test_matching_and_busy(self):
+        event = self.event
+        for changes in [dict(status='cancelled'), dict(organizer={'email':'other@example.test'}),
+                        dict(updated='1970-01-01T00:00:01Z'), dict(attendees=[]),
+                        dict(attendees=[{'self':True,'responseStatus':'declined'}])]:
+            self.assertFalse(list(invites.family_alerts([event | changes], self.cfg)))
+        other = dict(id='two', start=event['start'], end=event['end'])
+        for changes, expected in [({},True), (dict(transparency='transparent'),False),
+                                  (dict(start=event['end'],end={'date':'2030-01-04'}),False)]:
+            result = list(invites.family_alerts([event, event | dict(id='repeat'), other | changes], self.cfg))
+            self.assertEqual(len(result), 1)
+            self.assertEqual(result[0][1], expected)
+
+    def test_replay_and_binding(self):
+        import tempfile
+        from unittest.mock import Mock, patch
+        import calendar_watch as watch
+        import chat_notifications
+        import connectors
+        conn = Mock()
+        more = []
+        def transport(method, url, token, params):
+            self.assertEqual(method, 'GET')
+            self.assertTrue(url.endswith('/calendars/primary/events'))
+            if 'pageToken' in params:
+                return {'items': more}
+            return {'items': [self.event], 'nextPageToken':'next'}
+        conn.calendar.return_value = connectors.CalendarRead(conn, 'owner', transport=transport)
+        with tempfile.TemporaryDirectory() as tmp:
+            inbox = chat_notifications.NotificationStore(tmp + '/test.db')
+            with patch.object(chat_notifications, 'NotificationStore', return_value=inbox), \
+                    patch.object(watch, 'context_bot'), patch.object(connectors, 'default_store', return_value=conn), \
+                    patch.object(watch, 'destination', return_value=self.cfg['family_binding']) as dest:
+                def scan():
+                    return watch.check_family('owner', self.cfg, 1893456000, lambda: None)
+                self.assertIn('1.', scan())
+                self.assertIn('0.', scan())
+                more.append(dict(id='busy', start=self.event['start'], end=self.event['end']))
+                self.assertIn('1.', scan())
+                self.assertIn('0.', scan())
+                dest.side_effect = [self.cfg['family_binding'], {}]
+                with self.assertRaises(watch.ScanStopped):
+                    scan()
+                conn.calendar_writer.assert_not_called()
+                with inbox.db() as db:
+                    self.assertEqual(db.execute('SELECT count(*) FROM inbox').fetchone()[0], 2)
