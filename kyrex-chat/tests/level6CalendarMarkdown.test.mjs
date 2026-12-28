@@ -189,3 +189,14 @@ function renderMessage(content) {
   assert.match(mixed.textContent, /ask for directions/);
 }
 console.log("Calendar and nearby recommendation rendering checks passed");
+
+{
+  const { raw, result } = await import('./workoutCopy.test.mjs');
+  const dom = renderMessage('```text\n' + raw + '\n```');
+  let copied;
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+    writeText: async value => { copied = value; },
+  }});
+  await act(async () => dom.querySelector('[aria-label="Level 6 schedule"] button').click());
+  assert.equal(copied, result);
+}

@@ -1,3 +1,4 @@
+import { workoutCopy } from '../lib/workoutCopy.js';
 import React, { useState } from 'react';
 import { preparePreviewMessage } from '../lib/api.js';
 import MessageSendCard from './MessageSendCard.jsx';
@@ -19,7 +20,7 @@ function DraftHandoff({ draft, disabled }) {
       if (canShare) {
         await navigator.share({ text: draft.text });
       } else {
-        await navigator.clipboard.writeText(draft.text);
+        await navigator.clipboard.writeText(workoutCopy(draft.text));
         setNotice(`Draft copied. Paste it into ${draft.recipient} in Google Messages.`);
       }
     } catch (error) {
