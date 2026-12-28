@@ -370,9 +370,9 @@ def test_discovery_chat_worker(pilot, monkeypatch):
                 class States(Response):
                     def iter_content(self, **kwargs):
                         yield json.dumps([
-                            {'entity_id': 'switch.wall', 'state': 'on',
-                             'attributes': {'friendly_name': 'Wall Outlet', 'device_class': 'outlet'}},
-                            {'entity_id': 'lock.front'},
+                            {'entity_id': row[0], 'state': row[2],
+                             'attributes': {'friendly_name': row[1], 'device_class': row[3]}}
+                            for row in rows if row[0] in ('switch.desk_lamp', 'switch.wall', 'switch.reboot', 'lock.front')
                         ]).encode()
                 return States()
             assert method == 'POST'
@@ -708,3 +708,51 @@ def test_old_unlinked_interruptions_stay_before_new_reply(monkeypatch):
     result = turns.project('alice', conv)['messages']
     assert result[2]['error'] == turns.INTERRUPTED
     assert result[2]['turn_user_id'] == 'turn-c-user'
+
+
+def test_numbered_lights_use_states_through_readback(pilot, monkeypatch):
+    import home_assistant_chat
+    monkeypatch.setenv(ha.ENV_PREFIX + 'DISCOVERY', '1')
+    conn = ha._connection('alice')
+    monkeypatch.setattr(ha.time, 'sleep', lambda _: None)
+    rows = [dict(entity_id=f'light.mb_{i}', state='on', attributes={
+        'friendly_name': f'MB {i}', 'supported_color_modes': ['rgb', 'color_temp'],
+        'brightness': 255, 'min_color_temp_kelvin': 2000, 'max_color_temp_kelvin': 6500,
+    }) for i in range(1, 5)]
+    sent = []
+
+    class States(Response):
+        def iter_content(self, **kwargs):
+            yield json.dumps(rows).encode()
+
+    def call(session, connection, method, path, payload=None):
+        if method == 'GET':
+            assert path == '/api/states'
+            return States()
+        assert method == 'POST' and path.startswith('/api/services/')
+        sent.append((path, payload))
+        rows[0]['state'] = 'off' if path.endswith('turn_off') else 'on'
+        if 'brightness_pct' in payload:
+            rows[0]['attributes']['brightness'] = 128
+        return Response()
+
+    monkeypatch.setattr(ha, '_call', call)
+    for phrase in ('Home Assistant, turn off MB 1', 'Set MB 1 to 50%'):
+        assert home_assistant_chat.requested('alice', phrase)
+        req = ha.discovery_request('alice', phrase)
+        digest = ha.hd.binding(ha._targets(None, conn, req))
+        assert 'confirms' in ha._execute_devices(conn, req, digest, lambda: True)
+    assert sent == [
+        ('/api/services/homeassistant/turn_off', {'entity_id': ['light.mb_1']}),
+        ('/api/services/light/turn_on', {'entity_id': ['light.mb_1'], 'brightness_pct': 50}),
+    ]
+    for phrase in ('Set MB 1 to red', 'Set MB 1 to warm white', 'Dim MB 1 to 30 percent',
+                   'Turn MB 1 off', 'Is MB 1 on?'):
+        assert ha._targets(None, conn, ha.hd.command(phrase))[0].entity == 'light.mb_1'
+    assert len(ha._targets(None, conn, ha.hd.command('Set MB 1, MB 2, MB 3 and MB 4 to 30%'))) == 4
+    assert not ha.hd.command('Set MB 1 to 50% tomorrow')
+    assert not ha.hd.command('Set volume to 50%')
+    rows[1]['attributes']['friendly_name'] = 'MB 1'
+    with pytest.raises(ha.hd.DeviceError):
+        ha._targets(None, conn, ha.hd.command('Turn off MB 1'))
+    assert len(sent) == 2
