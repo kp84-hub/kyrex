@@ -46,11 +46,12 @@ class Connection:
     token: str = field(repr=False)
     read_only: bool = False
     discovery: bool = False
+    tv_entity: str = ""
 
     @property
     def revision(self):
         data = json.dumps([self.owner, self.bot_id, self.label, self.entity, self.base, self.proxy,
-                           hashlib.sha256(self.token.encode()).hexdigest(), self.read_only, self.discovery])
+                           hashlib.sha256(self.token.encode()).hexdigest(), self.read_only, self.discovery, self.tv_entity])
         return hashlib.sha256(data.encode()).hexdigest()
 
 
@@ -89,8 +90,11 @@ def _connection(owner):
             raise ValueError
     except ValueError:
         raise HomeAssistantError('Check the private Home Assistant connection settings in Railway.') from None
+    tv = os.environ.get(ENV_PREFIX + 'TV_ENTITY', '').strip()
+    if tv and not re.fullmatch(r'media_player\.[a-z0-9_]{1,160}', tv):
+        raise HomeAssistantError('Check the Home Assistant TV entity ID in Railway.')
     return Connection(owner, bot_id, label, entity, base.rstrip('/'), proxy.rstrip('/'), token, mode == 'read_only',
-                      os.environ.get(ENV_PREFIX + 'DISCOVERY') == '1')
+                      os.environ.get(ENV_PREFIX + 'DISCOVERY') == '1', tv)
 
 
 def requested(text, label):

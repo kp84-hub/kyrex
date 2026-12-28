@@ -52,6 +52,14 @@ A successful service request can leave playback or app state unverified.
 Unavailable bulbs block a group write. Check the integration in Home Assistant
 before retrying. Device state alone cannot identify a Bluetooth problem.
 
+Named TV requests use authenticated /api/states for selection and verification.
+Use the exact friendly name for a specific set. Room groups still require area
+access. If a TV lacks a device class, optionally set
+KYREX_HOME_ASSISTANT_TV_ENTITY to its exact media_player entity ID.
+This adds the unclassified player to discovery and eligible control groups.
+Verify the device and its power capabilities first. Speakers, remote entities
+and groups remain excluded. Clear the setting to remove the override.
+
 ## First setup or migration to a new gateway
 
 Ask Kyrex “Is Kyrex ready for HomeClaw?” or “Check Home Assistant setup”.
