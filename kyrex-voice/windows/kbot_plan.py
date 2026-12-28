@@ -19,11 +19,14 @@ import kbot_cloud
 import uuid
 
 
+COMMAND_PREFIX = re.compile(r'^(?:hey[, ]+|ok(?:ay)?[, ]+)?(?:(?:kyrex|kbot)[, ]+)?(?:um[, ]+|uh[, ]+)?(?:and )?(?:now[, ]+|then |next[, ]+)?'
+                    r'(?:(?:can|could|would|will) you (?:go ahead and )?|i (?:need|want) you to |'
+                    r"i(?:'|’)d like you to |go ahead and )?(?:please )?", re.I)
+
+
 def request(text):
     phrase = ' '.join(text.casefold().strip(' .?!').split())
-    phrase = re.sub(r'^(?:hey[, ]+|ok(?:ay)?[, ]+)?(?:(?:kyrex|kbot)[, ]+)?(?:um[, ]+|uh[, ]+)?(?:and )?(?:now[, ]+|then |next[, ]+)?'
-                    r'(?:(?:can|could|would|will) you (?:go ahead and )?|i (?:need|want) you to |'
-                    r"i(?:'|’)d like you to |go ahead and )?(?:please )?", '', phrase)
+    phrase = COMMAND_PREFIX.sub('', phrase)
     phrase = re.sub(r'^(?:go ahead and |just |could you |can you )', '', phrase)
     phrase = re.sub(r',? please$', '', phrase)
     phrase = re.sub(r'^(click|tap|press|hit|scroll|open|close) (.+?) for me$', r'\1 \2', phrase)
@@ -92,10 +95,13 @@ def local_plan(text):
                          text.strip(), re.I)
     if draft and draft[1].isprintable() and draft[1].strip():
         return [Action('open', 'notepad'), Action('type', draft[1].strip())]
-    field = re.fullmatch(r'(?:(?:kyrex|kbot)[, ]+)?(?:(?:can|could|would) you )?(?:please )?'
-                         r'(?:type|write|enter)(?: this)?(?: here| (?:in|into) (?:the |this )?(?:field|box|search box))?[,: ]+(.{1,500})',
-                         text.strip(), re.I)
+    command = COMMAND_PREFIX.sub('', text.strip())
+    field = re.fullmatch(r'(?:type|write|enter)(?: this)?(?: here| (?:in|into) (?:the |this )?'
+                         r'(?:field|box|search box|text box|message box))?[,: ]+(.{1,500})',
+                         command, re.I)
     original = desktop.parse(text)
+    if field:
+        original = desktop.parse(command)
     if original and original.kind == 'type':
         return [original]
     if field and field[1].isprintable() and field[1].strip():

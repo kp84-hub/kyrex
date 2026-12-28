@@ -322,6 +322,17 @@ class Controller:
                     failed_turn = True
                     reply = 'I couldn’t finish that request. Check Chat before repeating it.'
                 if stopped.is_set() or reply is None: return
+                if hands_free and reply in (
+                    'I moved the pointer there.',
+                    'I moved the pointer to the proposed target. Say “click that” to select it.',
+                    'I clicked once and the interface changed.',
+                    'I used the mouse and the window changed.',
+                ):
+                    # Keep the follow-up window for “click that” without creating a speech echo.
+                    if self.listening:
+                        self.listening.remember('', epoch)
+                    self.update('Listening for PC commands')
+                    continue
                 settings = client.json('settings', method='GET')
                 if stopped.is_set(): return
                 failure = 'speech_error'
