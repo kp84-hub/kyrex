@@ -234,9 +234,14 @@ def _inventory(session, connection, include_areas=True):
 
 
 def _targets(session, connection, request):
-    rows = _inventory(session, connection, hd.needs_areas(request))
+    series = hd.series_prefix(request[2])
+    rows = _inventory(session, connection, hd.needs_areas(request) and not series)
     try:
         selected = hd.select(rows, connection, request)
+    except hd.AreaRequired:
+        if not series:
+            raise
+        selected = hd.select(_inventory(session, connection, True), connection, request)
     except hd.NameNotFound:
         # Only consult areas when a supplied label could be area-qualified.
         # Never retry an ambiguous match or a failed authenticated request.
@@ -298,11 +303,19 @@ def _execute_devices(connection, request, binding, before_write):
             pass
         confirmed = set()
         sent_only = None
-        for delay in (0, .25, .75):
+        delays = (0, .25, .75)
+        if accepted and all(d.kind in ('light', 'outlet') for d in selected):
+            delays += (1.5, 2.5, 5)
+        deadline = time.monotonic() + 10
+        for delay in delays:
             if delay:
-                time.sleep(delay)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                time.sleep(min(delay, remaining))
             try:
-                areas = hd.needs_areas(request) or any(d.area or d.device for d in selected)
+                areas = any(d.area or d.device for d in selected) or (
+                    hd.needs_areas(request) and not hd.series_prefix(request[2]))
                 fresh = hd.devices(_inventory(session, connection, areas), connection)
             except (HomeAssistantError, hd.DeviceError):
                 sent_only = None
@@ -332,7 +345,7 @@ def _execute_devices(connection, request, binding, before_write):
             if sent_only:
                 return sent_only
             detail = ('Confirmed ' + description + ' — ' + ', '.join(yes) + '. ') if yes else ''
-            if accepted and operation == 'adjust':
+            if accepted and (operation == 'adjust' or all(d.kind in ('light', 'outlet') for d in selected)):
                 return detail + 'Home Assistant accepted ' + description + ' but could not verify it on ' + ', '.join(unknown) + '.'
             raise HomeAssistantError(detail + 'Could not verify ' + description + ' — ' +
                                      ', '.join(unknown) + '. Check their states before retrying.')
