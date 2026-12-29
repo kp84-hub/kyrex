@@ -16,6 +16,17 @@ preserved. The engine receives freshness metadata instead of Git credentials
 and does not perform a second anonymous fetch. Original workspaces retain their
 existing local workflow; select the connected repository to use this managed path.
 
+For a new implementation request such as **Fix the parser**, Developer Bot
+checks the fetched revision, permitted tools, command readiness and a temporary
+file write/read before starting. A dirty or stale checkout can be exchanged
+atomically with an independent checkout of the fetched base on Linux.
+The previous directory (including its Git index and ignored files) remains under
+the reported `.kyrex-preserved-…/checkout` beside the active workspace.
+Backups use disk space until an administrator reviews and removes them.
+The active path stays the same for review. An unavailable remote, missing
+tools or unsupported exchange stops the task. Explicit questions about
+local edits still use the existing checkout.
+
 For source questions such as “How does routing work?” and “Inspect the
 current code”, Developer Bot opens a temporary read-only copy of the fetched
 base commit. This also works when a feature branch has diverged or a local
