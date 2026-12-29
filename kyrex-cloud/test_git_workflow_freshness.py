@@ -237,13 +237,22 @@ class RiftFreshnessTests(unittest.TestCase):
         self.assertEqual(git_workflow.workspace_fingerprint(self.rift), before)
 
     def test_explicit_start_then_work_runs_on_new_base_and_preserves_old_branch(self):
+        self.check_fresh_edit('Start from latest main, then fix the parser')
+
+    def test_stash_then_edit_starts_writable_without_previous_files(self):
+        (self.rift / 'notes').write_text('private notes')
+        self.check_fresh_edit('Stash changes and start from latest main, then fix the parser')
+        self.assertFalse((self.rift / 'notes').exists())
+        self.assertEqual(git(self.rift, 'show', 'refs/stash^3:notes'), 'private notes')
+
+    def check_fresh_edit(self, request):
         self.commit(self.rift, 'local', 'earlier local feature')
         old_branch = git(self.rift, 'branch', '--show-current')
         old_head = git(self.rift, 'rev-parse', 'HEAD')
         self.commit(self.src, 'remote', 'latest remote feature')
         args = self.args
         args.read_only = False
-        args.task = 'Start from latest main, then fix the parser'
+        args.task = request
         args.python = 'python3'
         args.startup_timeout = args.idle_timeout = args.overall_timeout = 1
         seen = []
@@ -286,6 +295,34 @@ class RiftFreshnessTests(unittest.TestCase):
         self.assertEqual(result['status'], 'error')
         self.assertIn('uncommitted files', result['errors'][0])
         self.assertEqual(git_workflow.workspace_fingerprint(self.rift), before)
+
+    def test_explicit_stash_restores_index_worktree_and_untracked_files(self):
+        old = git(self.rift, 'branch', '--show-current')
+        self.commit(self.src, 'remote', 'new base')
+        (self.rift / 'seed').write_text('staged')
+        git(self.rift, 'add', 'seed')
+        (self.rift / 'seed').write_text('unstaged')
+        (self.rift / 'notes').write_text('keep')
+        self.args.read_only = False
+        self.args.task = 'Stash changes and start from latest main'
+        result = git_workflow.run_workspace_agent(self.args, None, lambda _: None)
+        self.assertEqual(result['status'], 'no_changes', result)
+        ref = git(self.rift, 'rev-parse', 'refs/stash')
+        self.assertIn(ref, result['final_response'])
+        self.assertEqual(git(self.rift, 'status', '--porcelain'), '')
+        self.assertEqual(git(self.rift, 'rev-parse', 'HEAD'), git(self.src, 'rev-parse', 'HEAD'))
+        git(self.rift, 'switch', old)
+        git(self.rift, 'stash', 'apply', '--index', ref)
+        self.assertEqual(git(self.rift, 'show', ':seed'), 'staged')
+        self.assertEqual((self.rift / 'seed').read_text(), 'unstaged')
+        self.assertEqual((self.rift / 'notes').read_text(), 'keep')
+
+    def test_unverified_base_blocks_stash(self):
+        (self.rift / 'notes').write_text('keep')
+        with self.assertRaisesRegex(RuntimeError, 'verify'):
+            git_workflow.start_from_base(self.rift, {'base': 'main', 'status': 'unverified'}, stash=True)
+        self.assertEqual((self.rift / 'notes').read_text(), 'keep')
+        self.assertEqual(git(self.rift, 'stash', 'list'), '')
 
     def test_start_parser_requires_explicit_base_specific_instruction(self):
         for task, expected in [
