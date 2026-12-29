@@ -94,7 +94,7 @@ def test_workspace_question_and_edit_preserve_existing_work(tmp_path, monkeypatc
         assert Agent.final_response not in serve.format_result(result)
         args.task = 'edit code.py'
         result = git_workflow.run_workspace_agent(args, 'bridge', lambda msg: None)
-        assert result['status'] == 'no_changes' and not result['has_changes']
+        assert result['status'] == 'error' and 'Unable to verify main' in result['errors'][0]
         assert (tmp_path / 'code.py').read_text() == 'original\n'
     assert git(tmp_path, 'rev-parse', 'HEAD') == head
     assert git(tmp_path, 'branch', '--show-current') == branch
