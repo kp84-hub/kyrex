@@ -369,6 +369,23 @@ def workspace_start_request(task, base):
     return (match.group('followup') or '').strip() if match else None
 
 
+def workspace_access_report(root, freshness, read_only):
+    from headless_agent import workspace_tools
+    edits, runtime = workspace_tools(os.environ, read_only)
+    branch = run_git(root, 'rev-parse', '--abbrev-ref', 'HEAD').stdout.strip()
+    dirty = bool(run_git(root, 'status', '--porcelain', '--untracked-files=normal').stdout)
+    state = freshness['status']
+    if state != 'unverified' and freshness.get('remote_head'):
+        behind = run_git(root, 'rev-list', '--count', 'HEAD..' + freshness['remote_head']).stdout.strip()
+        state += f", {behind} commits behind {freshness['base']}"
+    mode = 'read-only' if runtime['workspace_read_only'] else 'write access unverified'
+    return (f"Checkout {branch} at {freshness['head'][:12]} is {mode} "
+            f"({state}, {'uncommitted changes' if dirty else 'clean'}).\n"
+            f"Host-permitted edit tools: {', '.join(edits) or 'none'}. "
+            f"Commands: {runtime['mode']}. No edit or test was attempted. "
+            "GitHub publication requires separate review.")
+
+
 def base_inspection(task):
     """Choose the source view only. Never authorize a write from task text."""
     text = ' '.join(task.casefold().split())
@@ -460,6 +477,15 @@ def run_workspace_agent(args, bridge, progress) -> dict:
             identity = parse_owner_repo(origin)
             selected = '/'.join(identity) if identity else 'unverified local repository'
         result['repository'] = selected
+        if followup is None and re.fullmatch(
+                r"(?:can you (?:edit|write)(?: (?:files|code|here|in this workspace))?|"
+                r"do you have write access|is (?:(?:the|your|this) )?(?:checkout|workspace) (?:writable|read.only)|"
+                r"(?:check|verify|show) (?:your )?(?:workspace access|write access|workspace permissions))"
+                r"(?: now)?[?.!]?", ' '.join(agent_task.split()), re.I):
+            result.update(status='no_changes', has_changes=False,
+                          final_response=workspace_access_report(root, freshness, read_only),
+                          finished_at=datetime.now(timezone.utc).isoformat())
+            return result
         inspect_base = (followup is None and base_inspection(agent_task)
                         and (freshness['status'] != 'unverified' or selected != 'unverified local repository'))
         original_root = os.environ.get('KYREX_FS_ROOT')
@@ -494,7 +520,7 @@ def run_workspace_agent(args, bridge, progress) -> dict:
             os.environ["KYREX_CHAT_SYSTEM_PROMPT"] = (
                 original_prompt + "\n\n" + WORKSPACE_AGENT_PROMPT
                 + "\nSelected local repository: " + selected
-                + "\nLocal checkout write permission for this turn: " + ('read-only' if read_only else 'writable')
+                + "\nCheckout freshness gate: " + ('read-only' if read_only else 'passed; tool access still unverified')
                 + "\nRepository freshness: " + json.dumps(freshness)
                 + ("\n" + message if read_only else '')).strip()
             try:
