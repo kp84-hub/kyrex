@@ -339,6 +339,63 @@ class RiftFreshnessTests(unittest.TestCase):
         for fact in ('write access unverified', 'edit tools: none', 'Commands: excluded'):
             self.assertIn(fact, result['final_response'])
 
+    def test_automatic_isolation_preserves_510_commit_gap_and_index(self):
+        old = git(self.rift, 'rev-parse', 'HEAD')
+        branch = git(self.rift, 'branch', '--show-current')
+        (self.rift / 'seed').write_text('staged')
+        git(self.rift, 'add', 'seed')
+        (self.rift / 'seed').write_text('unstaged')
+        (self.rift / 'notes').write_text('private')
+        history = ''.join(f'commit refs/heads/main\ncommitter Test <a@b.invalid> {1700000000+i} +0000\ndata 4\nstep\n'
+                          + (f'from {old}\n' if not i else '') + '\n' for i in range(510))
+        subprocess.run(['git', '-C', str(self.src), 'fast-import', '--quiet'], input=history,
+                       check=True, text=True)
+        revision = git(self.src, 'rev-parse', 'HEAD')
+        self.assertEqual(git(self.src, 'rev-list', '--count', old + '..HEAD'), '510')
+        self.args.read_only = False
+        self.args.task = 'Fix the parser'
+        self.args.python = 'python3'
+        self.args.startup_timeout = self.args.idle_timeout = self.args.overall_timeout = 1
+        class Agent:
+            chat_done_seen = terminal = True
+            outcome = 'answered'
+            execution_error = False
+            approvals = []; tool_calls = []; errors = []
+            final_response = 'Fixed.'
+            def __init__(agent, bridge, root, **kwargs):
+                self.assertFalse(kwargs['read_only'])
+                self.assertEqual(root, self.rift)
+                self.assertEqual(git(root, 'rev-parse', 'HEAD'), revision)
+                self.assertEqual(git(root, 'status', '--porcelain'), '')
+            def start(agent, task): return True
+            def run(agent): (self.rift / 'fix.py').write_text('review me')
+        with patch.object(git_workflow, 'HeadlessAgent', Agent):
+            result = git_workflow.run_workspace_agent(self.args, None, lambda _: None)
+        self.assertEqual(result['status'], 'completed', result)
+        self.assertTrue(result['workspace_preflight']['file_probe'])
+        self.assertEqual((self.rift / 'fix.py').read_text(), 'review me')
+        backup, = self.rift.parent.glob('.kyrex-preserved-*/checkout')
+        self.assertEqual(git(backup, 'rev-parse', 'HEAD'), old)
+        self.assertEqual(git(backup, 'branch', '--show-current'), branch)
+        self.assertEqual(git(backup, 'show', ':seed'), 'staged')
+        self.assertEqual((backup / 'seed').read_text(), 'unstaged')
+        self.assertEqual((backup / 'notes').read_text(), 'private')
+        self.assertEqual(git(self.rift, 'remote', 'get-url', 'origin'), str(self.src))
+
+    def test_no_rotation_on_failed_fetch_or_missing_tools(self):
+        (self.rift / 'seed').write_text('pending')
+        self.commit(self.src, 'remote', 'change')
+        self.args.read_only = False
+        self.args.task = 'Implement a parser'
+        with patch.dict(os.environ, {'KYREX_ALLOWED_TOOLS': 'read_local_file'}):
+            result = git_workflow.run_workspace_agent(self.args, None, lambda _: None)
+        self.assertIn('No edit tools', result['errors'][0])
+        git(self.rift, 'remote', 'remove', 'origin')
+        result = git_workflow.run_workspace_agent(self.args, None, lambda _: None)
+        self.assertIn('Unable to verify main', result['errors'][0])
+        self.assertEqual((self.rift / 'seed').read_text(), 'pending')
+        self.assertFalse(list(self.rift.parent.glob('.kyrex-preserved-*')))
+
     def test_unverified_base_blocks_stash(self):
         (self.rift / 'notes').write_text('keep')
         with self.assertRaisesRegex(RuntimeError, 'verify'):
