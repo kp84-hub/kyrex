@@ -324,23 +324,35 @@ def tracked_delete(root, expected_head, frame):
     return {**response, 'approved': True, 'result': {'status': 'ok', 'removed': paths}}
 
 
-def start_from_base(root, freshness):
+def start_from_base(root, freshness, *, stash=False):
     """Only the owner's explicit command may leave an existing branch."""
     base = freshness['base']
     remote = freshness.get('remote_head')
     if not remote or freshness['status'] == 'unverified':
         raise RuntimeError('Could not verify the latest repository base. Existing work was preserved.')
-    if freshness['head'] == remote:
+    if freshness['head'] == remote and not stash:
         return f'This checkout already includes the latest {base}. Existing work is still here.'
+    saved = ''
     if run_git(root, 'status', '--porcelain', '--untracked-files=all').stdout:
-        raise RuntimeError('This checkout has uncommitted files. Save or review that work before starting from the latest base.')
+        if not stash:
+            raise RuntimeError(f'This checkout has uncommitted files. Review them or say “Stash changes and start from latest {base}”.')
+        # Keep the original branch and Git index recoverable. Never auto-apply
+        # a stash on another base or stage these files for publication.
+        old = run_git(root, 'rev-parse', '--verify', 'refs/stash', check=False).stdout.strip()
+        backup = run_git(root, '-c', 'user.name=Kyrex', '-c', 'user.email=developer@kyrex.invalid',
+                         'stash', 'push', '--include-untracked', '-m', 'Kyrex before fresh start', check=False)
+        ref = run_git(root, 'rev-parse', '--verify', 'refs/stash', check=False).stdout.strip()
+        if ref and ref != old:
+            saved = f' Local changes saved in Git stash {ref}.'
+        if backup.returncode or not saved or run_git(root, 'status', '--porcelain', '--untracked-files=all').stdout:
+            raise RuntimeError('Could not finish saving the workspace. Check git status and git stash list.' + saved)
     branch = 'kyrex/work-' + uuid.uuid4().hex[:12]
     switched = run_git(root, 'switch', '--no-overwrite-ignore', '-c', branch, remote, check=False)
     if switched.returncode:
-        raise RuntimeError('Could not start a fresh branch safely. Existing work was preserved.')
+        raise RuntimeError('Could not start a fresh branch safely. Existing work was preserved.' + saved)
     freshness.update(status='updated', head=remote, ahead=0, behind=0, dirty=False)
     freshness.pop('reason', None)
-    return f'Started {branch} from {base} at {remote[:12]}. The previous branch is still available.'
+    return f'Started {branch} from {base} at {remote[:12]}. The previous branch is still available.' + saved
 
 
 def workspace_start_request(task, base):
@@ -429,9 +441,11 @@ def run_workspace_agent(args, bridge, progress) -> dict:
         result["workspace_freshness"] = freshness
         base = freshness['base']
         agent_task = args.task
-        followup = workspace_start_request(args.task, base)
+        # Require explicit consent to move staged, unstaged and untracked files.
+        stash_request = re.fullmatch(r'stash changes and (start from latest [\s\S]+)', args.task.strip(), re.I)
+        followup = workspace_start_request(stash_request[1] if stash_request else args.task, base)
         if followup is not None:
-            transition = start_from_base(root, freshness)
+            transition = start_from_base(root, freshness, stash=bool(stash_request))
             if not followup:
                 result.update(status='no_changes', final_response=transition)
                 result['branch'] = run_git(root, 'rev-parse', '--abbrev-ref', 'HEAD').stdout.strip()
@@ -471,7 +485,8 @@ def run_workspace_agent(args, bridge, progress) -> dict:
                     message = f'This checkout is read-only because the latest {base} could not be verified. Check repository access and retry.'
                 else:
                     message = (f'This checkout is read-only because it differs from current {base}. '
-                               f'With a clean checkout, say “Start from latest {base}” to create a fresh branch.')
+                               f'With a clean checkout, say “Start from latest {base}”. To save local changes first, '
+                               f'say “Stash changes and start from latest {base}”.')
                 result['workspace_notice'] = message
                 progress({'type': 'progress', 'payload': {'stage': message, 'category': 'developer'}})
             before = None if inspect_base else workspace_fingerprint(root)
