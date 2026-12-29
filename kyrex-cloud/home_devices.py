@@ -77,6 +77,12 @@ def _command(value):
     if re.search(r'\b(?:except|unless|later|then|after|before|tomorrow|tonight|every|in \d+)\b', value):
         return None
     value = re.sub(r'\b([a-z]) ([a-z]) (?=lights?\b|bulbs?\b|lamps?\b|[0-9]+\b)', r'\1\2 ', value)
+    # Only normalize numeric shorthand inside a complete light-setting request.
+    level = re.fullmatch(
+        r'((?:(?:turn|dim|change|set|make) )?(?:(?:my|the) )?)'
+        r'([a-z]{2,4}) ?([0-9]{1,3})(?: brightness)?(?: down| up)? to ([0-9]{1,3}) ?(?:%|percent)', value)
+    if level and level[2] not in ('not', 'no', 'tv', 'off', 'on', 'set', 'dim', 'turn'):
+        value = f'set {level[2]} {level[3]} to {level[4]}%'
     special = specialist.parse(value, explicit_home)
     if special and (special[0] == 'read' or not re.search(r'\bnot\b', value)):
         return special

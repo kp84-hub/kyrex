@@ -780,6 +780,12 @@ def test_natural_group_and_delayed_plug(pilot, monkeypatch):
 
     monkeypatch.setattr(ha, '_inventory', inventory)
     monkeypatch.setattr(ha, '_call', send)
+    for phrase in ('MB 1 to 1%', 'Can you turn MB1 down to 1 percent?', 'Set M B 1 to 1%'):
+        req = ha.discovery_request('alice', phrase)
+        assert req == ('adjust', 'brightness:1', 'mb 1')
+        assert ha.specialist.plan(req, ha._targets(None, conn, req))[1] == {'brightness_pct': 1}
+    assert not ha.hd.command('Do not set MB1 to 1%')
+    assert not ha.hd.command('MB 1 to 1% tomorrow')
     req = ha.discovery_request('alice', 'Turn mb lights to green')
     bulbs = ha._targets(None, conn, req)
     assert [d.entity for d in bulbs] == [f'light.mb_{i}' for i in range(1, 5)]
