@@ -67,7 +67,7 @@ def command(text):
 
 def _command(value):
     value = re.sub(r'^(?:(?:hey )?kyrex[, ]+)?(?:(?:can|could|would) you )?(?:please )?', '', value)
-    value = value.removesuffix(' please')
+    value = value.removesuffix(' please').rstrip(',')
     if re.fullmatch(r'(?:list|show(?: me)?|discover|find|refresh|scan for) (?:all )?(?:my |the )?(?:home assistant|homeclaw|smart home|home) devices', value):
         return 'read', 'list', ''
     if re.fullmatch(r'(?:what|which) (?:home assistant |smart home )?devices (?:do i have|can you (?:see|control))', value):
@@ -76,6 +76,7 @@ def _command(value):
     value = value.removeprefix('home assistant, ').removeprefix('home assistant ')
     if re.search(r'\b(?:except|unless|later|then|after|before|tomorrow|tonight|every|in \d+)\b', value):
         return None
+    value = re.sub(r'\b([a-z]) ([a-z]) (?=lights?\b|bulbs?\b|lamps?\b|[0-9]+\b)', r'\1\2 ', value)
     special = specialist.parse(value, explicit_home)
     if special and (special[0] == 'read' or not re.search(r'\bnot\b', value)):
         return special
@@ -101,7 +102,7 @@ def _command(value):
         return None
     if specialist.numbered_names(target) or specialist.tv_name(target) or re.search(r'\bbulbs?\b', target):
         return op, 'state', target
-    if not explicit_home and not _group(target) and not re.search(r'\b(?:lights?|lamps?|outlets?|plugs?|switch(?:es)?)\b', target):
+    if not explicit_home and not _group(target) and not re.search(r'\b(?:lights?|lamps?|outlets?|plugs?|sockets?|strings?|switch(?:es)?)\b', target):
         return None
     return op, 'state', target
 
@@ -170,10 +171,22 @@ def devices(rows, connection):
     return sorted(result, key=lambda d: d.entity)
 
 
+def series_prefix(target):
+    """A short label before a plural light noun can name a numbered series."""
+    match = re.fullmatch(r'(?:(?:all )?(?:my |the )?)?([a-z]{2,3}) (?:lights|bulbs|lamps)', target)
+    if match and match[1] not in ('all', 'my', 'the', 'in', 'on', 'off', 'and', 'not'):
+        return match[1]
+    return None
+
+
 def needs_areas(request):
     _, mode, target = request
     group = _group(target)
     return bool(group and (group[1] or (mode == 'active' and target != 'devices')))
+
+
+class AreaRequired(DeviceError):
+    """A group needs area metadata."""
 
 
 class NameNotFound(DeviceError):
@@ -186,10 +199,19 @@ def select(rows, connection, request):
     group = _group(target)
     if mode == 'list':
         return available
+    prefix = series_prefix(target)
+    if prefix:
+        series = [d for d in available if d.kind == 'light'
+                  and re.fullmatch(prefix + r' [0-9]{1,3}', normalize(d.name))]
+        if series:
+            if len({normalize(d.name) for d in series}) != len(series) or any(
+                    normalize(d.name) == target.removeprefix('all ').removeprefix('my ').removeprefix('the ') for d in available):
+                raise DeviceError('Several lights share that label. Please specify the exact devices.')
+            return series
     if group:
         kind, area = group
         if area and not any(d.area for d in available):
-            raise DeviceError('I could not read any Home Assistant room assignments. Check areas and template access, or use exact device names.')
+            raise AreaRequired('I could not read any Home Assistant room assignments. Check areas and template access, or use exact device names.')
         if kind == 'devices' and op != 'read':
             raise DeviceError('Specify lights, outlets or TVs to change a group.')
         matches = [d for d in available if (kind in ('room', 'devices') or d.kind == kind
@@ -207,6 +229,12 @@ def select(rows, connection, request):
                 continue
             name = normalize(d.name)
             aliases = {name, name + ' ' + d.kind}
+            if d.kind == 'outlet':
+                stem = re.sub(r' (?:socket|plug|outlet)$', '', name)
+                aliases.update(stem + ' ' + suffix for suffix in ('plug', 'outlet', 'socket'))
+                if stem.endswith(' string'):
+                    aliases.add(stem)
+                    aliases.add(stem + ' light')
             if d.kind == 'light':
                 aliases.update({name + ' lamp', name + ' bulb'})
             if d.kind == 'tv':
@@ -215,6 +243,10 @@ def select(rows, connection, request):
                     aliases.add(normalize(d.area) + ' tv')
             if d.area:
                 aliases.update({normalize(d.area) + ' ' + name, name + ' in ' + normalize(d.area)})
+            # Accept speech splitting one compound word before "string".
+            if d.kind == 'outlet' and re.fullmatch(r'[a-z]+ [a-z]+ string(?: plug| outlet| socket| light)?', key):
+                if key.replace(' ', '', 1) in aliases:
+                    aliases.add(key)
             if key in aliases:
                 matches.append(d)
         if specialist.tv_name(key) and not matches:

@@ -756,3 +756,54 @@ def test_numbered_lights_use_states_through_readback(pilot, monkeypatch):
     with pytest.raises(ha.hd.DeviceError):
         ha._targets(None, conn, ha.hd.command('Turn off MB 1'))
     assert len(sent) == 2
+
+
+def test_natural_group_and_delayed_plug(pilot, monkeypatch):
+    monkeypatch.setenv(ha.ENV_PREFIX + 'DISCOVERY', '1')
+    conn = ha._connection('alice')
+    monkeypatch.setattr(ha.time, 'sleep', lambda _: None)
+    rows = [[f'light.mb_{i}', f'MB {i}', 'on', None, '', '', False,
+             {'supported_color_modes': ['rgb']}] for i in range(1, 5)]
+    rows.append(['switch.string', 'Masterbed string Socket', 'off', 'outlet', '', '', False])
+    calls, reads = [], []
+
+    def inventory(session, connection, areas):
+        assert not areas
+        reads.append(1)
+        if calls and len(reads) == 5:
+            rows[-1][2] = 'on'
+        return rows
+
+    def send(session, connection, method, path, payload):
+        calls.append((path, payload))
+        return Response()
+
+    monkeypatch.setattr(ha, '_inventory', inventory)
+    monkeypatch.setattr(ha, '_call', send)
+    req = ha.discovery_request('alice', 'Turn mb lights to green')
+    bulbs = ha._targets(None, conn, req)
+    assert [d.entity for d in bulbs] == [f'light.mb_{i}' for i in range(1, 5)]
+    assert ha.specialist.plan(req, bulbs) == ('light/turn_on', {'rgb_color': [0, 255, 0]})
+    for phrase in ('Make the M B lights green', 'Dim the MB lights to 30%', 'Turn all the MB lights off'):
+        assert len(ha._targets(None, conn, ha.hd.command(phrase))) == 4
+    for phrase in ('Turn the master bed string off', 'Can you switch the Masterbed string plug on?', 'Is Masterbed string Socket on?',
+                   'Turn on Masterbed string.'):
+        req = ha.discovery_request('alice', phrase)
+        chosen = ha._targets(None, conn, req)
+        assert [d.entity for d in chosen] == ['switch.string']
+    reads.clear()
+    digest = ha.hd.binding(chosen)
+    assert 'confirms on' in ha._execute_devices(conn, req, digest, lambda: True)
+    assert len(reads) == 5
+    rows[-1][2] = 'off'
+    assert 'accepted on but could not verify' in ha._execute_devices(conn, req, digest, lambda: True)
+    assert len(calls) == 2
+    assert all(payload == {'entity_id': ['switch.string']} for _, payload in calls)
+    rows.append(['switch.second', 'Masterbed string Plug', 'off', 'outlet', '', '', False])
+    with pytest.raises(ha.hd.DeviceError):
+        ha._targets(None, conn, req)
+    rows[1][1] = 'MB 1'
+    with pytest.raises(ha.hd.DeviceError):
+        ha._targets(None, conn, ha.hd.command('Make MB lights green'))
+    assert not ha.hd.command('Do not turn on Masterbed string')
+    assert not ha.hd.command('Turn off Masterbed string later')
