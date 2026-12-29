@@ -317,6 +317,28 @@ class RiftFreshnessTests(unittest.TestCase):
         self.assertEqual((self.rift / 'seed').read_text(), 'unstaged')
         self.assertEqual((self.rift / 'notes').read_text(), 'keep')
 
+    def test_access_report_checks_real_lag_and_dirty_state_without_model(self):
+        self.commit(self.src, 'remote', 'one')
+        self.commit(self.src, 'remote', 'two')
+        (self.rift / 'seed').write_text('pending')
+        self.args.read_only = False
+        self.args.task = 'Is your checkout writable?'
+        with patch.object(git_workflow, 'HeadlessAgent', side_effect=AssertionError('no model')):
+            result = git_workflow.run_workspace_agent(self.args, None, lambda _: None)
+        self.assertEqual(result['status'], 'no_changes', result)
+        for fact in ('read-only', '2 commits behind main', 'uncommitted changes', 'edit tools: none'):
+            self.assertIn(fact, result['final_response'])
+        self.assertEqual((self.rift / 'seed').read_text(), 'pending')
+
+    def test_current_checkout_does_not_imply_edit_or_command_access(self):
+        self.args.read_only = False
+        self.args.task = 'Can you edit?'
+        with patch.dict(os.environ, {'KYREX_ALLOWED_TOOLS': 'github_read,read_local_file,list_local_files'}):
+            result = git_workflow.run_workspace_agent(self.args, None, lambda _: None)
+        self.assertEqual(result['status'], 'no_changes', result)
+        for fact in ('write access unverified', 'edit tools: none', 'Commands: excluded'):
+            self.assertIn(fact, result['final_response'])
+
     def test_unverified_base_blocks_stash(self):
         (self.rift / 'notes').write_text('keep')
         with self.assertRaisesRegex(RuntimeError, 'verify'):
