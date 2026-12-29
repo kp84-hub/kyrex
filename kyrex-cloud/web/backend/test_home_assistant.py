@@ -813,3 +813,32 @@ def test_natural_group_and_delayed_plug(pilot, monkeypatch):
         ha._targets(None, conn, ha.hd.command('Make MB lights green'))
     assert not ha.hd.command('Do not turn on Masterbed string')
     assert not ha.hd.command('Turn off Masterbed string later')
+
+
+def test_spoken_device_names():
+    conn = SimpleNamespace(entity='switch.other')
+    rows = [['switch.patio', 'Garden Fountain Socket', 'on', 'outlet', '', '', False],
+            ['switch.string', 'Masterbed string Socket', 'on', 'outlet', '', '', False],
+            ['light.lamp', 'Reading Lamp', 'on', None, '', '', False],
+            ['light.mb', 'MB 1', 'on', None, '', '', False]]
+
+    def select(text):
+        return [d.entity for d in ha.hd.select(rows, conn, ha.hd.command(text))]
+
+    for text in ('Please shut off the garden fountan for me', 'Switch the fountain garden plug off',
+                 'Could you power on garden fountain?', 'Is garden fountain on or off?'):
+        assert select(text) == ['switch.patio']
+    for text in ('masterbed string off', 'Turn on master bedroom string lights',
+                 'Hey Kyrex, turn the masterbed strng on, please'):
+        assert select(text) == ['switch.string']
+    assert select('Make the readng lamp blue') == ['light.lamp']
+    assert select('Set MB one to one percent') == ['light.mb']
+    assert ha.hd.command('Could you turn MB one down to fifty percent?') == ('adjust', 'brightness:50', 'mb 1')
+    with pytest.raises(ha.hd.DeviceError):
+        select('Turn MB 2 off')
+    rows.append(['switch.other2', 'Garden Fountains Socket', 'off', 'outlet', '', '', False])
+    with pytest.raises(ha.hd.DeviceError, match='Which device'):
+        select('Turn on garden fountain')
+    for text in ('Never switch garden fountain on', '“Turn off garden fountain”',
+                 'Turn off garden fountain if it rains', 'Leave the reading lamp on'):
+        assert ha.hd.command(text) is None

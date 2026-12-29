@@ -77,13 +77,32 @@ def _command(value):
     if re.search(r'\b(?:except|unless|later|then|after|before|tomorrow|tonight|every|in \d+)\b', value):
         return None
     value = re.sub(r'\b([a-z]) ([a-z]) (?=lights?\b|bulbs?\b|lamps?\b|[0-9]+\b)', r'\1\2 ', value)
-    # Only normalize numeric shorthand inside a complete light-setting request.
-    level = re.fullmatch(
-        r'((?:(?:turn|dim|change|set|make) )?(?:(?:my|the) )?)'
-        r'([a-z]{2,4}) ?([0-9]{1,3})(?: brightness)?(?: down| up)? to ([0-9]{1,3}) ?(?:%|percent)', value)
-    if level and level[2] not in ('not', 'no', 'tv', 'off', 'on', 'set', 'dim', 'turn'):
-        value = f'set {level[2]} {level[3]} to {level[4]}%'
+    if value.endswith(' on or off') and value.startswith(('is ', 'are ')):
+        value = value.removesuffix(' or off')
+    if re.search(r"\b(?:never|not(?! responding$)|don't|dont|no|instead|if|when|without|until|or)\b", value):
+        return None
+    value = re.sub(r'^(?:please |go ahead and |(?:can|could|would) you |i (?:want|need) you to )+', '', value)
+    value = re.sub(r' (?:for me|right now|please)$', '', value).rstrip(',')
+    value = re.sub(r'^(?:power|shut|cut|flip) ', 'turn ', value)
+    value = re.sub(r'^(?:set|make) (.+?) (?:to )?(on|off)$', r'turn \1 \2', value)
+    value = re.sub(r'\b([a-z]{1,5})([0-9]{1,3})\b', r'\1 \2', value)
+    value = re.sub(r'\b(one|two|three|four|five|six|seven|eight|nine|ten)\b(?= (?:on|off|to|up|down|percent)|$)',
+                   lambda m: str('zero one two three four five six seven eight nine ten'.split().index(m[1])), value)
+    tens = 'zero ten twenty thirty forty fifty sixty seventy eighty ninety'.split()
+    value = re.sub(r'\b(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?: ([1-9]))? percent$',
+                   lambda m: str(tens.index(m[1]) * 10 + int(m[2] or 0)) + '%', value)
+    value = value.replace(' %', '%')
+    value = re.sub(r'^(turn|dim|set|change|bring|take|lower|raise|drop) (?:up |down )?(.+?) (?:up |down )?to (\d+ ?(?:%|percent))$',
+                   r'set \2 to \3', value)
+    if re.fullmatch(r'(?!set |make |dim |turn |change |volume )[^,]+ to \d+(?:%| percent)', value):
+        value = 'set ' + value
+    if re.fullmatch(r'(?!(?:turn|switch|is|are|what|which|show|list|check|why|did|was|were|keep|leave|when|how|who|can|should|do|does|tell|explain) )(?:[a-z]{1,8} [0-9]{1,3}|[a-z0-9 ]+ (?:string|lights?|bulbs?|lamps?|socket|plug|outlet)) (?:on|off)', value):
+        value = 'turn ' + value
     special = specialist.parse(value, explicit_home)
+    if not special and re.fullmatch(r'(?:set|dim|turn|make|change) (?!volume\b)[a-z0-9 ]+', value.replace('%', ' percent')):
+        candidate = specialist.parse(value, True)
+        if candidate and candidate[1].startswith(('brightness:', 'color:', 'kelvin:')):
+            special = candidate
     if special and (special[0] == 'read' or not re.search(r'\bnot\b', value)):
         return special
     if re.search(r'\bat\b', value) and value != "what's on at home":
@@ -106,10 +125,15 @@ def _command(value):
         op, target = 'read', match[1]
     if re.search(r'\b(?:except|unless|later|then|after|before|tomorrow|tonight|every|in \d+|not|or)\b', target):
         return None
+    if re.fullmatch(r'(?:the |my )?[a-z0-9 ]+ string lights', target) and not target.startswith('all '):
+        target = target.removesuffix(' lights')
     if specialist.numbered_names(target) or specialist.tv_name(target) or re.search(r'\bbulbs?\b', target):
         return op, 'state', target
-    if not explicit_home and not _group(target) and not re.search(r'\b(?:lights?|lamps?|outlets?|plugs?|sockets?|strings?|switch(?:es)?)\b', target):
-        return None
+    if not explicit_home and not _group(target):
+        if target in ('everything', 'all', 'it', 'this', 'that', 'them', 'voice', 'bluetooth', 'wifi', 'wi fi'):
+            return None
+        if not NAME.fullmatch(target) or re.search(r'\b(?:mode|notifications?|microphone|camera|computer|phone|music|volume|alarm)\b', target):
+            return None
     return op, 'state', target
 
 
@@ -199,6 +223,43 @@ class NameNotFound(DeviceError):
     """A name may need area metadata to resolve."""
 
 
+def near_word(a, b):
+    """One typo in a substantial word, never a number or short identifier."""
+    if {a, b} & {'right', 'upper', 'lower', 'front', 'north', 'south', 'white', 'black'}:
+        return False
+    if min(len(a), len(b)) < 5 or not (a.isalpha() and b.isalpha()):
+        return False
+    if len(a) > len(b):
+        a, b = b, a
+    if len(b) - len(a) > 1:
+        return False
+    i = next((j for j, pair in enumerate(zip(a, b)) if pair[0] != pair[1]), len(a))
+    if i == len(a):
+        return True
+    if len(a) != len(b):
+        return a[i:] == b[i+1:]
+    return a[i+1:] == b[i+1:] or a[i:i+2][::-1] + a[i+2:] == b[i:]
+
+
+def close_label(key, name, kind):
+    if kind not in ('outlet', 'light') or specialist.tv_name(key):
+        return False
+    def tokens(text):
+        text = re.sub(r'([a-z])([0-9])', r'\1 \2', text)
+        text = re.sub(r'\b(?:master bedroom|master bed)\b', 'masterbed', text)
+        return re.sub(r' (?:socket|plug|outlet)$' if kind == 'outlet' else
+                      r' (?:light|lamp|bulb)$', '', text).split()
+    left, right = tokens(key), tokens(name)
+    if not left or len(left) != len(right) or left in (['the'], ['my'], ['all']):
+        return False
+    if left == right:
+        return True
+    if len(left) > 1 and sorted(left) == sorted(right) and not any(x.isdigit() for x in left):
+        return True
+    diff = [(x, y) for x, y in zip(left, right) if x != y]
+    return len(diff) == 1 and near_word(*diff[0])
+
+
 def select(rows, connection, request):
     op, mode, target = request
     available = devices(rows, connection)
@@ -249,11 +310,7 @@ def select(rows, connection, request):
                     aliases.add(normalize(d.area) + ' tv')
             if d.area:
                 aliases.update({normalize(d.area) + ' ' + name, name + ' in ' + normalize(d.area)})
-            # Accept speech splitting one compound word before "string".
-            if d.kind == 'outlet' and re.fullmatch(r'[a-z]+ [a-z]+ string(?: plug| outlet| socket| light)?', key):
-                if key.replace(' ', '', 1) in aliases:
-                    aliases.add(key)
-            if key in aliases:
+            if key in aliases or close_label(key, name, d.kind):
                 matches.append(d)
         if specialist.tv_name(key) and not matches:
             if not any(d.kind == 'tv' for d in available):
@@ -264,7 +321,7 @@ def select(rows, connection, request):
         if not matches:
             raise NameNotFound('No matching device. Check the exact name in “List home devices”.')
         if len(matches) != 1:
-            raise DeviceError('I need one exact name per device. Say “List home devices” and include the area for duplicate names.')
+            raise DeviceError('Which device did you mean? ' + ' or '.join(d.display for d in matches[:4]) + '? Include the area for duplicate names.')
         if matches[0] not in chosen:
             chosen.append(matches[0])
     return chosen
