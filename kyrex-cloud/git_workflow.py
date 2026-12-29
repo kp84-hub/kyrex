@@ -406,14 +406,67 @@ def base_inspection(task):
         or text.endswith('?'))
 
 
-def snapshot_base(root, destination, revision):
+def new_development_task(task):
+    """Only direct implementation requests can select a new checkout."""
+    text = ' '.join(task.casefold().split())
+    return bool(re.match(
+        r'^(?:(?:can|could|would) you )?(?:please )?(?:fix|implement|add|patch|'
+        r'refactor|edit|modify|update|change|remove|create|write|build|develop) .+', text)
+        and not re.search(r'\b(?:my|our|local|current branch|this branch|working (?:tree|copy)|'
+                          r'staged|unstaged|uncommitted|pending changes|previous|existing changes|'
+                          r'continue|resume|that|it|stash|commit|push|publish|pull request)\b', text))
+
+
+def prepare_isolated_checkout(root, state):
+    """Exchange a verified independent clone with the active directory in one step."""
+    import ctypes
+    exchange = getattr(ctypes.CDLL(None, use_errno=True), 'renameat2', None)
+    if (not exchange or not (root / '.git').is_dir() or (root / '.git').is_symlink()
+            or (root / '.git/worktrees').exists() or os.path.ismount(root)
+            or run_git(root, 'rev-parse', '--show-toplevel').stdout.strip() != str(root)):
+        raise RuntimeError('Automatic isolation needs a standalone checkout and atomic directory exchange. Existing work preserved.')
+    base, revision = state['base'], state['remote_head']
+    origin = run_git(root, 'remote', 'get-url', 'origin').stdout.strip()
+    managed = os.environ.get('KYREX_CONNECTED_REPOSITORY')
+    if managed:
+        origin = 'https://github.com/' + managed + '.git'
+    elif not (origin.startswith('https://') and '@' not in origin and '?' not in origin
+              or Path(origin).is_absolute()):
+        raise RuntimeError('Cannot safely carry the remote into a new checkout. Existing work preserved.')
+    backup = Path(tempfile.mkdtemp(dir=root.parent, prefix='.kyrex-preserved-'))
+    candidate = backup / 'checkout'
+    candidate.mkdir(mode=0o700)
+    try:
+        snapshot_base(root, candidate, revision, shallow=False)
+        run_git(candidate, 'remote', 'add', 'origin', origin)
+        run_git(candidate, 'update-ref', 'refs/remotes/origin/' + base, revision)
+        run_git(candidate, 'switch', '-c', 'kyrex/work-' + uuid.uuid4().hex[:12])
+        if (run_git(candidate, 'status', '--porcelain').stdout
+                or run_git(root, 'rev-parse', 'HEAD').stdout.strip() != state['head']
+                or run_git(root, 'rev-parse', 'refs/remotes/origin/' + base).stdout.strip() != revision):
+            raise RuntimeError('Workspace changed while preparing the new checkout. Retry the task.')
+    except Exception:
+        shutil.rmtree(backup, ignore_errors=True)
+        raise
+    # Never register a temporary-directory cleanup for the preserved workspace.
+    if exchange(-100, os.fsencode(root), -100, os.fsencode(candidate), 2) != 0:
+        error = os.strerror(ctypes.get_errno())
+        shutil.rmtree(backup, ignore_errors=True)
+        raise RuntimeError(f'Could not activate the new checkout ({error}). Existing work preserved.')
+    state.update(status='updated', head=revision, ahead=0, behind=0, dirty=False)
+    state.pop('reason', None)
+    return (f'Started from {base} at {revision[:12]}. Previous checkout preserved in '
+            f'{backup.name}/checkout beside the active workspace.')
+
+
+def snapshot_base(root, destination, revision, *, shallow=True):
     """Copy one already-fetched commit without linking Git metadata or credentials."""
     if not re.fullmatch(r'[0-9a-f]{40}', revision or ''):
         raise RuntimeError('No verified base revision is available for inspection.')
     # A local shallow fetch avoids copying other branches, checkout config,
     # untracked files, hooks or an authenticated origin into the reader.
     for args in (('init', '--quiet', '--template='),
-                 ('fetch', '--quiet', '--no-tags', '--depth=1', '--no-recurse-submodules',
+                 ('fetch', '--quiet', '--no-tags', *(('--depth=1',) if shallow else ()), '--no-recurse-submodules',
                   '--no-write-fetch-head', '--', str(root), revision),
                  ('checkout', '--quiet', '--detach', revision)):
         try:
@@ -431,7 +484,7 @@ def run_workspace_agent(args, bridge, progress) -> dict:
     """Run one conversational turn in the Bot's existing checkout.
 
     Refresh the remote and fast-forward only when existing work is safe.
-    No implicit branch switch, commit, push, PR, or self-review.
+    New development may isolate earlier work. No automatic publication.
     Uses the same headless engine and conversation history as coding tasks.
     """
     result = {"task": args.task, "mode": "developer", "errors": [], "verification": [],
@@ -486,7 +539,34 @@ def run_workspace_agent(args, bridge, progress) -> dict:
                           final_response=workspace_access_report(root, freshness, read_only),
                           finished_at=datetime.now(timezone.utc).isoformat())
             return result
-        inspect_base = (followup is None and base_inspection(agent_task)
+        # A named continuation on a stale base can resume against current code.
+        # Keep current work in place for follow-ups and explicit local requests.
+        continuation = re.match(r'^(?:continue|resume)\b.*\b(?:fix(?:es)?|implementation|development|coding)\b',
+                                agent_task.strip(), re.I)
+        new_task = new_development_task(agent_task)
+        if new_task or continuation:
+            if freshness['status'] == 'unverified':
+                raise RuntimeError(f"Unable to verify {base}. {freshness.get('reason', 'Refresh failed.')}")
+            from headless_agent import workspace_tools
+            edits, runtime = workspace_tools(os.environ, False)
+            if not edits:
+                raise RuntimeError('No edit tools permitted for this turn. Existing workspace preserved.')
+            if not runtime['available']:
+                raise RuntimeError('run_command unavailable for this development task. Check the host tool policy.')
+            if followup is None and (read_only or (new_task and run_git(root, 'status', '--porcelain').stdout)):
+                result['workspace_notice'] = prepare_isolated_checkout(root, freshness)
+                progress({'type': 'progress', 'payload': {'stage': result['workspace_notice'], 'category': 'developer'}})
+                read_only = False
+            if run_git(root, 'rev-parse', 'HEAD').stdout.strip() != freshness['head']:
+                raise RuntimeError('Workspace revision changed before development. Retry the task.')
+            with tempfile.NamedTemporaryFile(dir=root, prefix='.kyrex-probe-') as probe:
+                probe.write(b'check')
+                probe.seek(0)
+                if probe.read() != b'check':
+                    raise RuntimeError('Workspace write verification failed.')
+            result['workspace_preflight'] = dict(head=freshness['head'], edit_tools=edits,
+                                                 command_mode=runtime['mode'], file_probe=True)
+        inspect_base = (not new_task and not continuation and followup is None and base_inspection(agent_task)
                         and (freshness['status'] != 'unverified' or selected != 'unverified local repository'))
         original_root = os.environ.get('KYREX_FS_ROOT')
         view = root
