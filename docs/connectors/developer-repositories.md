@@ -39,6 +39,13 @@ unverified checkout is read-only. From a clean checkout, tell Developer Bot
 This creates a fresh branch and keeps the previous one. Save or review any
 uncommitted files before switching.
 
+For a dirty checkout, explicitly say **Stash changes and start from latest main**.
+This moves staged, unstaged and untracked files into a local Git stash.
+Ignored files stay in place. Keep the returned stash ID. To recover on the
+original branch with a clean working tree, use `git stash apply --index <id>`.
+If switching fails, check `git status` and `git stash list` before retrying.
+You can append **, then fix the parser** to work on the new branch immediately.
+
 You can also say **Start from latest main, then fix the parser**. The host
 performs the same freshness and dirty-file checks, creates the fresh branch
 while retaining the old one, and passes the remaining request to Developer
