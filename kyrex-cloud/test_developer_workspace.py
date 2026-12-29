@@ -88,7 +88,10 @@ def test_workspace_question_and_edit_preserve_existing_work(tmp_path, monkeypatc
          patch.object(git_workflow, 'open_pull_request', side_effect=AssertionError('no PR')):
         result = git_workflow.run_workspace_agent(args, 'bridge', lambda msg: None)
         assert result['status'] == 'no_changes'
-        assert 'read-only' in serve.format_result(result) and result['final_response'] == Agent.final_response
+        assert 'read-only' in serve.format_result(result)
+        assert 'unverified' in result['final_response']
+        assert 'uncommitted changes' in result['final_response']
+        assert Agent.final_response not in serve.format_result(result)
         args.task = 'edit code.py'
         result = git_workflow.run_workspace_agent(args, 'bridge', lambda msg: None)
         assert result['status'] == 'no_changes' and not result['has_changes']
@@ -240,7 +243,8 @@ def test_headless_reports_real_command_readiness_without_confusing_remote_access
         assert not env.get('GITHUB_TOKEN') and not env.get('GH_TOKEN')
     else:
         assert 'KYREX_ALLOWED_TOOLS' not in env
-        assert 'local checkout is writable' in env['KYREX_CHAT_SYSTEM_PROMPT']
+        assert 'Host-permitted edit tools: edit_file' in env['KYREX_CHAT_SYSTEM_PROMPT']
+        assert 'local checkout is writable' not in env['KYREX_CHAT_SYSTEM_PROMPT']
     assert env['KYREX_CHAT_SYSTEM_PROMPT'].startswith('Bot identity')
     assert 'private-host' not in env['KYREX_CHAT_SYSTEM_PROMPT']
 
