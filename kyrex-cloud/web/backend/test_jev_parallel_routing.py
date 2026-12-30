@@ -308,3 +308,24 @@ def test_voice_detail_classification_shares_one_jev_decision_with_routing(chat, 
     assert set(requests[0][1]) == {'target', 'voice_effort'}
     assert observed[0]['hint']['selected_bot_id'] == 'alice-mail'
     assert frames[0] == {'type': 'voice_effort', 'effort': 'detailed'}
+
+
+@pytest.mark.parametrize("question", ["Kyrex, what the temp outside?", "Who sing this song?",
+                                      "What's the temperature outside?", "Who sings this song?"])
+def test_quick_live_question_keeps_stream_without_remote_hints(chat, monkeypatch, question):
+    service, observed, _, _ = chat
+    calls = []
+    monkeypatch.setattr(jev_routing, 'decide_route', lambda *a, **k: calls.append('route') or {})
+    monkeypatch.setattr(jev_routing, 'decide_bot_target', lambda *a, **k: calls.append('bot') or {})
+
+    async def run():
+        return [frame async for frame in service.stream_chat('alice', 'alice-conversation', question)]
+
+    assert asyncio.run(run())[-1]['status'] == 'complete'
+    assert len(observed) == 1
+    assert not calls
+
+
+def test_quick_live_questions_exclude_actions_and_forecasts():
+    for text in ('Who sings this song and send it to me', 'weather tomorrow', 'Turn off the light'):
+        assert not jev_stream_router._quick_question(text)
