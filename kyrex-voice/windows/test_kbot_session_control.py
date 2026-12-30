@@ -32,6 +32,39 @@ class SessionControl(TestCase):
         self.turn = plan.Turn(self.client, self.stop, lambda: True, Mock())
         self.turn.direct = self.turn.session_control = True
 
+    def test_pointer_corrections_follow_motion_without_scroll_or_click(self):
+        import kbot_listening
+        listener = kbot_listening.Listening()
+        moves = []
+        def execute(step, turn):
+            if moves:
+                self.assertEqual(turn.expected_window, self.identity)
+                self.assertEqual(turn.adjust_from, (90, 90))
+            moves.append(step.value)
+            turn.expected_window = self.identity
+            turn.point = ((90, 90), b'pixels')
+            return 'I moved the pointer there.'
+        with patch.object(controls, 'execute', execute):
+            for phrase in ('move the mouse right', 'a little more', 'too far',
+                           'a touch higher', 'now a little to the left'):
+                listener.remember('', 3)
+                self.assertTrue(listener.directed(self.session, phrase, 3), phrase)
+                self.assertEqual(self.session.desktop(phrase, self.client, self.stop, lambda: True, Mock()),
+                                 'I moved the pointer there.')
+        self.assertEqual(moves, ['right 50', 'right 20', 'left 10', 'up 6', 'left 20'])
+        self.assertFalse(listener.directed(self.session, 'a touch higher', 4))
+        for phrase in ('right', 'do not move left', 'type a little more', 'scroll down'):
+            self.assertIsNone(plan.pointer_adjustment(phrase, self.session.last_target))
+        self.session.last_target.expires = 0
+        self.assertIsNone(plan.pointer_adjustment('a touch higher', self.session.last_target))
+
+    def test_manual_takeover_cancels_correction(self):
+        self.turn.adjust_from = (10, 10)
+        crop = types.SimpleNamespace(origin=(0, 0), image=Image.new('RGB', (100, 100)))
+        with patch.object(controls, 'cursor', return_value=(40, 40)):
+            with self.assertRaisesRegex(controls.TargetError, 'moved the pointer'):
+                controls.point_for('right 20', crop, self.win, None, None, self.turn)
+
     def test_conversation(self):
         for noise in ('[keyboard clicking]', 'Click.', 'typing', 'Thank you.',
                       'We should go see it', 'How are you?', 'I was talking to her'):
