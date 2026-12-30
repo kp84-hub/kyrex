@@ -796,6 +796,16 @@ def _quick_question(text: str) -> bool:
     if not isinstance(text, str) or len(text) > 120:
         return False
     q = " ".join(text.lower().replace("’", "'").split()).removesuffix("?").rstrip()
+    # Skip only remote routing suggestions. The normal authorized stream
+    # still owns live lookups, media context, conversation and cancellation.
+    short = re.sub(r"^(?:hey[ ,]+)?(?:kyrex|kirex)[ ,]+", "", q.strip(".!"))
+    short = re.sub(r"^(?:can|could|would) you tell me ", "", short)
+    if re.fullmatch(
+        r"(?:(?:what(?:'s| is|s)?) (?:the )?)?(?:outside temp(?:erature)?|temp(?:erature)? (?:outside|out)|weather outside)(?: right now)?"
+        r"|how (?:hot|cold|warm) is it outside(?: right now)?"
+        r"|who (?:sings?|sang|is singing) (?:this|that)(?: song| track)?"
+        r"|who(?:'s| is) (?:this|that) (?:song|track) by|what(?:'s| is) playing(?: right now)?", short):
+        return True
     if re.fullmatch(r"(?:what is |what's |calculate )?\d{1,8}(?:\.\d+)? "
                     r"(?:plus|minus|times|divided by|percent of) \d{1,8}(?:\.\d+)?", q):
         return True
