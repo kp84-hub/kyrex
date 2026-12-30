@@ -91,6 +91,9 @@ class Listening:
             if re.match(r"^(?:thanks?|yeah|okay|uh|no|yes|i think|did you|are you)\b", raw):
                 return False
             return pending[1] != 'to' or '@' in raw or ' at ' in raw
+        from kbot_plan import pointer_adjustment
+        if pointer_adjustment(text, getattr(session, 'last_target', None)):
+            return bool(recent or named)
         if named:
             return session.accepts_command(text)
         if re.fullmatch(r'(?:no[, ]+)?(?:try |choose )?(?:the )?other one', phrase):
