@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 import hashlib
 import re
 import time
+import threading
 
 from desktop_actions import Action
 import kbot_input as controls
@@ -76,7 +77,15 @@ class Task:
         for delay in (.2, .4):
             if self.signature(frame) != previous and max(ImageStat.Stat(frame.image).stddev) >= 1:
                 break
-            if turn.stopped.wait(delay):
+            # A watcher is a wake-up hint only. Never act on its cached preview.
+            event = getattr(getattr(turn, 'watch', None), 'changed_event', None)
+            if isinstance(event, threading.Event):
+                event.clear()
+                event.wait(delay)
+                stopped = turn.stopped.is_set()
+            else:
+                stopped = turn.stopped.wait(delay)
+            if stopped:
                 raise TargetError('PC control stopped.')
             check()
             frame = capture()
