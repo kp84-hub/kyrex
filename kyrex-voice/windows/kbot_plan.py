@@ -51,6 +51,15 @@ def video_request(phrase):
 
 def parse_step(text):
     phrase = request(text)
+    tab = re.fullmatch(
+        r'(click(?: on)?|switch to|select|point to|hover over|move (?:the |my )?mouse to) '
+        r'(?:the )?(?:(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|last) (?:browser )?tab|'
+        r'tab (?:number )?([1-9]))', phrase)
+    if tab:
+        order = 'first second third fourth fifth sixth seventh eighth ninth last'.split()
+        index = int(tab[3]) if tab[3] else (order.index(tab[2])+1) % 10
+        kind = 'point' if tab[1].startswith(('point', 'hover', 'move')) else 'click'
+        return Action(kind, str(index), '@tab')
     if phrase in ('a bit further', 'go a little further', 'keep going', 'do that again'):
         return Action('again', 'scroll')
     if phrase in ('open that', 'click the one you found', 'click right there', 'click that one for me'):
@@ -400,6 +409,10 @@ def run(session, text, client, stopped, valid, update, fallback):
                 return reply
             elif step.kind in ('mouse', 'drag', 'keys', 'write', 'pixel', 'wheel'):
                 turn.check()
+                if step.kind == 'mouse' and step.app == 'move' and step.value.startswith('display:'):
+                    if not turn.session_control or len(steps) != 1:
+                        raise pointer.TargetError('Ask for a display move by itself in Kbot Control.')
+                    return kbot_input.move_display(step.value.split(':', 1)[1], turn)
                 reply = kbot_input.execute(step, turn)
                 if step.kind == 'mouse' and step.app == 'move':
                     move = re.fullmatch(r'(left|right|up|down) [0-9]+', step.value)
