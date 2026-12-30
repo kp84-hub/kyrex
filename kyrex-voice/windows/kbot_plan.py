@@ -197,6 +197,32 @@ class Memory:
     identity: tuple
     binding: tuple
     expires: float
+    direction: str = ''
+
+
+def pointer_adjustment(text, target):
+    """Resolve one small correction against the last verified pointer move."""
+    if (not isinstance(target, Memory) or target.action.app != '@pixel'
+            or not target.identity or not target.binding or time.monotonic() >= target.expires):
+        return None
+    phrase = request(text)
+    if phrase in ('a little more', 'a bit more', 'a bit further', 'keep going', 'again', 'same way'):
+        direction = target.direction
+        distance = 20
+    elif phrase in ('back a bit', 'back a little', 'too far', 'a little less'):
+        direction = {'left':'right', 'right':'left', 'up':'down', 'down':'up'}.get(target.direction)
+        distance = 10
+    else:
+        match = re.fullmatch(
+            r'(?:(?:move|go|nudge)(?: it)? )?(?:(?:a (?:little(?: bit)?|bit|touch|hair)|slightly) )?'
+            r'(?:(?:to )?the )?(left|right|up|down|higher|lower)'
+            r'(?: (?:a little|a bit|slightly|some more))?', phrase)
+        if not match or phrase in ('left', 'right', 'up', 'down'):
+            return None
+        direction = {'higher':'up', 'lower':'down'}.get(match[1], match[1])
+        distance = 6 if 'hair' in phrase or 'touch' in phrase else 20
+    if direction:
+        return Action('mouse', f'{direction} {distance}', 'move')
 
 
 class Turn:
@@ -263,7 +289,8 @@ def run(session, text, client, stopped, valid, update, fallback):
     session.window_context = None
     previous = getattr(session, 'feed_context', None)
     session.feed_context = None
-    steps = local_plan(text)
+    adjustment = pointer_adjustment(text, old)
+    steps = [adjustment] if adjustment else local_plan(text)
     if request(text) in ('help', 'what can you do', 'what can i say'):
         return ('You can speak without saying Kyrex. Ask me to open an app or site, scroll, '
                 'create a folder, send an email, watch this window, '
@@ -271,6 +298,9 @@ def run(session, text, client, stopped, valid, update, fallback):
     if not client or stopped is None or not valid:
         return fallback
     turn = Turn(client, stopped, valid, update)
+    if adjustment:
+        turn.expected_window = old.identity
+        turn.adjust_from = old.binding[0]
     if not hasattr(session, 'aliases'):
         session.aliases = {}
     turn.aliases = session.aliases
@@ -372,7 +402,9 @@ def run(session, text, client, stopped, valid, update, fallback):
                 turn.check()
                 reply = kbot_input.execute(step, turn)
                 if step.kind == 'mouse' and step.app == 'move':
-                    old = Memory(Action('point', '', '@pixel'), turn.expected_window, turn.point, time.monotonic()+45)
+                    move = re.fullmatch(r'(left|right|up|down) [0-9]+', step.value)
+                    old = Memory(Action('point', '', '@pixel'), turn.expected_window, turn.point,
+                                 time.monotonic()+45, move[1] if move else '')
             elif step.kind in ('app', 'switch'):
                 turn.check()
                 reply = kbot_apps.execute(step, turn)
