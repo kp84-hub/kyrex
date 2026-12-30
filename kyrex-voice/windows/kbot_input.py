@@ -37,6 +37,11 @@ BROWSER_KEYS = {'control t', 'control w', 'control shift t', 'control tab', 'con
 
 
 def intent(phrase):
+    display = re.fullmatch(
+        r'(?:move|put|bring) (?:the |my )?(?:mouse|pointer|cursor) (?:over )?(?:to|on) '
+        r'(?:the )?(?:(?:middle|center) of (?:the )?)?(left|right|top|bottom)(?: hand)? (?:monitor|display|screen)', phrase)
+    if display:
+        return Action('mouse', 'display:' + display[1], 'move')
     wheel_command = re.fullmatch(r'(?:mouse wheel|wheel|scroll here) (up|down)', phrase)
     if wheel_command:
         return Action('wheel', wheel_command[1])
@@ -156,9 +161,39 @@ def glide(desktop, identity, turn, target):
         raise TargetError('I couldn’t verify the pointer position.')
 
 
+def display_rects(api):
+    # Enumerate geometry only. Screenshots stay bound to the authorized HWND.
+    rects = []
+    callback_type = c.WINFUNCTYPE(w.BOOL, w.HANDLE, w.HDC, c.POINTER(w.RECT), w.LPARAM)
+    @callback_type
+    def collect(handle, dc, area, data):
+        r = area.contents
+        rects.append((r.left, r.top, r.right, r.bottom))
+        return True
+    with ui._dpi_context(api, -4):
+        if not api.EnumDisplayMonitors(None, None, collect, 0) or not rects:
+            raise TargetError('I couldn’t verify the display layout.')
+    return rects
+
+
+def display_target(side, rects, bounds):
+    axis = 0 if side in ('left', 'right') else 1
+    centers = [(r[axis] + r[axis+2]) for r in rects]
+    edge = (min if side in ('left', 'top') else max)(centers)
+    if len(rects) < 2 or centers.count(edge) != 1:
+        raise TargetError('I need a distinct ' + side + ' display.')
+    rect = rects[centers.index(edge)]
+    x, y, right, bottom = [op(a, b) for a, b, op in zip(rect, bounds, (max, max, min, min))]
+    if right-x < 20 or bottom-y < 20:
+        raise TargetError('Bring the window on the ' + side + ' display to the front first.')
+    return (x+right)//2, (y+bottom)//2
+
+
 def point_for(target, crop, desktop, root, api, turn):
     ox, oy = crop.origin
     width, height = crop.image.size
+    if re.fullmatch('display:(left|right|top|bottom)', target):
+        return display_target(target.split(':')[1], display_rects(desktop.ui), (ox, oy, ox+width, oy+height))
     target = target.removeprefix('the ')
     if target in ('here', 'there', 'under the mouse', 'under the pointer'):
         return cursor(desktop)
