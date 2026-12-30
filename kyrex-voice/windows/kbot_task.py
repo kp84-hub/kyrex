@@ -135,6 +135,18 @@ def resolve(point, desktop, identity, turn, module, api):
     return point, target
 
 
+def scene_changed(frame, fresh):
+    """Reject a stale observation or scroll plan, ignoring small cursor/caret changes."""
+    if frame.origin != fresh.origin or frame.image.size != fresh.image.size:
+        return True
+    from PIL import ImageChops
+    def preview(view):
+        return view.image.convert('RGB').resize((128, 80))
+    delta = ImageChops.difference(preview(frame), preview(fresh))
+    # Count localized changes in any channel, including equal-luminance colors.
+    return any(sum(channel.histogram()[32:]) >= 80 for channel in delta.split())
+
+
 def stale(frame, point, desktop, identity, turn):
     fresh = ui.snapshot(desktop, identity, turn)
     return (frame.origin != fresh.origin or frame.image.size != fresh.image.size or
