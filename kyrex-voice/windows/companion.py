@@ -206,6 +206,7 @@ class Controller:
             kws = spotter() if wake and not hands_free else None
             first_open = True
             following_up = 0
+            queued = None
             while not stopped.is_set():
                 if not connection.healthy.is_set():
                     if not wake: raise VoiceError('Connection interrupted. The recording was discarded. Try Talk again when connected.')
@@ -238,7 +239,11 @@ class Controller:
                 if stopped.is_set(): return
                 if not connection.healthy.is_set() or connection.epoch != epoch: continue
                 failure = 'mic_error'
-                frames = self.record_command(stopped, following_up, connection)
+                if queued is not None and queued[0] == epoch:
+                    frames = queued[1]
+                else:
+                    frames = self.record_command(stopped, following_up, connection)
+                queued = None
                 if not connection.healthy.is_set() or connection.epoch != epoch:
                     if wake:
                         following_up = 0; continue
@@ -301,8 +306,17 @@ class Controller:
                         if hands_free and 'review' in details:
                             import kbot_approval
                             kbot_approval.ask(self, details['review'], connection, stop_pc_session)
-                    reply = desktop(text, client, stopped,
-                        lambda lease=epoch: connection.healthy.is_set() and connection.epoch == lease, desktop_update)
+                    if hands_free and self.listening and not self.playback.enabled:
+                        reply, audio = self.interruptible_desktop(
+                            desktop, text, client, stopped, connection, epoch, desktop_update)
+                        if audio:
+                            queued = epoch, audio
+                            continue
+                        if reply is None:
+                            continue
+                    else:
+                        reply = desktop(text, client, stopped,
+                            lambda lease=epoch: connection.healthy.is_set() and connection.epoch == lease, desktop_update)
                 # The active PC session owns every turn, including follow-ups.
                 # No unhandled command may enter either remote conversation path.
                 if reply is NotImplemented and getattr(self.account, 'controls', False) is True:
@@ -372,7 +386,61 @@ class Controller:
             self.client = None
 
 
-    def record_pc_speech(self, stopped, connection, *, approval=False):
+    def interruptible_desktop(self, desktop, text, client, stopped, connection, epoch, update):
+        """One microphone owner. New speech revokes only the running turn."""
+        done, interrupted = threading.Event(), threading.Event()
+        gate = threading.Lock()
+        pending = []
+
+        def valid():
+            return (not interrupted.is_set() and connection.healthy.is_set()
+                    and connection.epoch == epoch)
+
+        def onset():
+            with gate:
+                if done.is_set() or stopped.is_set() or not valid():
+                    return False
+                interrupted.set()
+                return True
+
+        def listen():
+            # Short pointer gestures usually finish before we need another stream.
+            if done.wait(.32) or stopped.is_set() or not valid():
+                return
+            try:
+                audio = self.record_pc_speech(stopped, connection, onset=onset, finished=done)
+                if audio and interrupted.is_set():
+                    pending.append(audio)
+            except Exception:
+                # Never dispatch a partial recording after device failure.
+                return
+
+        worker = threading.Thread(target=listen, daemon=True)
+        worker.start()
+
+        def finish():
+            with gate:
+                done.set()
+            worker.join()
+
+        def relay(message=None, **details):
+            if 'review' in details:
+                finish()  # The approval listener takes exclusive ownership.
+            if valid():
+                update(message, **details)
+
+        try:
+            result = desktop(text, client, stopped, valid, relay)
+        finally:
+            finish()
+        if interrupted.is_set():
+            # A replacement utterance cannot complete an abandoned draft.
+            self.account.pending_action = None
+            self.account.last_target = self.account.goal_memory = None
+            return None, pending[0] if pending else None
+        return result, None
+
+    def record_pc_speech(self, stopped, connection, *, approval=False, onset=None, finished=None):
         """Block until one utterance. Keep only a short local lead-in during silence."""
         from collections import deque
         import numpy as np
@@ -382,7 +450,8 @@ class Controller:
         deadline = time.monotonic() + 10 if approval else None
         def available():
             return (not stopped.is_set() and connection.healthy.is_set() and connection.epoch == epoch
-                    and (deadline is None or time.monotonic() < deadline))
+                    and (deadline is None or time.monotonic() < deadline)
+                    and (finished is None or frames or not finished.is_set()))
 
         lead = deque(maxlen=5)
         frames = []
@@ -392,7 +461,8 @@ class Controller:
         with sd.RawInputStream(samplerate=16000, channels=1, dtype='int16', blocksize=1600) as mic:
             if not available():
                 return None
-            self.update('Awaiting voice approval' if approval else 'Listening for PC commands')
+            if onset is None:
+                self.update('Awaiting voice approval' if approval else 'Listening for PC commands')
             while available():
                 data, overflow = mic.read(1600)
                 if not available():
@@ -418,6 +488,13 @@ class Controller:
                         noise = .95 * noise + .05 * rms
                     attack = attack + 1 if voiced else 0
                     if attack >= 2:
+                        if onset is not None and not onset():
+                            return None
+                        # Only accelerate an already authorized local watch.
+                        # No transcript, action or upload before final speech.
+                        watch = getattr(self.account, 'watch', None)
+                        if not approval and watch and not watch.closed.is_set():
+                            watch.turn.speech_until = time.monotonic() + 3
                         frames = list(lead)
                         lead.clear()
                     continue
