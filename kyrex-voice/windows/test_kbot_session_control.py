@@ -65,6 +65,81 @@ class SessionControl(TestCase):
             with self.assertRaisesRegex(controls.TargetError, 'moved the pointer'):
                 controls.point_for('right 20', crop, self.win, None, None, self.turn)
 
+    def test_speech_revokes_old_command_and_preserves_next_recording(self):
+        controller = companion.Controller(Mock(), self.session)
+        connection = types.SimpleNamespace(epoch=8, healthy=threading.Event())
+        connection.healthy.set()
+        heard = threading.Event()
+        def record(*args, onset, finished):
+            if onset():
+                heard.set()
+                return [b'next command']
+        controller.record_pc_speech = record
+        def desktop(text, client, stopped, valid, update):
+            self.assertTrue(heard.wait(2))
+            self.assertFalse(valid())
+            update('stale result')
+            return 'old result'
+        update = Mock()
+        result = controller.interruptible_desktop(desktop, 'start', self.client, self.stop,
+                                                  connection, 8, update)
+        self.assertEqual(result, (None, [b'next command']))
+        update.assert_not_called()
+        self.assertFalse(self.stop.is_set())
+
+    def test_approval_keeps_mic_exclusive(self):
+        controller = companion.Controller(Mock(), self.session)
+        connection = types.SimpleNamespace(epoch=1, healthy=threading.Event())
+        connection.healthy.set()
+        controller.record_pc_speech = Mock()
+        def desktop(text, client, stopped, valid, update):
+            update(review='exact review')
+            return 'done'
+        update = Mock()
+        result = controller.interruptible_desktop(desktop, 'type', self.client, self.stop,
+                                                  connection, 1, update)
+        self.assertEqual(result, ('done', None))
+        update.assert_called_once_with(None, review='exact review')
+        controller.record_pc_speech.assert_not_called()
+
+    def test_display_coordinates_stay_inside_foreground(self):
+        rects = [(-2560, -200, 0, 1240), (0, 0, 1920, 1080)]
+        self.assertEqual(plan.local_plan('move the mouse to the left monitor'),
+                         [plan.Action('mouse', 'display:left', 'move')])
+        self.assertEqual(controls.display_target('left', rects, (-1500, 0, 800, 900)), (-750, 450))
+        self.assertEqual(controls.display_target('right', rects, (-1500, 0, 800, 900)), (400, 450))
+        for side in ('left', 'top'):
+            with self.assertRaises(controls.TargetError):
+                controls.display_target(side, rects, (10, 10, 300, 300))
+
+    def test_recapture_only_after_geometry_race(self):
+        image = Image.new('RGB', (40, 40))
+        image.putpixel((10, 10), (255, 255, 255))
+        with patch.object(ui, '_capture', side_effect=[ui.GeometryChanged(), ((-80, 0), image)]) as capture:
+            self.assertEqual(ui.snapshot(self.win, self.identity, self.turn).origin, (-80, 0))
+            self.assertEqual(capture.call_count, 2)
+        with patch.object(ui, '_capture', side_effect=controls.TargetError('blocked')) as capture:
+            with self.assertRaises(controls.TargetError):
+                ui.snapshot(self.win, self.identity, self.turn)
+            self.assertEqual(capture.call_count, 1)
+
+    def test_watch_signal_never_substitutes_for_verified_capture(self):
+        image = Image.new('RGB', (40, 40))
+        changed = image.copy()
+        changed.paste('white', (0, 0, 20, 20))
+        watch = plan.kbot_watch.Watch(self.identity, self.turn, image)
+        self.turn.watch = watch
+        frame = types.SimpleNamespace(image=image)
+        fresh = types.SimpleNamespace(image=changed)
+        task = plan.kbot_task.Task('test')
+        task.pending_view = task.signature(frame)
+        check, capture = Mock(), Mock(return_value=fresh)
+        with patch.object(watch.changed_event, 'wait', side_effect=lambda _: watch.record(changed)):
+            self.assertIs(task.settle(frame, self.turn, capture, check), fresh)
+        self.assertTrue(watch.changed_event.is_set())
+        capture.assert_called_once()
+        self.assertEqual(check.call_count, 2)
+
     def test_conversation(self):
         for noise in ('[keyboard clicking]', 'Click.', 'typing', 'Thank you.',
                       'We should go see it', 'How are you?', 'I was talking to her'):
