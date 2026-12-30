@@ -91,6 +91,21 @@ def auto_approve_gate(value: str) -> bool:
     return value != "deletion" and value not in HOST_TOOL_GATES
 
 
+def workspace_tools(env, read_only):
+    """Intersect built-ins with the same host restrictions used at dispatch."""
+    from kyrex.toolbox import BUILTIN_TOOLS, command_runtime_status
+    blocked = read_only or env.get('KYREX_READ_ONLY_REPO', '') not in ('', '0')
+    runtime = command_runtime_status(blocked)
+    names = set(BUILTIN_TOOLS)
+    raw = env.get('KYREX_ALLOWED_TOOLS', '').strip()
+    if raw:
+        names.intersection_update(name.strip() for name in raw.split(','))
+    edits = [] if blocked else sorted(names & {'edit_file', 'write_file_with_gate'})
+    if 'run_command' not in names:
+        runtime = dict(runtime, available=False, mode='excluded')
+    return edits, runtime
+
+
 class HeadlessAgent:
     def __init__(self, bridge: Path, repo_dir: Path, python: str = "python3",
                  startup_timeout: int = 60, idle_timeout: int = 300,
@@ -182,9 +197,8 @@ class HeadlessAgent:
             env.pop("GH_TOKEN", None)
             env["KYREX_READ_ONLY_REPO"] = "1"
         if self.surface == 'Kyrex Chat':
-            from kyrex.toolbox import command_runtime_status
             effective_read_only = env.get('KYREX_READ_ONLY_REPO', '') not in ('', '0')
-            self.command_runtime = command_runtime_status(effective_read_only)
+            edits, self.command_runtime = workspace_tools(env, effective_read_only)
             if effective_read_only:
                 env.pop('GITHUB_TOKEN', None)
                 env.pop('GH_TOKEN', None)
@@ -201,12 +215,14 @@ class HeadlessAgent:
                 + '\n\nHost-checked command runtime: ' + json.dumps(self.command_runtime)
                 + '\nThis describes local command readiness, not remote GitHub permissions or test results. '
                 'Do not claim a check passed unless its command actually ran successfully. '
-                + ('run_command is unavailable in this read-only checkout. Use the file readers or '
+                + ('run_command is unavailable for this turn. Use the file readers or '
                    'github_read for source inspection; do not retry shell commands or claim that a '
                    'different command can repair the host sandbox. '
                    if not self.command_runtime['available'] else '')
-                + ('The local checkout is writable. A read-only GitHub reader does not prevent local edits or tests. '
-                   if not effective_read_only else 'The local checkout is read-only; do not promise local edits or a writable build. ')
+                + ('The local checkout is read-only. ' if effective_read_only else '')
+                + ('Host-permitted edit tools: ' + ', '.join(edits) + '. ' if edits else 'No local edit tools are permitted. ')
+                + 'Check the actual tools exposed this turn. Never infer writable access from a branch, '
+                'a grant, or prior messages. Only report verified writes after a successful edit and readback. '
                 + 'Local execution, the GitHub reader connection, and owner-reviewed PR publishing are separate capabilities. '
                 'Readiness does not expand the tools allowed for this turn.'
             ).strip()
