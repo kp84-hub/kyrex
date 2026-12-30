@@ -218,7 +218,8 @@ def point_for(target, crop, desktop, root, api, turn):
     relative = re.fullmatch(r'(left|right|up|down) (\d{1,4})', target)
     if relative:
         x, y = cursor(desktop)
-        if getattr(turn, 'adjust_from', (x, y)) != (x, y):
+        anchor = getattr(turn, 'adjust_from', None)
+        if isinstance(anchor, tuple) and anchor != (x, y):
             raise TargetError('You moved the pointer. Tell me where to point next.')
         dx, dy = {'left':(-1,0), 'right':(1,0), 'up':(0,-1), 'down':(0,1)}[relative[1]]
         return x + dx*int(relative[2]), y + dy*int(relative[2])
