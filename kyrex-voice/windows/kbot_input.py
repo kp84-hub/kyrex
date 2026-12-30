@@ -39,7 +39,7 @@ BROWSER_KEYS = {'control t', 'control w', 'control shift t', 'control tab', 'con
 def intent(phrase):
     display = re.fullmatch(
         r'(?:move|put|bring) (?:the |my )?(?:mouse|pointer|cursor) (?:over )?(?:to|on) '
-        r'(?:the )?(?:(?:middle|center) of (?:the )?)?(left|right|top|bottom)(?: hand)? (?:monitor|display|screen)', phrase)
+        r'(?:the )?(?:(?:middle|center) of (?:the )?)?(left|right|top|bottom|other)(?: hand)? (?:monitor|display|screen)', phrase)
     if display:
         return Action('mouse', 'display:' + display[1], 'move')
     wheel_command = re.fullmatch(r'(?:mouse wheel|wheel|scroll here) (up|down)', phrase)
@@ -176,17 +176,50 @@ def display_rects(api):
     return rects
 
 
-def display_target(side, rects, bounds):
+def display_target(side, rects, bounds=None):
     axis = 0 if side in ('left', 'right') else 1
     centers = [(r[axis] + r[axis+2]) for r in rects]
     edge = (min if side in ('left', 'top') else max)(centers)
     if len(rects) < 2 or centers.count(edge) != 1:
         raise TargetError('I need a distinct ' + side + ' display.')
     rect = rects[centers.index(edge)]
+    if bounds is None:
+        bounds = rect
     x, y, right, bottom = [op(a, b) for a, b, op in zip(rect, bounds, (max, max, min, min))]
     if right-x < 20 or bottom-y < 20:
         raise TargetError('Bring the window on the ' + side + ' display to the front first.')
     return (x+right)//2, (y+bottom)//2
+
+
+def move_display(side, turn):
+    """Explicit pointer-only handoff. Never capture or activate the other window."""
+    with ui.connection() as (desktop, _, __):
+        identity = desktop.identity()
+        guard(desktop, identity, turn)
+        idle(desktop)
+        start = cursor(desktop)
+        layout = sorted(display_rects(desktop.ui))
+        if side == 'other':
+            if len(layout) != 2:
+                raise TargetError('Which display? Say left, right, top or bottom.')
+            choices = [r for r in layout if not
+                       (r[0] <= start[0] < r[2] and r[1] <= start[1] < r[3])]
+            if len(choices) != 1:
+                raise TargetError('I couldn’t identify the other display.')
+            x, y, right, bottom = choices[0]
+            target = ((x + right)//2, (y + bottom)//2)
+        else:
+            target = display_target(side, layout)
+        if sorted(display_rects(desktop.ui)) != layout:
+            raise TargetError('The display layout changed. Try again.')
+        idle(desktop)
+        guard(desktop, identity, turn)
+        if cursor(desktop) != start:
+            raise TargetError('You have the pointer.')
+        # One absolute move avoids crossing gaps in an irregular monitor layout.
+        if not desktop.ui.SetPhysicalCursorPos(*target) or cursor(desktop) != target:
+            raise TargetError('I couldn’t verify the pointer position.')
+        return 'I moved the pointer there.'
 
 
 def point_for(target, crop, desktop, root, api, turn):
