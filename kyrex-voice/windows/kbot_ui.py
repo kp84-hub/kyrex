@@ -148,6 +148,10 @@ def _geometry(api, hwnd):
     return (origin.x, origin.y), physical_size, bitmap_size
 
 
+class GeometryChanged(TargetError):
+    pass
+
+
 def _capture(desktop, identity, turn):
     from PIL import Image, ImageGrab
     ensure(desktop, identity, turn)
@@ -163,7 +167,7 @@ def _capture(desktop, identity, turn):
         image = ImageGrab.grab(window=identity[0])
         ensure(desktop, identity, turn)
         if _geometry(api, hwnd) != before:
-            raise TargetError('The window moved or resized during capture. Try again once it settles.')
+            raise GeometryChanged('The window moved or resized during capture. Try again once it settles.')
     origin, physical_size, bitmap_size = before
     if image.size != bitmap_size:
         raise TargetError('The picture didn’t match the window content. I stopped to avoid a misplaced click.')
@@ -177,7 +181,14 @@ def _capture(desktop, identity, turn):
 
 def snapshot(desktop, identity, turn):
     try:
-        (left, top), image = _capture(desktop, identity, turn)
+        try:
+            (left, top), image = _capture(desktop, identity, turn)
+        except GeometryChanged:
+            # Retry only observation, before any input. Keep the original HWND.
+            if turn.stopped.wait(.12):
+                raise TargetError('PC control stopped.')
+            ensure(desktop, identity, turn)
+            (left, top), image = _capture(desktop, identity, turn)
     except OSError:
         (left, top), image = kbot_capture.recover(desktop, identity, turn)
     if kbot_capture.blank(image):
