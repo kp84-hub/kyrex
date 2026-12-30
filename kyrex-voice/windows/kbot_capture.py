@@ -61,7 +61,8 @@ def stream(desktop, identity, turn, deliver, closed, *, once=False):
                 done.set()
                 return
             now = time.monotonic()
-            speaking = now < getattr(turn, 'speech_until', 0)
+            until = getattr(turn, 'speech_until', None)
+            speaking = not once and isinstance(until, (int, float)) and now < until
             if not once and now - state['last'] < (.22 if speaking else .45):
                 return
             state['last'] = now
