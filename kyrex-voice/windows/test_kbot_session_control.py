@@ -140,6 +140,56 @@ class SessionControl(TestCase):
         capture.assert_called_once()
         self.assertEqual(check.call_count, 2)
 
+    def test_other_monitor_move_without_capture_or_activation(self):
+        self.win.process.return_value = 'notepad.exe'
+        self.win.ui.GetAsyncKeyState.return_value = 0
+        layout = [(-2560, -200, 0, 1240), (0, 0, 1920, 1080)]
+        with patch.object(ui, 'connection', return_value=nullcontext((self.win, None, None))), \
+             patch.object(controls, 'display_rects', return_value=layout), \
+             patch.object(controls, 'cursor', side_effect=[(100, 60), (100, 60), (-1280, 520)]), \
+             patch.object(ui, 'snapshot') as capture:
+            reply = self.session.desktop('Move my mouse to the other monitor', self.client,
+                                         self.stop, lambda: True, Mock())
+            self.assertEqual(reply, 'I moved the pointer there.')
+            self.win.ui.SetPhysicalCursorPos.assert_called_once_with(-1280, 520)
+            self.win.ui.SendInput.assert_not_called()
+            self.win.ui.SetForegroundWindow.assert_not_called()
+            capture.assert_not_called()
+            self.assertIsNone(self.session.last_target)
+
+    def test_display_change_or_manual_override_stops_handoff(self):
+        self.win.process.return_value = 'notepad.exe'
+        self.win.ui.GetAsyncKeyState.return_value = 0
+        layout = [(-1200, 0, 0, 900), (0, 0, 1200, 900)]
+        for new, pos in [(layout[:1], (1, 1)), (layout, (30, 10))]:
+            with patch.object(ui, 'connection', return_value=nullcontext((self.win, None, None))), \
+                 patch.object(controls, 'display_rects', side_effect=[layout, new]), \
+                 patch.object(controls, 'cursor', side_effect=[(1, 1), pos]), \
+                 self.assertRaises(controls.TargetError):
+                controls.move_display('other', self.turn)
+        self.win.ui.SetPhysicalCursorPos.assert_not_called()
+
+    def test_tab_order_uses_visible_geometry(self):
+        for text, expected in [('click the second tab', '2'), ('switch to tab number 3', '3'),
+                               ('select the last tab', '0')]:
+            self.assertEqual(plan.local_plan(text), [plan.Action('click', expected, '@tab')])
+        api = Mock()
+        group = Mock(CurrentControlType=50018)
+        group.GetRuntimeId.return_value = (1,)
+        api.ControlViewWalker.GetParentElement.side_effect = lambda item: None if item is group else group
+        def tab(left):
+            return Mock(CurrentIsOffscreen=False, CurrentIsPassword=False, CurrentIsEnabled=True,
+                        CurrentBoundingRectangle=types.SimpleNamespace(left=left, top=0, right=left+50, bottom=30))
+        first, second = tab(-300), tab(-200)
+        with patch.object(ui, 'elements', return_value=[second, first]):
+            self.assertIs(ui.numbered_tab(None, api, 2, self.turn), second)
+            self.assertIs(ui.numbered_tab(None, api, 0, self.turn), second)
+            with self.assertRaises(controls.TargetError):
+                ui.numbered_tab(None, api, 3, self.turn)
+            second.CurrentBoundingRectangle.left = -275
+            with self.assertRaises(controls.TargetError):
+                ui.numbered_tab(None, api, 1, self.turn)
+
     def test_conversation(self):
         for noise in ('[keyboard clicking]', 'Click.', 'typing', 'Thank you.',
                       'We should go see it', 'How are you?', 'I was talking to her'):
