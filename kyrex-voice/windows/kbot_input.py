@@ -37,6 +37,11 @@ BROWSER_KEYS = {'control t', 'control w', 'control shift t', 'control tab', 'con
 
 
 def intent(phrase):
+    display = re.fullmatch(
+        r'(?:move|put|bring) (?:the |my )?(?:mouse|pointer|cursor) (?:over )?(?:to|on) '
+        r'(?:the )?(?:(?:middle|center) of (?:the )?)?(left|right|top|bottom|other)(?: hand)? (?:monitor|display|screen)', phrase)
+    if display:
+        return Action('mouse', 'display:' + display[1], 'move')
     wheel_command = re.fullmatch(r'(?:mouse wheel|wheel|scroll here) (up|down)', phrase)
     if wheel_command:
         return Action('wheel', wheel_command[1])
@@ -156,9 +161,72 @@ def glide(desktop, identity, turn, target):
         raise TargetError('I couldn’t verify the pointer position.')
 
 
+def display_rects(api):
+    # Enumerate geometry only. Screenshots stay bound to the authorized HWND.
+    rects = []
+    callback_type = c.WINFUNCTYPE(w.BOOL, w.HANDLE, w.HDC, c.POINTER(w.RECT), w.LPARAM)
+    @callback_type
+    def collect(handle, dc, area, data):
+        r = area.contents
+        rects.append((r.left, r.top, r.right, r.bottom))
+        return True
+    with ui._dpi_context(api, -4):
+        if not api.EnumDisplayMonitors(None, None, collect, 0) or not rects:
+            raise TargetError('I couldn’t verify the display layout.')
+    return rects
+
+
+def display_target(side, rects, bounds=None):
+    axis = 0 if side in ('left', 'right') else 1
+    centers = [(r[axis] + r[axis+2]) for r in rects]
+    edge = (min if side in ('left', 'top') else max)(centers)
+    if len(rects) < 2 or centers.count(edge) != 1:
+        raise TargetError('I need a distinct ' + side + ' display.')
+    rect = rects[centers.index(edge)]
+    if bounds is None:
+        bounds = rect
+    x, y, right, bottom = [op(a, b) for a, b, op in zip(rect, bounds, (max, max, min, min))]
+    if right-x < 20 or bottom-y < 20:
+        raise TargetError('Bring the window on the ' + side + ' display to the front first.')
+    return (x+right)//2, (y+bottom)//2
+
+
+def move_display(side, turn):
+    """Explicit pointer-only handoff. Never capture or activate the other window."""
+    with ui.connection() as (desktop, _, __):
+        identity = desktop.identity()
+        guard(desktop, identity, turn)
+        idle(desktop)
+        start = cursor(desktop)
+        layout = sorted(display_rects(desktop.ui))
+        if side == 'other':
+            if len(layout) != 2:
+                raise TargetError('Which display? Say left, right, top or bottom.')
+            choices = [r for r in layout if not
+                       (r[0] <= start[0] < r[2] and r[1] <= start[1] < r[3])]
+            if len(choices) != 1:
+                raise TargetError('I couldn’t identify the other display.')
+            x, y, right, bottom = choices[0]
+            target = ((x + right)//2, (y + bottom)//2)
+        else:
+            target = display_target(side, layout)
+        if sorted(display_rects(desktop.ui)) != layout:
+            raise TargetError('The display layout changed. Try again.')
+        idle(desktop)
+        guard(desktop, identity, turn)
+        if cursor(desktop) != start:
+            raise TargetError('You have the pointer.')
+        # One absolute move avoids crossing gaps in an irregular monitor layout.
+        if not desktop.ui.SetPhysicalCursorPos(*target) or cursor(desktop) != target:
+            raise TargetError('I couldn’t verify the pointer position.')
+        return 'I moved the pointer there.'
+
+
 def point_for(target, crop, desktop, root, api, turn):
     ox, oy = crop.origin
     width, height = crop.image.size
+    if re.fullmatch('display:(left|right|top|bottom)', target):
+        return display_target(target.split(':')[1], display_rects(desktop.ui), (ox, oy, ox+width, oy+height))
     target = target.removeprefix('the ')
     if target in ('here', 'there', 'under the mouse', 'under the pointer'):
         return cursor(desktop)
@@ -183,6 +251,9 @@ def point_for(target, crop, desktop, root, api, turn):
     relative = re.fullmatch(r'(left|right|up|down) (\d{1,4})', target)
     if relative:
         x, y = cursor(desktop)
+        anchor = getattr(turn, 'adjust_from', None)
+        if isinstance(anchor, tuple) and anchor != (x, y):
+            raise TargetError('You moved the pointer. Tell me where to point next.')
         dx, dy = {'left':(-1,0), 'right':(1,0), 'up':(0,-1), 'down':(0,1)}[relative[1]]
         return x + dx*int(relative[2]), y + dy*int(relative[2])
     if target in ('center', 'middle', 'top left', 'top right', 'bottom left', 'bottom right'):

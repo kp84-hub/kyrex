@@ -32,6 +32,164 @@ class SessionControl(TestCase):
         self.turn = plan.Turn(self.client, self.stop, lambda: True, Mock())
         self.turn.direct = self.turn.session_control = True
 
+    def test_pointer_corrections_follow_motion_without_scroll_or_click(self):
+        import kbot_listening
+        listener = kbot_listening.Listening()
+        moves = []
+        def execute(step, turn):
+            if moves:
+                self.assertEqual(turn.expected_window, self.identity)
+                self.assertEqual(turn.adjust_from, (90, 90))
+            moves.append(step.value)
+            turn.expected_window = self.identity
+            turn.point = ((90, 90), b'pixels')
+            return 'I moved the pointer there.'
+        with patch.object(controls, 'execute', execute):
+            for phrase in ('move the mouse right', 'a little more', 'too far',
+                           'a touch higher', 'now a little to the left'):
+                listener.remember('', 3)
+                self.assertTrue(listener.directed(self.session, phrase, 3), phrase)
+                self.assertEqual(self.session.desktop(phrase, self.client, self.stop, lambda: True, Mock()),
+                                 'I moved the pointer there.')
+        self.assertEqual(moves, ['right 50', 'right 20', 'left 10', 'up 6', 'left 20'])
+        self.assertFalse(listener.directed(self.session, 'a touch higher', 4))
+        for phrase in ('right', 'do not move left', 'type a little more', 'scroll down'):
+            self.assertIsNone(plan.pointer_adjustment(phrase, self.session.last_target))
+        self.session.last_target.expires = 0
+        self.assertIsNone(plan.pointer_adjustment('a touch higher', self.session.last_target))
+
+    def test_manual_takeover_cancels_correction(self):
+        self.turn.adjust_from = (10, 10)
+        crop = types.SimpleNamespace(origin=(0, 0), image=Image.new('RGB', (100, 100)))
+        with patch.object(controls, 'cursor', return_value=(40, 40)):
+            with self.assertRaisesRegex(controls.TargetError, 'moved the pointer'):
+                controls.point_for('right 20', crop, self.win, None, None, self.turn)
+
+    def test_speech_revokes_old_command_and_preserves_next_recording(self):
+        controller = companion.Controller(Mock(), self.session)
+        connection = types.SimpleNamespace(epoch=8, healthy=threading.Event())
+        connection.healthy.set()
+        heard = threading.Event()
+        def record(*args, onset, finished):
+            if onset():
+                heard.set()
+                return [b'next command']
+        controller.record_pc_speech = record
+        def desktop(text, client, stopped, valid, update):
+            self.assertTrue(heard.wait(2))
+            self.assertFalse(valid())
+            update('stale result')
+            return 'old result'
+        update = Mock()
+        result = controller.interruptible_desktop(desktop, 'start', self.client, self.stop,
+                                                  connection, 8, update)
+        self.assertEqual(result, (None, [b'next command']))
+        update.assert_not_called()
+        self.assertFalse(self.stop.is_set())
+
+    def test_approval_keeps_mic_exclusive(self):
+        controller = companion.Controller(Mock(), self.session)
+        connection = types.SimpleNamespace(epoch=1, healthy=threading.Event())
+        connection.healthy.set()
+        controller.record_pc_speech = Mock()
+        def desktop(text, client, stopped, valid, update):
+            update(review='exact review')
+            return 'done'
+        update = Mock()
+        result = controller.interruptible_desktop(desktop, 'type', self.client, self.stop,
+                                                  connection, 1, update)
+        self.assertEqual(result, ('done', None))
+        update.assert_called_once_with(None, review='exact review')
+        controller.record_pc_speech.assert_not_called()
+
+    def test_display_coordinates_stay_inside_foreground(self):
+        rects = [(-2560, -200, 0, 1240), (0, 0, 1920, 1080)]
+        self.assertEqual(plan.local_plan('move the mouse to the left monitor'),
+                         [plan.Action('mouse', 'display:left', 'move')])
+        self.assertEqual(controls.display_target('left', rects, (-1500, 0, 800, 900)), (-750, 450))
+        self.assertEqual(controls.display_target('right', rects, (-1500, 0, 800, 900)), (400, 450))
+        for side in ('left', 'top'):
+            with self.assertRaises(controls.TargetError):
+                controls.display_target(side, rects, (10, 10, 300, 300))
+
+    def test_recapture_only_after_geometry_race(self):
+        image = Image.new('RGB', (40, 40))
+        image.putpixel((10, 10), (255, 255, 255))
+        with patch.object(ui, '_capture', side_effect=[ui.GeometryChanged(), ((-80, 0), image)]) as capture:
+            self.assertEqual(ui.snapshot(self.win, self.identity, self.turn).origin, (-80, 0))
+            self.assertEqual(capture.call_count, 2)
+        with patch.object(ui, '_capture', side_effect=controls.TargetError('blocked')) as capture:
+            with self.assertRaises(controls.TargetError):
+                ui.snapshot(self.win, self.identity, self.turn)
+            self.assertEqual(capture.call_count, 1)
+
+    def test_watch_signal_never_substitutes_for_verified_capture(self):
+        image = Image.new('RGB', (40, 40))
+        changed = image.copy()
+        changed.paste('white', (0, 0, 20, 20))
+        watch = plan.kbot_watch.Watch(self.identity, self.turn, image)
+        self.turn.watch = watch
+        frame = types.SimpleNamespace(image=image)
+        fresh = types.SimpleNamespace(image=changed)
+        task = plan.kbot_task.Task('test')
+        task.pending_view = task.signature(frame)
+        check, capture = Mock(), Mock(return_value=fresh)
+        with patch.object(watch.changed_event, 'wait', side_effect=lambda _: watch.record(changed)):
+            self.assertIs(task.settle(frame, self.turn, capture, check), fresh)
+        self.assertTrue(watch.changed_event.is_set())
+        capture.assert_called_once()
+        self.assertEqual(check.call_count, 2)
+
+    def test_other_monitor_move_without_capture_or_activation(self):
+        self.win.process.return_value = 'notepad.exe'
+        self.win.ui.GetAsyncKeyState.return_value = 0
+        layout = [(-2560, -200, 0, 1240), (0, 0, 1920, 1080)]
+        with patch.object(ui, 'connection', return_value=nullcontext((self.win, None, None))), \
+             patch.object(controls, 'display_rects', return_value=layout), \
+             patch.object(controls, 'cursor', side_effect=[(100, 60), (100, 60), (-1280, 520)]), \
+             patch.object(ui, 'snapshot') as capture:
+            reply = self.session.desktop('Move my mouse to the other monitor', self.client,
+                                         self.stop, lambda: True, Mock())
+            self.assertEqual(reply, 'I moved the pointer there.')
+            self.win.ui.SetPhysicalCursorPos.assert_called_once_with(-1280, 520)
+            self.win.ui.SendInput.assert_not_called()
+            self.win.ui.SetForegroundWindow.assert_not_called()
+            capture.assert_not_called()
+            self.assertIsNone(self.session.last_target)
+
+    def test_display_change_or_manual_override_stops_handoff(self):
+        self.win.process.return_value = 'notepad.exe'
+        self.win.ui.GetAsyncKeyState.return_value = 0
+        layout = [(-1200, 0, 0, 900), (0, 0, 1200, 900)]
+        for new, pos in [(layout[:1], (1, 1)), (layout, (30, 10))]:
+            with patch.object(ui, 'connection', return_value=nullcontext((self.win, None, None))), \
+                 patch.object(controls, 'display_rects', side_effect=[layout, new]), \
+                 patch.object(controls, 'cursor', side_effect=[(1, 1), pos]), \
+                 self.assertRaises(controls.TargetError):
+                controls.move_display('other', self.turn)
+        self.win.ui.SetPhysicalCursorPos.assert_not_called()
+
+    def test_tab_order_uses_visible_geometry(self):
+        for text, expected in [('click the second tab', '2'), ('switch to tab number 3', '3'),
+                               ('select the last tab', '0')]:
+            self.assertEqual(plan.local_plan(text), [plan.Action('click', expected, '@tab')])
+        api = Mock()
+        group = Mock(CurrentControlType=50018)
+        group.GetRuntimeId.return_value = (1,)
+        api.ControlViewWalker.GetParentElement.side_effect = lambda item: None if item is group else group
+        def tab(left):
+            return Mock(CurrentIsOffscreen=False, CurrentIsPassword=False, CurrentIsEnabled=True,
+                        CurrentBoundingRectangle=types.SimpleNamespace(left=left, top=0, right=left+50, bottom=30))
+        first, second = tab(-300), tab(-200)
+        with patch.object(ui, 'elements', return_value=[second, first]):
+            self.assertIs(ui.numbered_tab(None, api, 2, self.turn), second)
+            self.assertIs(ui.numbered_tab(None, api, 0, self.turn), second)
+            with self.assertRaises(controls.TargetError):
+                ui.numbered_tab(None, api, 3, self.turn)
+            second.CurrentBoundingRectangle.left = -275
+            with self.assertRaises(controls.TargetError):
+                ui.numbered_tab(None, api, 1, self.turn)
+
     def test_conversation(self):
         for noise in ('[keyboard clicking]', 'Click.', 'typing', 'Thank you.',
                       'We should go see it', 'How are you?', 'I was talking to her'):

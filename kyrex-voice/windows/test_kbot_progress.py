@@ -88,3 +88,42 @@ class Progress(unittest.TestCase):
             guide.advance(self.task.goal, self.turn)
         self.turn.advice.assert_not_called()
         self.wheel.assert_not_called()
+
+
+    def test_changed_view_invalidates_conclusion_and_scroll(self):
+        self.configure()
+        guide.ui.snapshot.side_effect = [self.old, self.new, self.new, self.old, self.old, self.old]
+        self.turn.advice.side_effect = [
+            dict(action='done', answer='Stale conclusion'),
+            dict(action='scroll', direction='down', x=200, y=200),
+            dict(action='done', answer='Fresh conclusion')]
+        for _ in range(2):
+            self.assertIsNone(guide.advance(self.task.goal, self.turn))
+            self.assertFalse(self.turn.task.pending_view)
+        self.assertIn('Fresh conclusion', guide.advance(self.task.goal, self.turn))
+        self.wheel.assert_not_called()
+
+    def test_repeated_click_chooses_another_route(self):
+        self.configure()
+        click = dict(action='click', x=250, y=250)
+        self.turn.advice.side_effect = [click, click, dict(action='scroll', direction='up', x=400, y=400)]
+        with patch.object(guide.kbot_task, 'resolve', return_value=((40, 30), None)), \
+             patch.object(guide.kbot_task, 'stale', return_value=False), \
+             patch.object(guide.controls, 'gesture') as gesture:
+            for _ in range(3):
+                self.assertIsNone(guide.advance(self.task.goal, self.turn))
+            gesture.assert_called_once()
+            self.wheel.assert_called_once()
+            self.assertIn('Already clicked', self.turn.advice.call_args.args[0]['text'])
+
+    def test_uncertain_click_never_replanned_as_input(self):
+        self.configure()
+        click = dict(action='click', x=250, y=250)
+        self.turn.advice.side_effect = [click, click]
+        with patch.object(guide.kbot_task, 'resolve', return_value=((40, 30), None)), \
+             patch.object(guide.kbot_task, 'stale', return_value=False), \
+             patch.object(guide.controls, 'gesture', side_effect=guide.controls.Unverified('unknown')) as gesture:
+            self.assertIsNone(guide.advance(self.task.goal, self.turn))
+            with self.assertRaisesRegex(TargetError, 'without repeating'):
+                guide.advance(self.task.goal, self.turn)
+            gesture.assert_called_once()

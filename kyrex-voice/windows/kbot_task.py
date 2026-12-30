@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 import hashlib
 import re
 import time
+import threading
 
 from desktop_actions import Action
 import kbot_input as controls
@@ -76,7 +77,15 @@ class Task:
         for delay in (.2, .4):
             if self.signature(frame) != previous and max(ImageStat.Stat(frame.image).stddev) >= 1:
                 break
-            if turn.stopped.wait(delay):
+            # A watcher is a wake-up hint only. Never act on its cached preview.
+            event = getattr(getattr(turn, 'watch', None), 'changed_event', None)
+            if isinstance(event, threading.Event):
+                event.clear()
+                event.wait(delay)
+                stopped = turn.stopped.is_set()
+            else:
+                stopped = turn.stopped.wait(delay)
+            if stopped:
                 raise TargetError('PC control stopped.')
             check()
             frame = capture()
@@ -124,6 +133,18 @@ def resolve(point, desktop, identity, turn, module, api):
     if other and other[1] == target[1]:
         return center, target
     return point, target
+
+
+def scene_changed(frame, fresh):
+    """Reject a stale observation or scroll plan, ignoring small cursor/caret changes."""
+    if frame.origin != fresh.origin or frame.image.size != fresh.image.size:
+        return True
+    from PIL import ImageChops
+    def preview(view):
+        return view.image.convert('RGB').resize((128, 80))
+    delta = ImageChops.difference(preview(frame), preview(fresh))
+    # Count localized changes in any channel, including equal-luminance colors.
+    return any(sum(channel.histogram()[32:]) >= 80 for channel in delta.split())
 
 
 def stale(frame, point, desktop, identity, turn):

@@ -148,6 +148,10 @@ def _geometry(api, hwnd):
     return (origin.x, origin.y), physical_size, bitmap_size
 
 
+class GeometryChanged(TargetError):
+    pass
+
+
 def _capture(desktop, identity, turn):
     from PIL import Image, ImageGrab
     ensure(desktop, identity, turn)
@@ -163,7 +167,7 @@ def _capture(desktop, identity, turn):
         image = ImageGrab.grab(window=identity[0])
         ensure(desktop, identity, turn)
         if _geometry(api, hwnd) != before:
-            raise TargetError('The window moved or resized during capture. Try again once it settles.')
+            raise GeometryChanged('The window moved or resized during capture. Try again once it settles.')
     origin, physical_size, bitmap_size = before
     if image.size != bitmap_size:
         raise TargetError('The picture didn’t match the window content. I stopped to avoid a misplaced click.')
@@ -177,7 +181,14 @@ def _capture(desktop, identity, turn):
 
 def snapshot(desktop, identity, turn):
     try:
-        (left, top), image = _capture(desktop, identity, turn)
+        try:
+            (left, top), image = _capture(desktop, identity, turn)
+        except GeometryChanged:
+            # Retry only observation, before any input. Keep the original HWND.
+            if turn.stopped.wait(.12):
+                raise TargetError('PC control stopped.')
+            ensure(desktop, identity, turn)
+            (left, top), image = _capture(desktop, identity, turn)
     except OSError:
         (left, top), image = kbot_capture.recover(desktop, identity, turn)
     if kbot_capture.blank(image):
@@ -511,6 +522,50 @@ def actionable(item, api, root, module):
     raise TargetError('I see that target, but Windows doesn’t offer a click action for it.')
 
 
+def numbered_tab(root, api, index, turn):
+    """One visible horizontal or vertical tab strip, ordered by screen position."""
+    candidates = []
+    groups = set()
+    for item in elements(root, api.CreatePropertyCondition(30003, 50019)):
+        if not turn.live():
+            raise TargetError('PC control stopped.')
+        if item.CurrentIsOffscreen:
+            continue
+        parent = api.ControlViewWalker.GetParentElement(item)
+        # A web page may expose its own tabs underneath a Document.
+        ancestor = parent
+        for _ in range(24):
+            if not ancestor or ancestor.CurrentControlType in (50030, 50032):
+                break
+            ancestor = api.ControlViewWalker.GetParentElement(ancestor)
+        else:
+            raise TargetError('I couldn’t verify the tab strip.')
+        if ancestor and ancestor.CurrentControlType == 50030:
+            continue
+        group = tuple(parent.GetRuntimeId() or ()) if parent else ()
+        if not group or item.CurrentIsPassword:
+            raise TargetError('I couldn’t verify the tab strip.')
+        groups.add(group)
+        x, y, r, b = rect(item)
+        if x >= r or y >= b:
+            raise TargetError('I couldn’t verify the visible tab order.')
+        candidates.append(((x, y, r, b), item))
+    if not candidates or index > len(candidates):
+        raise TargetError('I can’t see that many tabs.')
+    if len(groups) != 1:
+        raise TargetError('I see multiple tab groups. Tell me the tab title.')
+    for axis in (0, 1):
+        ordered = sorted(candidates, key=lambda pair: pair[0][axis])
+        cross = 1 - axis
+        if (max(box[cross] for box, _ in ordered) < min(box[cross+2] for box, _ in ordered)
+                and all(a[0][axis+2] <= b[0][axis] for a, b in zip(ordered, ordered[1:]))):
+            target = ordered[index-1][1]
+            if not target.CurrentIsEnabled:
+                raise TargetError('That tab is disabled.')
+            return target
+    raise TargetError('The tab order is unclear. Tell me the tab title.')
+
+
 def aim(item, key, step, desktop, identity, turn):
     # Hover may expand a card or reflow a page. Re-center only while the
     # same element owns the target and the user has not taken the mouse.
@@ -551,7 +606,7 @@ def perform(step, prior, turn):
             url = browser_location(root, module, api)
             if not url or url.scheme != 'https' or url.hostname not in ('www.youtube.com', 'youtube.com', 'm.youtube.com'):
                 raise TargetError('Bring YouTube to the front so I can match the video title.')
-        root = pointer.scope(root, api, 'youtube' if video else step.app)
+        root = pointer.scope(root, api, 'youtube' if video else ('' if step.app == '@tab' else step.app))
         visual = False
         if prior:
             key, visual = prior.binding
@@ -568,6 +623,9 @@ def perform(step, prior, turn):
             if len(matches) != 1:
                 raise TargetError('I lost that target. Point to it again.')
             item, key = matches[0]
+        elif step.app == '@tab':
+            item = numbered_tab(root, api, int(step.value), turn)
+            key, visual = binding(item), True
         else:
             try:
                 options = {'video': True} if video else {}

@@ -27,6 +27,7 @@ class Watch:
         self.turn = turn
         self.closed = threading.Event()
         self.lock = threading.Lock()
+        self.changed_event = threading.Event()
         self.previous = self.latest = None
         self.record(initial)
 
@@ -53,6 +54,7 @@ class Watch:
                 return
             self.previous, self.latest = self.latest, image
             if self.previous:
+                self.changed_event.set()
                 self.turn.update(None, watch_state='cloud' if self.mode else 'changed')
 
     def sample(self):
