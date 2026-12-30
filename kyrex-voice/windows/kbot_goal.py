@@ -157,6 +157,14 @@ def advance(goal, turn):
         if (action in ('click', 'search') and re.search(r'\b(?:point|hover|move (?:the )?(?:mouse|pointer))\b', goal)
                 and not re.search(r'\bclick\b', goal)):
             raise TargetError('I stopped because you only asked me to point.')
+        if smart and action in ('done', 'blocked', 'scroll', 'search') and not (
+                task.reviewed or task.uncertain or current is None):
+            fresh = ui.snapshot(desktop, identity, turn)
+            check_scope()
+            if before_pointer is not None and controls.cursor(desktop) != before_pointer:
+                raise TargetError('You have the pointer.')
+            if kbot_task.scene_changed(frame, fresh):
+                return task.correct('View changed during planning. Recheck the goal on the new view.', turn)
         if task.uncertain and action == 'done':
             return 'From the preview, I couldn’t independently verify that input. The latest view suggests: ' + value
         if action in ('done', 'blocked'):
@@ -166,11 +174,11 @@ def advance(goal, turn):
         if task.uncertain or current is None:
             raise TargetError('I couldn’t verify the last action. I stopped without repeating it.')
         task.last_scope = current
-        if smart and action in ('search', 'click', 'scroll'):
-            task.pending_view = task.signature(frame)
         if action == 'search':
             task.reserve('search')
             controls.keyboard(Action('write', value), frame, desktop, identity, root, module, api, turn, search=True)
+            if smart:
+                task.pending_view = task.signature(frame)
             task.history.append('filled search box')
             turn.stopped.wait(.4)
             return None
@@ -188,9 +196,13 @@ def advance(goal, turn):
             if not hit or hit[1] != target[1]:
                 return task.correct('control changed, locate again', turn)
         if action == 'click':
-            task.reserve((current, move, point[0]//16, point[1]//16))
+            markers = [(current, move, point[0]//16, point[1]//16)]
             if target:
-                task.reserve((current, 'element', target[1][0], target[1][3]))
+                markers.append((current, 'element', target[1][0], target[1][3]))
+            if smart and any(marker in task.seen for marker in markers):
+                return task.correct('Already clicked this control. Choose another visible route or report blocked.', turn)
+            for marker in markers:
+                task.reserve(marker)
         else:
             marker = (current, move, frame.image.resize((24,16)).convert('L').tobytes())
             if smart and action == 'scroll' and marker in task.seen:
@@ -216,5 +228,7 @@ def advance(goal, turn):
                 raise
             task.uncertain = True
             return task.correct('input sent once, verify only, return done with evidence or blocked', turn)
+        if smart and not task.reviewed:
+            task.pending_view = task.signature(frame)
         turn.stopped.wait(.55)
         return None
