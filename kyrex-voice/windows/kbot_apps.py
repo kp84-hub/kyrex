@@ -64,7 +64,8 @@ def execute(step, turn):
         if step.kind == 'switch':
             selection = windows(desktop, step.value)
             identity, title, proc = selection
-            turn.confirm(f'Switch to {title[:100]} in {proc}?', 'Switch window')
+            if getattr(turn, 'session_control', False) is not True or not turn.direct:
+                turn.confirm(f'Switch to {title[:100]} in {proc}?', 'Switch window')
             if windows(desktop, step.value) != selection or not turn.live():
                 raise TargetError('The requested window changed.')
             handle = w.HWND(identity[0])
@@ -77,7 +78,15 @@ def execute(step, turn):
             turn.expected_window = identity
             return 'I verified the requested window is in front.'
         label, path, _ = installed(step.value)
-        turn.confirm(f'Launch the installed app {label[:90]}?\n{path[:300]}', 'Launch app')
+        binary = PureWindowsPath(path)
+        routine = (getattr(turn, 'session_control', False) is True and turn.direct
+                   and binary.is_absolute() and '..' not in binary.parts and binary.name.lower() in {
+                       'chrome.exe', 'msedge.exe', 'firefox.exe', 'notepad.exe', 'calc.exe',
+                       'mspaint.exe', 'explorer.exe', 'winword.exe', 'excel.exe', 'outlook.exe'}
+                   and any(binary.is_relative_to(PureWindowsPath(os.environ[key]))
+                           for key in ('ProgramFiles', 'ProgramFiles(x86)', 'SystemRoot') if os.environ.get(key)))
+        if not routine:
+            turn.confirm(f'Launch the installed app {label[:90]}?\n{path[:300]}', 'Launch app')
         new_label, new_path, item = installed(step.value)
         if (label, path) != (new_label, new_path) or not turn.live():
             raise TargetError('The selected app changed.')
