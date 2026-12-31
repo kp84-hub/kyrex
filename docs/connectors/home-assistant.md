@@ -355,3 +355,46 @@ cards. **Undo camera dashboard** previews the previous file. The current
 file and restore target must only list cameras still approved in configuration.
 The backup is kyrex_cameras.backup.json. Publishing checks saved content,
 not stream availability. Build camera dashboard remains preview-only.
+
+## Blink Plus announcements
+
+Requires Blink Plus with start_live_view, stop_live_view and the live talk
+endpoint (targeted version 1.6.0). Use the existing private Home Assistant
+connector in control mode. The configured owner's running Overwatcher must
+have direct home:read, home:switch and home:announce policy access. The
+Home Assistant token must be able to control the selected cameras. Keep
+the token in the existing connector. Select a shared speech voice in Kyrex
+Voice settings. Device-only speech cannot generate server audio.
+
+Set KYREX_HOME_ASSISTANT_SPEAKERS on Chat and worker to the same JSON
+object mapping short lowercase room names to individual Blink Plus camera
+IDs. Leave it unset to disable. Example for a first test:
+
+    {"living room":"camera.lounge"}
+
+Deploy the updated image (includes FFmpeg). Close other live sessions and
+ask "Announce in the living room: Hello from Kyrex". Verify audible playback
+before adding more rooms. Example with a second speaker:
+
+    {"living room":"camera.lounge","playroom":"camera.play"}
+
+Supported commands include:
+
+- Tell everyone in the playroom that dinner is ready.
+- Announce everywhere: Dinner is ready.
+- Announce throughout the house that we are leaving in five minutes.
+
+These explicit requests play immediately. Broadcast means all configured
+rooms in order, up to eight. Use a colon, comma or the word "that" between
+the destination and message. Speech is limited to 200 characters and
+40 seconds. Each command uses the owner's saved provider and quota once.
+The text remains in the ordinary chat/task history. No audio file is saved
+by this connector. Blink uses cloud live view, which activates the camera
+during playback. Only configure locations where that is appropriate.
+This feature does not listen for wake words or return camera audio to Kyrex.
+
+An accepted message means Blink Plus reported audio frames. It does not
+prove the speaker was audible. The connector requests that the live hold
+be released after each room. The hold also expires after 75 seconds.
+Cancellation stops further sends between attempts or rooms. An in-flight
+clip may finish. Check rooms before repeating an uncertain delivery.
