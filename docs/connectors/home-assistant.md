@@ -246,3 +246,66 @@ add `monitor: [automation.porch_lights]` under `kyrex_rules:` using your own
 entity IDs and restart. These rules remain outside the managed file. Kyrex
 does not edit them or read their traces. Current conditions cannot establish
 what happened in the past.
+
+### Inventory, edits, routine suggestions and home review
+
+All features ship in the same component. The following optional keys go
+inside the existing `kyrex_rules:` mapping. Enable only the ones you want.
+
+```yaml
+  inventory: true
+  learn: true
+  vacation: true
+  cameras:
+    - camera.back_porch
+```
+
+- **Discover my home** lists entity counts by domain and pages of 40 entity
+  IDs with availability. It requires inventory opt-in. IDs can reveal names
+  and locations in Chat. Discovery never adds control permissions.
+- **List home automations** shows an eight-character ID per managed rule.
+  Use **Explain home automation 12ab34cd**, **Edit home automation 12ab34cd
+  to turn on porch at sunset for 20 minutes** or **Delete home automation
+  12ab34cd** with a real ID. Review the full replacement and removal before
+  approving. Re-list after an edit as IDs change. An active automation blocks
+  approval until you request another preview. A run can still start between
+  the check and reload. Choose a quiet time.
+- **Review my home** checks managed clock schedules for overlapping actions
+  including delayed shutoffs, unavailable configured entities and approved
+  lights on for six hours. Solar, event and outside schedules are excluded
+  from clock comparisons. **Why did light.porch change?** compares current
+  context IDs with managed and monitored automations. Matches are leads.
+  Consult HA traces for historical causes.
+- **Suggest home automations** uses opt-in local learning. After an approved
+  output changes in the same direction within the same clock hour on three
+  distinct days in a rolling week, HA raises a persistent notification.
+  Changes may be manual or automated. Review suggestions for duplicates.
+  Learning stores entity, direction, hour and distinct dates locally in
+  HA Store kyrex_rules.routines. Old dates are pruned on the next qualifying
+  transition. Disabling learning stops collection and retains the stored file.
+  Suggestions only enter Chat on request. They require separate approval.
+- **Build camera dashboard** returns a dashboard JSON draft for the selected
+  camera IDs. Create a separate manual dashboard and review permissions and
+  the draft before using its raw configuration editor. No footage is sent
+  to Chat. Existing dashboards remain untouched.
+- To use vacation schedules, create a Toggle helper with ID
+  `input_boolean.kyrex_vacation` in HA and enable the vacation option.
+  Try **Create home automation in vacation mode turn on porch at sunset
+  for 45 minutes**. Turn the helper on or off in HA. The condition is checked
+  at trigger time. Turning the helper off does not cancel a running timer.
+  Prefer a timed action so disabling vacation mode cannot skip a separate
+  off rule.
+
+This component owns only its separate rules file. Existing UI automations
+can be monitored by ID. It does not rewrite external YAML, edit secrets,
+install integrations, or apply recommendations on its own.
+
+### First live check
+
+After installing, use a test lamp and leave learning off initially. Confirm
+that listing works, then preview a one-minute timer at a near-future time.
+Verify no action before approval, check the automation in HA, observe both
+lamp transitions and inspect the trace. Preview undo and confirm the test
+rule disappears after approval. Check unrelated automations before enabling
+additional devices. For local simulated tests run
+`cd homeclaw && python3 -m unittest test_kyrex_rules`.
