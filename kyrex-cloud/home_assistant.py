@@ -125,6 +125,8 @@ def _authorize(connection, bot, operation):
     # Discovery extends the same explicit owner/Bot grant.
     # An explicit Bot policy can deny or raise the tier for either operation.
     operations = ('home:read',) if operation == 'read' else ('home:read', 'home:switch')
+    if operation == 'automation':
+        operations += ('home:automation',)
     for name in operations:
         decision = policy.evaluate(bot['policy'], name, 0)
         if decision['matched_rule'] is not None and decision['effective_tier'] != 0:
@@ -352,10 +354,65 @@ def _execute_devices(connection, request, binding, before_write):
         return 'Home Assistant confirms ' + description + ' — ' + ', '.join(yes) + '.'
 
 
+RULE_PATH = '/api/services/kyrex_rules/manage?return_response'
+
+
+def rule_request(owner, text):
+    if (os.environ.get(ENV_PREFIX + 'AUTOMATIONS') != '1' or not owner_label(owner)
+            or not isinstance(text, str) or len(text) > 300):
+        return None
+    command = text.lower().strip().rstrip('.')
+    if re.fullmatch(r'(?:audit home automations|publish camera dashboard|undo camera dashboard'
+                    r'|repair home automation [0-9a-f]{8} using (?:light|switch)\.[a-z0-9_]+)', command):
+        return command
+    if re.fullmatch(r'why did (?:light|switch)\.[a-z0-9_]{1,120} change[?]?', command):
+        return command.rstrip('?')
+    if re.fullmatch(r'(?:discover my home(?: [1-9][0-9]{0,2})?|review my home|suggest home automations'
+                    r'|delete home automation [a-f0-9]{8}|edit home automation [a-f0-9]{8} to [a-z0-9_. :\-]+'
+                    r'|build camera dashboard|explain home automation [a-f0-9]{8})', command):
+        return command
+    if re.fullmatch(r'(?:check|diagnose|troubleshoot) (?:my )?home automations[?]?', command):
+        return 'check home automations'
+    if re.fullmatch(r'make (?:the|that) timer [1-9][0-9]{0,2} minutes?', command):
+        return command
+    draft = re.fullmatch(r'(?:kyrex,? )?(?:(?:can|could) you |please )?'
+                         r'(?:(?:create|set up|add) (?:an? )?(?:home )?(?:automation|rule) (?:to )?'
+                         r'|automatically |(?=whenever ))([a-z0-9_. :,\-]+)[?]?', command)
+    if draft:
+        body = draft[1].replace(',', '').replace('whenever ', 'when ', 1)
+        prefix = re.fullmatch(r'when (.+?) (turn .+)', body)
+        if prefix:
+            body = prefix[2] + ' when ' + prefix[1]
+        body = re.sub(r'^turn (?!on |off )(?:the )?(.+?) (on|off) (?=when |at |for )', r'turn \2 \1 ', body)
+        normalized = 'create home automation ' + body
+        return normalized if len(normalized) <= 300 else None
+    if re.fullmatch(r'(?:create home automation [a-z0-9_. :\-]+|(?:check|list|repair) home automations'
+                    r'|undo last automation|approve automation [0-9a-f]{12})', command):
+        return command
+
+
+def _manage_rules(connection, command, conversation):
+    scope = hashlib.sha256(json.dumps([connection.owner, connection.bot_id, conversation,
+                                       connection.revision]).encode()).hexdigest()
+    try:
+        with requests.Session() as session:
+            session.trust_env = False
+            with _call(session, connection, 'POST', RULE_PATH,
+                       {'scope': scope, 'command': command}) as response:
+                if response.status_code == 200:
+                    answer = _read_json(response)['service_response']['answer']
+                    if isinstance(answer, str) and 0 < len(answer) <= 16384:
+                        return answer
+    except (requests.RequestException, KeyError, TypeError, ValueError):
+        pass
+    raise HomeAssistantError('Automation status unknown. Check Home Assistant before retrying.')
+
+
 def submit(owner, bot, conversation, text, turn, store, prepared=None):
     label = owner_label(owner)
-    operation = requested(text, label)
-    request = discovery_request(owner, text)
+    command = rule_request(owner, text)
+    operation = 'automation' if command else requested(text, label)
+    request = None if command else discovery_request(owner, text)
     if request:
         operation = request[0]
     if operation is None:
@@ -364,7 +421,9 @@ def submit(owner, bot, conversation, text, turn, store, prepared=None):
     connection = _connection(owner)
     _authorize(connection, bot, operation)
     data = {'operation': operation, 'revision': connection.revision}
-    if request:
+    if command:
+        data.update(command=command, binding=None)
+    elif request:
         if operation != 'read' and (not prepared or prepared[0] != connection.revision):
             raise HomeAssistantError('Review the current Home Assistant devices before requesting a change.')
         data.update(command=text, binding=prepared[1] if prepared else None)
@@ -386,7 +445,7 @@ def _call(session, connection, method, path, payload=None):
     # The proxy can accept immediately while Tailscale establishes a route.
     # Allow a cold route for discovery only. Never retry a service call.
     inventory = (method, path) in (('GET', '/api/states'), ('POST', '/api/template'))
-    return session.request(method, connection.base + path, json=payload, timeout=(3, 12 if inventory else 3),
+    return session.request(method, connection.base + path, json=payload, timeout=(3, 20 if path == RULE_PATH else 12 if inventory else 3),
                            allow_redirects=False, stream=True,
                            proxies={'http': connection.proxy},
                            headers={'Authorization': f'Bearer {connection.token}',
@@ -471,7 +530,7 @@ def run_task(ctx, owner, task_text, task_id, conversation, on_result):
                 {'operation', 'revision'}, {'operation', 'revision', 'command', 'binding'}):
             raise HomeAssistantError('This Home Assistant request is invalid.')
         operation = payload['operation']
-        if operation not in ('read', 'on', 'off') and not (operation == 'adjust' and 'command' in payload):
+        if operation not in ('read', 'on', 'off') and not (operation in ('adjust', 'automation') and 'command' in payload):
             raise HomeAssistantError('This Home Assistant request is invalid.')
 
         def live_connection():
@@ -488,7 +547,14 @@ def run_task(ctx, owner, task_text, task_id, conversation, on_result):
         connection = live_connection()
         if store.is_cancel_requested(task_id):
             return
-        if 'command' in payload:
+        if operation == 'automation':
+            command = rule_request(owner, payload['command'])
+            if not command or command != payload['command'] or payload['binding'] is not None:
+                raise HomeAssistantError('Invalid automation request.')
+            if not before_write():
+                return
+            answer = _manage_rules(connection, command, conversation)
+        elif 'command' in payload:
             request = discovery_request(owner, payload['command'])
             if not request or request[0] != operation or not connection.discovery:
                 raise HomeAssistantError('Invalid Home Assistant device request.')

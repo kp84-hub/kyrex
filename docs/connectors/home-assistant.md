@@ -142,3 +142,216 @@ connection.
 [Home Assistant REST API](https://developers.home-assistant.io/docs/api/rest/)
  · [Tailscale Docker settings](https://tailscale.com/docs/features/containers/docker/docker-params)
  · [Railway private networking](https://docs.railway.com/networking/private-networking)
+
+## Optional Kyrex schedules on HomeClaw
+
+This requires the existing private switch connector and a recent Home Assistant
+with plural automation YAML keys and service responses. Leave the cloud flag
+unset until local setup succeeds. Back up /config first. Use a dedicated HA
+user whose token is held only by Kyrex. Anyone with that token can invoke
+the local service directly and approve changes. Only allow individual lights
+and low-risk outlets. Exclude groups, heaters, motors, door relays and any
+device linked to sensitive actions through other automations.
+
+From this repository on the Docker host, adjust the container name if needed.
+
+```sh
+docker exec homeassistant mkdir -p /config/custom_components
+docker cp homeclaw/custom_components/kyrex_rules homeassistant:/config/custom_components/
+docker exec homeassistant sh -c 'cd /config && test ! -e kyrex_rules.yaml && echo "[]" > kyrex_rules.yaml'
+```
+
+Add these top-level entries to /config/configuration.yaml. Keep existing
+automation includes. Replace the example values with the dedicated token
+owner's HA user ID and your own approved entity IDs.
+
+```yaml
+automation kyrex: !include kyrex_rules.yaml
+kyrex_rules:
+  user_id: "REPLACE_WITH_HA_USER_ID"
+  entities:
+    - light.porch
+```
+
+Check configuration in Developer Tools, then restart Home Assistant.
+Verify kyrex_rules.manage appears in Actions. Set
+`KYREX_HOME_ASSISTANT_AUTOMATIONS=1` on both Chat and the worker in
+control mode and redeploy. Existing owner and Bot checks apply, including
+policy restrictions on home:read, home:switch and home:automation.
+
+In the connected Overwatcher Chat, try these messages in order.
+
+1. List home automations
+2. Create home automation turn on the porch at sunset and off at midnight
+3. Review the complete proposed daily schedule in Home Assistant local time.
+   Reply with the exact approval phrase in the same conversation within five
+   minutes. **Reload stops all currently running HA automations.** Choose a quiet time.
+4. Check home automations
+
+Only Kyrex-managed schedules appear. Verify actual behavior in HA traces.
+Use "Undo last automation" to preview the previous file or "Repair home
+automations" to preview a reload of the current file. Both require approval.
+Repair cannot fix malformed files or resolve conflicts with outside rules.
+The integration owns kyrex_rules.yaml (JSON formatted YAML) and one
+kyrex_rules.backup.json. Avoid concurrent manual edits. After timeouts or
+failed verification inspect both files and active automations before retrying.
+Removing the cloud flag stops authoring. Saved schedules continue locally
+until disabled in HA or removed from configuration and reloaded.
+
+### Motion, presence and weather
+
+Optionally add a separate list of read-only inputs under the existing
+`kyrex_rules:` key, at the same indentation as `entities:`. Use real entity
+IDs from Developer Tools → States. Restart after updating the component and
+configuration. Keep referenced sources configured while rules use them.
+
+```yaml
+  sources:
+    - binary_sensor.back_porch_motion
+    - person.keith
+    - weather.home
+```
+
+Try one of these with your actual entity IDs or unique friendly names.
+
+- Create home automation turn on the porch when back porch motion detects motion and after dark and Keith is home
+- Create home automation turn on the porch when Keith arrives home and after sunset
+- Create home automation turn off the porch when weather.home is sunny
+
+The first state change triggers the rule. Up to three additional conditions
+must all hold at that moment. A condition changing later does not trigger it.
+After dark means sun.sun is below the horizon. A camera needs a separate
+binary motion sensor. No video is accessed. Motion uses on, clears uses off.
+Presence uses home or not_home (away excludes named zones). Weather uses
+current rainy, sunny, snowy, cloudy, pouring, lightning or fog states.
+Rules stay on unless you specify a shutoff or add an off rule. Review the resolved IDs before approval.
+
+### Conversational drafts, timers and diagnostics
+
+Try “Whenever back porch motion detects motion and after dark, turn the
+porch on for 10 minutes” or “Could you set up an automation to turn on
+the porch at sunset for 10 minutes?” Use your actual device names.
+Before approving a single turn-on draft, say “Make the timer 15 minutes”.
+Only the latest approval code works in that conversation.
+
+Timers accept 1–180 whole minutes. A fresh qualifying trigger restarts
+the countdown. The shutoff runs even if someone manually turned the device
+on again. A restart or automation reload can cancel the pending shutoff.
+Use only for low-risk lighting and outlets.
+
+“Troubleshoot my home automations” checks current states, missing rules,
+disabled rules, recorded trigger times, unavailable devices and unmet
+conditions. To also report basic status for selected existing HA automations,
+add `monitor: [automation.porch_lights]` under `kyrex_rules:` using your own
+entity IDs and restart. These rules remain outside the managed file. Kyrex
+does not edit them or read their traces. Current conditions cannot establish
+what happened in the past.
+
+### Inventory, edits, routine suggestions and home review
+
+All features ship in the same component. The following optional keys go
+inside the existing `kyrex_rules:` mapping. Enable only the ones you want.
+
+```yaml
+  inventory: true
+  learn: true
+  vacation: true
+  cameras:
+    - camera.back_porch
+```
+
+- **Discover my home** lists entity counts by domain and pages of 40 entity
+  IDs with availability. It requires inventory opt-in. IDs can reveal names
+  and locations in Chat. Discovery never adds control permissions.
+- **List home automations** shows an eight-character ID per managed rule.
+  Use **Explain home automation 12ab34cd**, **Edit home automation 12ab34cd
+  to turn on porch at sunset for 20 minutes** or **Delete home automation
+  12ab34cd** with a real ID. Review the full replacement and removal before
+  approving. Re-list after an edit as IDs change. An active automation blocks
+  approval until you request another preview. A run can still start between
+  the check and reload. Choose a quiet time.
+- **Review my home** checks managed clock schedules for overlapping actions
+  including delayed shutoffs, unavailable configured entities and approved
+  lights on for six hours. Solar, event and outside schedules are excluded
+  from clock comparisons. **Why did light.porch change?** compares current
+  context IDs with managed and monitored automations. Matches are leads.
+  Consult HA traces for historical causes.
+- **Suggest home automations** uses opt-in local learning. After an approved
+  output changes in the same direction within the same clock hour on three
+  distinct days in a rolling week, HA raises a persistent notification.
+  Changes may be manual or automated. Review suggestions for duplicates.
+  Learning stores entity, direction, hour and distinct dates locally in
+  HA Store kyrex_rules.routines. Old dates are pruned on the next qualifying
+  transition. Disabling learning stops collection and retains the stored file.
+  Suggestions only enter Chat on request. They require separate approval.
+- **Build camera dashboard** returns a dashboard JSON draft for the selected
+  camera IDs. Create a separate manual dashboard and review permissions and
+  the draft before using its raw configuration editor. No footage is sent
+  to Chat. Existing dashboards remain untouched.
+- To use vacation schedules, create a Toggle helper with ID
+  `input_boolean.kyrex_vacation` in HA and enable the vacation option.
+  Try **Create home automation in vacation mode turn on porch at sunset
+  for 45 minutes**. Turn the helper on or off in HA. The condition is checked
+  at trigger time. Turning the helper off does not cancel a running timer.
+  Prefer a timed action so disabling vacation mode cannot skip a separate
+  off rule.
+
+This component owns only its separate rules file. Existing UI automations
+can be monitored by ID. It does not rewrite external YAML, edit secrets,
+install integrations, or apply recommendations on its own.
+
+### First live check
+
+After installing, use a test lamp and leave learning off initially. Confirm
+that listing works, then preview a one-minute timer at a near-future time.
+Verify no action before approval, check the automation in HA, observe both
+lamp transitions and inspect the trace. Preview undo and confirm the test
+rule disappears after approval. Check unrelated automations before enabling
+additional devices. For local simulated tests run
+`cd homeclaw && python3 -m unittest test_kyrex_rules`.
+
+### Engineering tools
+
+**Audit home automations** checks managed rules and the UI automations
+listed in monitor. It maps runtime IDs to /config/automations.yaml locally.
+It reports missing literal entity references and possible simultaneous clock
+actions. **Why did light.porch change?** also lists static candidate callers.
+Conditions, templates, scripts, device targets and complex branches can cause
+false positives or omissions. Confirm using traces. Files over 1 MiB, YAML
+aliases, custom tags and symlinks are skipped. External rules stay read-only.
+
+For a replaced device, keep its old ID in entities, add the approved
+replacement, restart and list rules. **Repair home automation 12ab34cd
+using light.new_porch** previews a managed rule with its original triggers,
+conditions and timer. Use a real short ID. Review, approve and verify the
+replacement before removing the old ID. All remaining targets must be
+available. Keep the old configuration if you need to undo.
+
+For optional dashboard publishing, create a new /config/kyrex_cameras.yaml
+with exactly this initial content. Never point it at an existing dashboard.
+
+```json
+{"views":[{"title":"Cameras","path":"cameras","cards":[]}]}
+```
+
+Set dashboard to true inside kyrex_rules alongside the approved cameras.
+Merge the following under the existing lovelace mapping in configuration.yaml,
+preserving other dashboards. Check configuration and restart.
+
+```yaml
+lovelace:
+  dashboards:
+    kyrex-cameras:
+      mode: yaml
+      title: Kyrex Cameras
+      show_in_sidebar: true
+      require_admin: true
+      filename: kyrex_cameras.yaml
+```
+
+**Publish camera dashboard** previews the entire dedicated dashboard.
+Review the cameras and approve using the exact code. Refresh and check the
+cards. **Undo camera dashboard** previews the previous file. The current
+file and restore target must only list cameras still approved in configuration.
+The backup is kyrex_cameras.backup.json. Publishing checks saved content,
+not stream availability. Build camera dashboard remains preview-only.
