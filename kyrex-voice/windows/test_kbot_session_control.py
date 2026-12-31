@@ -207,7 +207,7 @@ class SessionControl(TestCase):
         img.putpixel((10, 10), (30, 50, 70))
         self.client.json.return_value = {'answer': 'click Buy now'}
         with patch.object(ui, 'connection', return_value=nullcontext((self.win, None, None))), \
-             patch.object(ui, 'snapshot', return_value=types.SimpleNamespace(image=img)), \
+             patch.object(ui, 'snapshot', return_value=types.SimpleNamespace(image=img, origin=(0, 0))), \
              patch.object(kbot_review, 'confirm') as confirm:
             result = self.session.desktop('What am I looking at?', self.client, self.stop, lambda: True, Mock())
             self.assertEqual(result, 'From the preview, click Buy now')
@@ -400,7 +400,7 @@ class SessionControl(TestCase):
             with self.assertRaisesRegex(controls.TargetError, 'verify'):
                 run()
             self.assertEqual(send.call_count, 2)
-            self.assertEqual(self.turn.confirm.call_count, 2)
+            self.turn.confirm.assert_not_called()
 
     def test_notepad_equal_length_mismatch(self):
         desktop = plan.desktop.Windows.__new__(plan.desktop.Windows)
@@ -411,3 +411,35 @@ class SessionControl(TestCase):
         for expected in ('Verified', 'could not verify'):
             self.assertIn(expected, desktop.perform(plan.Action('type','X'), target, lambda: True))
         self.assertEqual(desktop.message.call_count, 2)
+
+    def test_settle_waits_for_matching_frames_and_stops_on_motion(self):
+        def frame(color):
+            return types.SimpleNamespace(origin=(0, 0), image=Image.new('RGB', (160,120), color))
+        a, b = frame('red'), frame('blue')
+        with patch.object(self.stop, 'wait', return_value=False), patch.object(
+                ui, 'snapshot', side_effect=[a, b, b, a, b, a, b, a]) as snap:
+            self.assertIs(ui.settled_view(self.win, self.identity, self.turn), b)
+            self.assertEqual(snap.call_count, 3)
+            with self.assertRaisesRegex(controls.TargetError, 'still changing'):
+                ui.settled_view(self.win, self.identity, self.turn)
+
+    def test_direct_notepad_draft_needs_no_second_grant(self):
+        desktop = Mock()
+        desktop.target.return_value = self.identity
+        desktop.perform.return_value = 'Verified in Notepad. Nothing sent.'
+        update = Mock()
+        with patch.object(plan.desktop, 'Windows', return_value=desktop):
+            reply = self.session.desktop('Type in Notepad: hello', self.client, self.stop, lambda: True, update)
+        self.assertIn('Verified', reply)
+        self.assertFalse(any('review' in call.kwargs for call in update.call_args_list))
+
+    def test_routine_navigation_and_sensitive_links(self):
+        item = Mock(CurrentControlType=50000, CurrentIsPassword=False,
+                    CurrentIsOffscreen=False, CurrentIsEnabled=True)
+        for name in ('Next page', 'New tab', 'Show sidebar', 'Maximize'):
+            item.CurrentName = name
+            self.assertTrue(cloud.navigation(self.turn, self.win, self.identity, item), name)
+        item.CurrentControlType = 50005
+        for name in ('Send email', 'Delete', 'Pay now', 'Authorize access', 'Unlock door'):
+            item.CurrentName = name
+            self.assertFalse(cloud.navigation(self.turn, self.win, self.identity, item), name)

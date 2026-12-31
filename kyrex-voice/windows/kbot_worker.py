@@ -66,7 +66,7 @@ class DesktopSession:
             result = kbot_actions.handle(self, text, client, stopped, valid, update)
             if result is not None:
                 return result
-        if action and (action.kind in ('type', 'button', 'close') or client is None):
+        if action and (action.kind in ('button', 'close') or (action.kind == 'type' and getattr(self, 'session_control', False) is not True) or client is None):
             self.last_target = self.feed_context = self.window_context = None
             return desktop_actions.run(action, client, stopped, valid, update)
         return kbot_plan.run(self, text, client, stopped, valid, update, CONTROL_HELP)

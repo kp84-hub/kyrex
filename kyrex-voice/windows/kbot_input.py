@@ -340,7 +340,7 @@ def gesture(action, points, crop, desktop, identity, root, turn, *, target=None)
     if action == 'move':
         glide(desktop, identity, turn, points[0])
         # Remember the hover state, which can differ from the initial rendering.
-        after = ui.snapshot(desktop, identity, turn)
+        after = ui.settled_view(desktop, identity, turn, point=points[0])
         if after.origin != crop.origin or after.image.size != crop.image.size or (root.CurrentName or '') != title:
             raise TargetError('The window moved while pointing. Please point again.')
         if cursor(desktop) != points[0]:
@@ -362,7 +362,7 @@ def gesture(action, points, crop, desktop, identity, root, turn, *, target=None)
     glide(desktop, identity, turn, points[0])
     guard(desktop, identity, turn, points[0])
     idle(desktop)
-    before = ui.snapshot(desktop, identity, turn)
+    before = ui.settled_view(desktop, identity, turn, point=points[0])
     if (before.origin != crop.origin or before.image.size != crop.image.size
             or cursor(desktop) != points[0] or (root.CurrentName or '') != title):
         raise TargetError('The pointer or window changed.')
@@ -470,7 +470,13 @@ def keyboard(step, crop, desktop, identity, root, module, api, turn, search=Fals
         'left', 'right', 'up', 'down', 'control f', 'control l', 'control t',
         'control tab', 'control shift tab', 'control plus', 'control minus', 'control zero'
     } and getattr(turn, 'direct', False) and kbot_cloud.permitted(turn, desktop, identity))
-    if not automatic and not navigation_key:
+    # Only printable, directly dictated text; never approve Enter or submission here.
+    draft = (typing and not search and step.value.isprintable()
+             and getattr(turn, 'session_control', False) is True and turn.direct
+             and not re.search(r'\b(?:password|passcode|pin|otp|card|security|terminal|command|token|payment)\b',
+                               key_id[3], re.I)
+             and kbot_cloud.permitted(turn, desktop, identity))
+    if not automatic and not navigation_key and not draft:
         turn.confirm(prompt + '\nWindow: ' + title[:100] + '\nField: ' + key_id[3][:80],
                      'Type once' if typing else 'Press keys once', marked(crop, []))
         ui.refocus(desktop, identity, turn)
@@ -481,7 +487,7 @@ def keyboard(step, crop, desktop, identity, root, module, api, turn, search=Fals
     idle(desktop)
     if getattr(turn, 'check_scope', None):
         turn.check_scope()
-    if navigation_key and not kbot_cloud.permitted(turn, desktop, identity):
+    if (navigation_key or draft) and not kbot_cloud.permitted(turn, desktop, identity):
         raise TargetError('PC control ended.')
     if automatic and not kbot_cloud.navigation(turn, desktop, identity, same):
         raise TargetError('Search permission ended.')

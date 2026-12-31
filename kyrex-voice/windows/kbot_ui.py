@@ -238,6 +238,32 @@ def marker(box, width, size, boxes, used):
     return best[1]
 
 
+def settled_view(desktop, identity, turn, *, point=None):
+    """Wait locally for two matching observations, without sending extra images."""
+    import kbot_task
+    import kbot_input
+    frame = snapshot(desktop, identity, turn)
+    watch = getattr(turn, 'watch', None)
+    if getattr(turn, 'session_control', False) is not True and not (watch and watch.mode in ('auto', 'groq', 'opencode')):
+        return frame
+    for delay in (.12, .18, .25, .35):
+        if turn.stopped.wait(delay) or not turn.live():
+            raise TargetError('PC control stopped.')
+        ensure(desktop, identity, turn)
+        fresh = snapshot(desktop, identity, turn)
+        if point is not None:
+            if kbot_input.cursor(desktop) != point:
+                raise TargetError('You have the pointer.')
+            stable = (frame.origin == fresh.origin and frame.image.size == fresh.image.size
+                      and kbot_input.fingerprint(frame, point) == kbot_input.fingerprint(fresh, point))
+        else:
+            stable = not kbot_task.scene_changed(frame, fresh)
+        if stable:
+            return fresh
+        frame = fresh
+    raise TargetError('The view is still changing. I stopped before acting.')
+
+
 def scene(crop, choices):
     """Mark the actual Windows controls in place, retaining nearby text and layout."""
     from PIL import ImageDraw, ImageFont
@@ -276,7 +302,7 @@ class NoBoxes(TargetError):
 
 def visual_target(root, api, label, desktop, identity, turn, *, video=False):
     choices = {}
-    crop = snapshot(desktop, identity, turn)
+    crop = settled_view(desktop, identity, turn)
     condition = api.CreatePropertyCondition(30003, 50000)
     for kind in (50005, 50006, 50011, 50019, 50007, 50025, 50002, 50031, 50004, 50003):
         condition = api.CreateOrCondition(condition, api.CreatePropertyCondition(30003, kind))
@@ -693,7 +719,7 @@ def look(question, turn):
         identity = desktop.identity()
         if turn.expected_window and turn.expected_window != identity:
             raise TargetError('The window changed before I could look.')
-        frame = snapshot(desktop, identity, turn).image.copy()
+        frame = settled_view(desktop, identity, turn).image.copy()
         frame.thumbnail((1600, 1100))
         if all(low == high for low, high in frame.getextrema()):
             raise TargetError('Windows returned a blank picture. Bring the app to the front.')

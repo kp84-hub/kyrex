@@ -122,7 +122,10 @@ def run(action, client, stopped, valid, update, factory=None, *, plan=None):
         target = desktop.target(action)
         if expected and target and (target[:3] != expected or desktop.identity() != expected):
             raise Unavailable('The active window changed between steps. I stopped.')
-        if action.kind == 'type':
+        draft = None
+        if action.kind == 'type' and not (
+                getattr(plan, 'session_control', False) is True and plan.direct
+                and action.value.isprintable()):
             draft = Draft(action.value, '', stopped, valid)
             update('Review the window for Notepad dictation.', review=draft)
             while draft.active() and not draft.done.wait(.1):
@@ -134,7 +137,7 @@ def run(action, client, stopped, valid, update, factory=None, *, plan=None):
         if not live():
             return None
         client.json('heartbeat')
-        if not live() or (action.kind == 'type' and not draft.active()):
+        if not live() or (draft is not None and not draft.active()):
             return 'Desktop action cancelled.'
         if target != desktop.target(action) or (expected and target and desktop.identity() != expected):
             return 'The target changed. I cancelled the action.'
