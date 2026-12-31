@@ -179,3 +179,38 @@ console.log('Continuous wake, silence, same-lease audio resume, switched device 
   client.queueResults('voice', [], [{ ...task, status: 'running' }]);
   assert.equal(client.results.length, 0);
 }
+
+// A failed voice stream can follow a committed action. Read only its exact reply.
+for (const outcome of ['saved', 'missing', 'stopped']) {
+  let id, posts = 0, reads = 0, spoken = '';
+  const probe = new VoiceClient({ microphone, fetcher: async (url, options) => {
+    if (url.endsWith('/chat')) {
+      posts++;
+      id = JSON.parse(options.body).request_id;
+      return new Response('data: {"type":"error"}\n\n');
+    }
+    if (url === '/api/conversations/voice-alice') {
+      reads++;
+      assert.equal(options.method, 'GET');
+      if (outcome === 'stopped') await probe.stop();
+      const row = { role: 'assistant', id: 'turn-' + id + '-assistant', content: 'Lights off.' };
+      return response({ conversation_id: session.conversation_id, messages: [
+        { ...row, id: 'older', content: 'Wrong reply.' }, { ...row, streaming: outcome === 'missing' },
+      ] });
+    }
+    return fetcher(url, options);
+  } });
+  probe.loadWake = async () => { probe.worker = { postMessage() {}, terminate() {} }; };
+  probe.playSpeech = async text => { spoken = text; };
+  await probe.start(true);
+  probe.capture();
+  samples(new Float32Array(3200).fill(.1));
+  await probe.visibilityChanged(true);
+  await probe.visibilityChanged(false);
+  await probe.finishCapture();
+  assert.equal(posts, 1);
+  assert.equal(reads, 1);
+  assert.equal(spoken, outcome === 'saved' ? 'Lights off.' : '');
+  assert.equal(probe.phase, { missing: 'listening', stopped: 'stopped', saved: 'followup_wait' }[outcome]);
+  await probe.stop();
+}

@@ -5,6 +5,8 @@ import { spokenText, speechChunks } from './voiceText.js';
 import { VoiceScreenLock } from './voiceScreenLock.js';
 export { spokenText, speechChunks } from './voiceText.js';
 
+class UnconfirmedTurn extends Error {}
+
 export async function voiceReply(response, onApproval = () => {}, onProgress = () => {}, onDelegation = () => {}) {
   const reader = response.body.getReader(), decoder = new TextDecoder();
   let buffer = '', reply = null;
@@ -26,7 +28,7 @@ export async function voiceReply(response, onApproval = () => {}, onProgress = (
           void reader.cancel().catch(() => {});
           return spokenText(event.content, event.voice_approval === true);
         }
-        if (event.type === 'error') throw new Error('The request may be saved in voice chat. Open it before repeating the command.');
+        if (event.type === 'error') throw new UnconfirmedTurn('No confirmed reply. Check voice chat before repeating the command.');
         if (event.type === 'cancelled') throw new Error('The voice request was interrupted. Check its status in voice chat.');
         if (event.type === 'approval_request') reply = 'This needs your approval. Open your voice chat in Kyrex to review it.';
         if (event.type === 'progress' && typeof event.payload?.stage === 'string' && event.payload.stage.trim()) {
@@ -38,7 +40,7 @@ export async function voiceReply(response, onApproval = () => {}, onProgress = (
       if (buffer.length > 65536) throw new Error('Voice received an unreadable response. Check Chat.');
       if (done) break;
     }
-    if (!reply) throw new Error('The connection ended. Check your voice chat before repeating the command.');
+    if (!reply) throw new UnconfirmedTurn('The connection ended. Check your voice chat before repeating the command.');
     return reply;
   } finally { reader.releaseLock(); }
 }
@@ -138,7 +140,7 @@ export class VoiceClient {
   }
   async start(wake = false, takeover = false) {
     await this.stop();
-    const token = ++this.generation; this.abort = new AbortController(); this.wake = wake; this.state('starting');
+    const token = ++this.generation; this.abort = new AbortController(); this.wake = wake; this.state('starting', { error: null });
     try {
       const session = await (await this.request('session', { method: 'GET' })).json();
       if (token !== this.generation) return;
@@ -320,7 +322,7 @@ export class VoiceClient {
   capture() {
     if (!['starting', 'listening'].includes(this.phase)) return;
     this.worker?.postMessage({ type: 'pause' }); this.pending = new Float32Array(); this.recording = new CommandCapture();
-    this.state('recording'); this.mic.tone();
+    this.state('recording', { error: null }); this.mic.tone();
   }
   afterReply(approval = false) {
     this.waitingApproval = approval;
@@ -387,6 +389,34 @@ export class VoiceClient {
             commentary: true, onStart: () => { update.playing = true; },
           }).catch(() => {}).finally(() => { if (commentary === update) commentary = null; });
         }, id => { if (active()) this.voiceTasks.add(id); });
+      } catch (error) {
+        if (!active()) return;
+        if (!(error instanceof UnconfirmedTurn || error instanceof TypeError || error.name === 'TimeoutError')) throw error;
+        commentary?.controller.abort();
+        commentary = null;
+        this.state('working', { progress: 'Checking saved reply…' });
+        // Only reconcile the original turn. Never re-submit an uncertain write.
+        try {
+          const response = await this.fetcher('/api/conversations/' + encodeURIComponent(this.cid), {
+            method: 'GET', cache: 'no-store', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+          });
+          const saved = response.ok && await response.json();
+          const row = saved.conversation_id === this.cid && saved.messages?.find(m =>
+            m.id === 'turn-' + requestId + '-assistant' && m.role === 'assistant');
+          if (row && !row.error && !row.cancelled && !row.streaming && !row.connection_interrupted &&
+              !row.approval && !row.workout_pending && (!row.status || ['complete', 'done'].includes(row.status)) &&
+              typeof row.content === 'string' && row.content.trim()) reply = spokenText(row.content);
+        } catch { /* Keep the outcome unknown if the read also failed. */ }
+        if (!active()) return;
+        if (!reply) {
+          this.onResult(this.cid);
+          const message = 'No confirmed reply. Check voice chat before repeating the command.';
+          if (!this.wake || !this.lease) throw new Error(message);
+          this.waitingApproval = false;
+          this.armWake();
+          this.state('listening', { progress: '', error: message });
+          return;
+        }
       } finally {
         // Speech for a stale update cannot delay a ready answer. If it is
         // already playing, finish that sentence while preparing final audio.
@@ -461,7 +491,13 @@ export class VoiceClient {
     if (!active()) return;
     this.player = null; this.playbackDone = null;
   }
-  async fail(error) { const message = error?.name === 'NotAllowedError' ? 'Allow microphone access in your browser, then try again.' : error.message; await this.stop(); this.state('stopped', { error: message }); }
+  async fail(error) {
+    const message = error?.name === 'NotAllowedError' ? 'Allow microphone access in your browser, then try again.' : error.message;
+    const stopped = this.stop();
+    const token = this.generation;
+    await stopped;
+    if (this.generation === token) this.state('stopped', { error: message });
+  }
   async stop() {
     this.clearResults();
     this.seenResults.clear();
