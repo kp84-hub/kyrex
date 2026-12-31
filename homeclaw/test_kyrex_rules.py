@@ -38,7 +38,7 @@ class TestRules(unittest.IsolatedAsyncioTestCase):
         hass.states.async_all.side_effect = lambda domain: self.live
         hass.services.async_call = reload
         hass.async_add_executor_job = job
-        await async_setup(hass, {'kyrex_rules': {'entities': ['light.porch'], 'user_id': 'owner'}})
+        await async_setup(hass, {'kyrex_rules': {'entities': ['light.porch'], 'sources': ['binary_sensor.motion'], 'user_id': 'owner'}})
         self.handle = hass.services.async_register.call_args.args[2]
 
     def rows(self):
@@ -88,3 +88,37 @@ class TestRules(unittest.IsolatedAsyncioTestCase):
         rows[0]['actions'].append({'action': 'lock.unlock'})
         with self.assertRaises(ValueError):
             validate(rows, names)
+
+    def test_camera_with_conditions(self):
+        names = {'light.porch': 'Porch', 'binary_sensor.porch_motion': 'Porch camera',
+                 'person.keith': 'Keith', 'weather.home': 'Weather'}
+        rows = propose('turn on porch when porch camera detects motion and keith is home '
+                       'and after dark and weather is raining', [], names)
+        self.assertEqual(rows[0]['triggers'][0]['entity_id'], 'binary_sensor.porch_motion')
+        self.assertEqual([c['state'] for c in rows[0]['conditions']], ['home', 'below_horizon', 'rainy'])
+        with self.assertRaises(ValueError):
+            validate(rows, {'light.porch'})
+        rows[0]['conditions'][0]['state'] = 'not_home'
+        with self.assertRaises(ValueError):
+            validate(rows, names)
+
+    def test_event_boundaries(self):
+        names = {'light.porch': 'Porch', 'person.keith': 'Keith', 'weather.home': 'Weather'}
+        for cmd in ('turn on keith when weather is rainy', 'turn on porch when keith is rainy',
+                    'turn on porch when weather is raining and weather is sunny',
+                    'turn off porch when unknown detects motion', 'turn on porch when after sunset'):
+            with self.assertRaises(ValueError):
+                propose(cmd, [], names)
+        rows = propose('turn on porch when keith arrives home and after sunset', [], names)
+        self.assertEqual(rows[0]['triggers'][0]['to'], 'home')
+        rows = propose('turn off porch when weather is sunny', rows, names)
+        self.assertEqual(rows[1]['triggers'][0]['to'], 'sunny')
+        with self.assertRaises(ValueError):
+            propose('turn on porch when weather is sunny', rows, names)
+
+    async def test_event_approval(self):
+        preview = await self.send('create home automation turn on porch when binary_sensor.motion turns on and after dark')
+        self.assertIn('binary_sensor.motion changes to on', preview)
+        self.assertFalse(self.rows())
+        self.assertIn('Verified', await self.send(preview.split('exactly: ')[1]))
+        self.assertEqual(self.rows()[0]['conditions'][0]['entity_id'], 'sun.sun')
