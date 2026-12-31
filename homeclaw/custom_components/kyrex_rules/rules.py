@@ -115,6 +115,17 @@ def timed(row, minutes):
             'actions': [first, {'delay': {'minutes': minutes}}, off]}
 
 
+VACATION = 'input_boolean.kyrex_vacation'
+
+
+def vacation(row, allowed):
+    if VACATION not in allowed or row['triggers'][0]['trigger'] == 'state':
+        raise ValueError
+    alias = row['alias'] + ' only in vacation mode'
+    return {**row, 'alias': alias, 'id': 'kyrex_' + digest(alias)[:16],
+            'conditions': [{'condition': 'state', 'entity_id': VACATION, 'state': 'on'}]}
+
+
 def validate(rows, allowed):
     if not isinstance(rows, list) or len(rows) > 64:
         raise ValueError
@@ -131,6 +142,8 @@ def validate(rows, allowed):
             expected = rule(entity, action, when)
         if len(row['actions']) > 1:
             expected = timed(expected, row['actions'][1].get('delay', {}).get('minutes'))
+        if trigger['trigger'] != 'state' and 'conditions' in row:
+            expected = vacation(expected, allowed)
         if entity not in allowed or row != expected or (entity, when) in seen:
             raise ValueError
         seen.add((entity, when))
@@ -138,6 +151,11 @@ def validate(rows, allowed):
 
 
 def propose(text, rows, names):
+    if text.startswith('in vacation mode '):
+        proposed = propose(text.removeprefix('in vacation mode '), rows, names)
+        if any('conditions' in r for r in proposed[len(rows):]):
+            raise ValueError
+        return validate(rows + [vacation(r, names) for r in proposed[len(rows):]], names)
     duration = re.search(r' (?:for |(?:and |then |and then )?turn (?:it |them )?off after )'
                          r'([1-9][0-9]{0,2}) minutes?(?=$| when | at )', text)
     if duration:
