@@ -362,6 +362,9 @@ def rule_request(owner, text):
             or not isinstance(text, str) or len(text) > 300):
         return None
     command = text.lower().strip().rstrip('.')
+    if re.fullmatch(r'(?:audit home automations|publish camera dashboard|undo camera dashboard'
+                    r'|repair home automation [0-9a-f]{8} using (?:light|switch)\.[a-z0-9_]+)', command):
+        return command
     if re.fullmatch(r'why did (?:light|switch)\.[a-z0-9_]{1,120} change[?]?', command):
         return command.rstrip('?')
     if re.fullmatch(r'(?:discover my home(?: [1-9][0-9]{0,2})?|review my home|suggest home automations'
