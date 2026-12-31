@@ -49,7 +49,9 @@ def execute(step, turn):
             pass
     site = step.app or 'google'
     prompt = 'I couldn’t find a visible link. ' if step.kind == 'navigate' else ''
-    turn.confirm(prompt + f'Search {site.title()} for “{step.value}”? This sends those words to '
+    if (step.kind != 'search' or getattr(turn, 'session_control', False) is not True
+            or not turn.direct or re.search(r'\b(?:password|passcode|secret|token|pin|otp)\b', step.value, re.I)):
+        turn.confirm(prompt + f'Search {site.title()} for “{step.value}”? This sends those words to '
                  f'{site.title()} and opens results in your browser. Cancel if I misheard.',
                  'Search once')
     url = SEARCH[site] + quote_plus(step.value)
