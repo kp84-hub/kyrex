@@ -362,6 +362,12 @@ def rule_request(owner, text):
             or not isinstance(text, str) or len(text) > 300):
         return None
     command = text.lower().strip().rstrip('.')
+    if re.fullmatch(r'why did (?:light|switch)\.[a-z0-9_]{1,120} change[?]?', command):
+        return command.rstrip('?')
+    if re.fullmatch(r'(?:discover my home(?: [1-9][0-9]{0,2})?|review my home|suggest home automations'
+                    r'|delete home automation [a-f0-9]{8}|edit home automation [a-f0-9]{8} to [a-z0-9_. :\-]+'
+                    r'|build camera dashboard|explain home automation [a-f0-9]{8})', command):
+        return command
     if re.fullmatch(r'(?:check|diagnose|troubleshoot) (?:my )?home automations[?]?', command):
         return 'check home automations'
     if re.fullmatch(r'make (?:the|that) timer [1-9][0-9]{0,2} minutes?', command):
