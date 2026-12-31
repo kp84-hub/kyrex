@@ -12,7 +12,8 @@ with patch.dict(sys.modules, {k: MagicMock() for k in (
         'homeassistant.helpers')}):
     sys.modules['homeassistant.exceptions'].HomeAssistantError = PermissionError
     from custom_components.kyrex_rules import async_setup
-    from custom_components.kyrex_rules.rules import propose, validate
+    from custom_components.kyrex_rules.rules import propose, validate, VACATION
+    from custom_components.kyrex_rules.insights import inventory, observe, review, suggestions
 
 
 class TestRules(unittest.IsolatedAsyncioTestCase):
@@ -31,7 +32,7 @@ class TestRules(unittest.IsolatedAsyncioTestCase):
             self.live = [] if self.fail else [
                 NS(attributes={'id': r['id']}, state='on') for r in self.rows()]
 
-        hass = MagicMock()
+        hass = self.hass = MagicMock()
         hass.config.path.return_value = self.path
         hass.config.time_zone = 'America/New_York'
         hass.states.get.return_value = NS(name='Porch', state='off')
@@ -159,3 +160,88 @@ class TestRules(unittest.IsolatedAsyncioTestCase):
                      'turn on porch at noon for 5 minutes for 6 minutes'):
             with self.assertRaises(ValueError):
                 propose(text, [], {'light.porch': 'Porch'})
+
+    async def test_edit_delete_and_undo(self):
+        await self.send(await self.draft())
+        old = self.rows()
+        key = old[0]['id'][-8:]
+        self.assertIn(key, await self.send('list home automations'))
+        self.assertIn('sunset', await self.send('explain home automation ' + key))
+        preview = await self.send(f'edit home automation {key} to turn on porch at 7 pm')
+        self.assertIn('Remove', preview)
+        self.assertEqual(self.rows(), old)
+        await self.send(preview.split('exactly: ')[1])
+        updated = self.rows()
+        self.assertEqual(updated[-1]['triggers'][0]['at'], '19:00:00')
+        bad = await self.send(f'delete home automation {key}')
+        self.assertNotIn('exactly:', bad)
+        deletion = await self.send('delete home automation ' + updated[-1]['id'][-8:])
+        self.assertEqual(self.rows(), updated)
+        await self.send(deletion.split('exactly: ')[1])
+        self.assertEqual(len(self.rows()), 1)
+        undo = await self.send('undo last automation')
+        await self.send(undo.split('exactly: ')[1])
+        self.assertEqual(self.rows(), updated)
+
+    async def test_opt_in(self):
+        for cmd in ('discover my home', 'build camera dashboard', 'suggest home automations'):
+            self.assertNotIn('exactly:', await self.send(cmd))
+        self.assertFalse(self.rows())
+
+    def test_discovery(self):
+        states = [NS(entity_id=f'sensor.test_{i}', state='private', attributes={'url': 'secret'})
+                  for i in range(45)]
+        page = inventory(states, True, 1)
+        self.assertNotIn('private', page)
+        self.assertNotIn('secret', page)
+        self.assertIn('discover my home 2', page)
+        self.assertNotIn('Next:', inventory(states, True, 2))
+
+    def test_suggestions(self):
+        from datetime import date, timedelta
+        start = date(2026, 1, 1)
+        history = {}
+        for i in [0, 0, 1, 2]:
+            self.assertEqual(observe(history, 'light.porch', 'on', start + timedelta(days=i), 18), i == 2)
+        now = start + timedelta(days=2)
+        names = {'light.porch': 'Porch'}
+        self.assertFalse(suggestions(history, now, {}, []))
+        suggestion, = suggestions(history, now, names, [])
+        rows = propose(suggestion.split('create home automation ')[1], [], names)
+        self.assertFalse(suggestions(history, now, names, rows))
+        self.assertFalse(suggestions(history, start + timedelta(days=7), names, []))
+
+    def test_conflicts(self):
+        names = {'light.porch': 'Porch'}
+        rows = propose('turn on porch at 23:50 for 15 minutes', [], names)
+        rows = propose('turn on porch at 00:05', rows, names)
+        self.assertIn('Overlapping', review(rows, [], None)[0])
+
+    def test_vacation(self):
+        names = {'light.porch': 'Porch', VACATION: 'Vacation'}
+        rows = propose('in vacation mode turn on porch at sunset for 45 minutes', [], names)
+        self.assertEqual(rows[0]['conditions'][0]['entity_id'], VACATION)
+        with self.assertRaises(ValueError):
+            validate(rows, ['light.porch'])
+        rows[0]['conditions'][0]['state'] = 'off'
+        with self.assertRaises(ValueError):
+            validate(rows, names)
+
+    async def test_busy_reload(self):
+        code = await self.draft()
+        self.live.append(NS(attributes={'current': 1}))
+        self.assertIn('running', await self.send(code))
+        self.assertFalse(self.rows())
+
+    async def test_context_scope(self):
+        await self.send(await self.draft())
+        self.hass.states.get.return_value = NS(state='on', last_changed='today', name='Porch',
+                                                context=NS(id='event', parent_id=None))
+        for automation in self.live:
+            automation.context = NS(id='event')
+            automation.entity_id = 'automation.porch'
+        self.live.append(NS(attributes={}, context=NS(id='event'), entity_id='automation.private'))
+        report = await self.send('why did light.porch change')
+        self.assertIn('automation.porch', report)
+        self.assertNotIn('private', report)
+        self.assertNotIn('event', await self.send('why did light.private change'))
