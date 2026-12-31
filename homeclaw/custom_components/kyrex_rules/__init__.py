@@ -6,17 +6,23 @@ from pathlib import Path
 import secrets
 import tempfile
 import time
+from datetime import datetime, timezone
 
 import voluptuous as vol
 from homeassistant.core import SupportsResponse
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 
-from .rules import ENTITY, SOURCE, digest, event_rule, propose, rule, timed, validate
+from .insights import edit, inventory, observe, review, suggestions
+from .rules import ENTITY, SOURCE, VACATION, digest, event_rule, propose, rule, timed, validate
 
 DOMAIN = 'kyrex_rules'
 CONFIG_SCHEMA = vol.Schema({vol.Required(DOMAIN): {
     vol.Required('user_id'): cv.string,
+    vol.Optional('vacation', default=False): cv.boolean,
+    vol.Optional('inventory', default=False): cv.boolean,
+    vol.Optional('learn', default=False): cv.boolean,
+    vol.Optional('cameras', default=list): [vol.Match(r'^camera\.[a-z0-9_]{1,120}$')],
     vol.Optional('monitor', default=list): [vol.Match(r'^automation\.[a-z0-9_]{1,120}$')],
     vol.Optional('sources', default=list): [vol.Match(SOURCE.pattern + '$')],
     vol.Required('entities'): [vol.Match(ENTITY.pattern + '$')],
@@ -47,11 +53,38 @@ def replace(path, backup, expected, rows, allowed):
 async def async_setup(hass, config):
     cfg = config[DOMAIN]
     allowed = cfg['entities'] + cfg.get('sources', [])
+    if cfg.get('vacation'):
+        allowed.append(VACATION)
     path = Path(hass.config.path('kyrex_rules.yaml'))
     backup = path.with_suffix('.backup.json')
     jobs = hass.async_add_executor_job
     lock = asyncio.Lock()
     pending = {}
+
+    history = {}
+    if cfg.get('learn'):
+        from homeassistant.helpers.event import async_track_state_change_event
+        from homeassistant.helpers.storage import Store
+        from homeassistant.util import dt
+
+        storage = Store(hass, 1, 'kyrex_rules.routines')
+        history = await storage.async_load() or {}
+
+        async def track(event):
+            before = event.data.get('old_state')
+            after = event.data.get('new_state')
+            if not before or not after or {before.state, after.state} != {'on', 'off'}:
+                return
+            now = dt.now()
+            notify = observe(history, after.entity_id, after.state, now.date(), now.hour)
+            storage.async_delay_save(lambda: history, 30)
+            if notify:
+                await hass.services.async_call('persistent_notification', 'create', {
+                    'notification_id': 'kyrex_routines', 'title': 'Kyrex home routines',
+                    'message': 'A repeated switch pattern was detected. Ask Kyrex to suggest home automations.'})
+
+        if cfg['entities']:
+            async_track_state_change_event(hass, cfg['entities'], track)
 
     def states():
         return {s.attributes.get('id'): s for s in hass.states.async_all('automation')}
@@ -97,11 +130,53 @@ async def async_setup(hass, config):
             state = hass.states.get(key)
             if state and state.state not in ('unknown', 'unavailable'):
                 names[key] = state.name
+        if cmd.startswith('discover my home') and not cfg.get('inventory'):
+            return 'Full inventory is off. Use list home automations for approved devices.'
+        if cmd.startswith('discover my home'):
+            page = int(cmd.split()[3]) if len(cmd.split()) == 4 else 1
+            return inventory(hass.states.async_all(), True, page)
+        if cmd == 'build camera dashboard':
+            cameras = cfg.get('cameras', [])
+            if not cameras:
+                return 'Configure cameras in kyrex_rules first.'
+            cards = [{'type': 'picture-entity', 'entity': key, 'show_state': False} for key in cameras]
+            view = {'title': 'Cameras', 'path': 'cameras', 'cards': cards}
+            return 'Dashboard draft for a new manual dashboard. Review access before using.\n' + json.dumps({'views': [view]}, indent=2)
         old = await jobs(read, path, allowed)
         active = states()
+        if cmd == 'suggest home automations':
+            if not cfg.get('learn'):
+                return 'Routine learning is off. Enable learn in kyrex_rules to collect local patterns.'
+            return '\n'.join(suggestions(history, dt.now().date(), cfg['entities'], old)[:20]) or 'No new three-day patterns yet.'
+        if cmd.startswith('why did '):
+            key = cmd.split()[2]
+            if key not in cfg['entities']:
+                return 'Choose an approved light or switch entity ID.'
+            state = hass.states.get(key)
+            if not state:
+                return 'Device is missing.'
+            lines = [f'{key} last changed at {state.last_changed} and is now {state.state}.']
+            for automation in hass.states.async_all('automation'):
+                if (automation.entity_id not in cfg.get('monitor', []) and
+                        automation.attributes.get('id') not in {r['id'] for r in old}):
+                    continue
+                if automation.context.id and automation.context.id in (state.context.id, state.context.parent_id):
+                    lines.append('Matching Home Assistant context: ' + automation.entity_id + '. Check its trace.')
+            if len(lines) == 1:
+                lines.append('No current automation context matched. Check the device activity log for earlier changes.')
+            return '\n'.join(lines)
+        if cmd == 'review my home':
+            issues = review(old, [hass.states.get(k) for k in allowed], datetime.now(timezone.utc))
+            missing = [key + ' is missing.' for key in allowed if hass.states.get(key) is None]
+            if missing and issues[0].startswith('No fixed'):
+                return '\n'.join(missing[:40])
+            return '\n'.join((missing + issues)[:40])
+        if cmd.startswith('explain home automation '):
+            row, = [r for r in old if r['id'][-8:] == cmd.split()[-1]]
+            return diagnose(row['alias'], active.get(row['id']), row) + '\n' + json.dumps(row, indent=2)
         if cmd in ('list home automations', 'check home automations'):
             lines = ['Available devices: ' + (', '.join(names) or 'none')]
-            lines.extend(diagnose(row['alias'], active.get(row['id']), row) for row in old)
+            lines.extend(diagnose(row['id'][-8:] + ' ' + row['alias'], active.get(row['id']), row) for row in old)
             lines.extend(diagnose(key, hass.states.get(key)) for key in cfg.get('monitor', []))
             if len(lines) == 1:
                 lines.append('No monitored automations.')
@@ -114,21 +189,22 @@ async def async_setup(hass, config):
             if not draft or draft[0] != cmd or draft[1] < time.monotonic() or draft[2] != version:
                 return 'Approval expired or changed. Request a fresh preview.'
             pending.pop(scope)
+            if any(s.attributes.get('current', 0) for s in hass.states.async_all('automation')):
+                return 'An automation is running. Wait until it finishes and request a new preview.'
             rows = draft[3]
             changed = rows != old
             if changed:
-                await jobs(replace, path, backup, old, rows, names)
+                await jobs(replace, path, backup, old, rows, allowed)
             try:
                 await reload_rules(rows, {r['id'] for r in old} - {r['id'] for r in rows})
             except Exception:
                 if changed:
-                    await jobs(replace, path, None, rows, old, names)
+                    await jobs(replace, path, None, rows, old, allowed)
                     await hass.services.async_call('automation', 'reload', {}, blocking=True)
                 return 'Reload verification failed. Previous file retained. Check Home Assistant before retrying.'
             return 'Verified Kyrex schedules in Home Assistant. Run check home automations for details.'
 
         previous = pending.pop(scope, None)
-        validate(old, names)
         if cmd.startswith(('make the timer ', 'make that timer ')):
             if (not previous or previous[1] < time.monotonic() or previous[2] != version
                     or not previous[4]):
@@ -137,13 +213,16 @@ async def async_setup(hass, config):
             original = previous[4]
         else:
             original = None
-        if cmd == 'undo last automation':
+        if cmd.startswith(('edit home automation ', 'delete home automation ')):
+            rows = edit(cmd, old, names)
+        elif cmd == 'undo last automation':
             rows = await jobs(read, backup, names)
         elif cmd == 'repair home automations':
             rows = old
         elif cmd.startswith('create home automation '):
             rows = propose(cmd.removeprefix('create home automation '), old, names)
-            if len(rows) == len(old) + 1 and rows[-1]['actions'][0]['action'].endswith('.turn_on'):
+            if (len(rows) == len(old) + 1 and rows[-1]['actions'][0]['action'].endswith('.turn_on')
+                    and not cmd.startswith('create home automation in vacation mode ')):
                 original = rows[-1]
                 if len(original['actions']) > 1:
                     # Rebuild the untimed rule from its validated fields.
@@ -155,10 +234,12 @@ async def async_setup(hass, config):
                         original = rule(target, 'on', trigger.get('event') or trigger['at'][:-3])
         elif original is None:
             raise ValueError
+        validate(rows, names)
         approval = 'approve automation ' + secrets.token_hex(6)
         pending[scope] = (approval, time.monotonic() + 300, version, rows, original)
         return '\n'.join([f'Proposed automations ({hass.config.time_zone})'] +
                          [r['alias'] for r in rows] +
+                         [msg for msg in review(rows, [], datetime.now(timezone.utc)) if msg.startswith('Overlapping')] +
                          ['Remove ' + r['alias'] for r in old if r not in rows] +
                          ['Reload stops running automations. Reload or restart can cancel pending shutoffs and leave devices on.',
                           'To apply within five minutes reply exactly: ' + approval])
