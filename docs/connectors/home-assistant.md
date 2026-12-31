@@ -142,3 +142,58 @@ connection.
 [Home Assistant REST API](https://developers.home-assistant.io/docs/api/rest/)
  · [Tailscale Docker settings](https://tailscale.com/docs/features/containers/docker/docker-params)
  · [Railway private networking](https://docs.railway.com/networking/private-networking)
+
+## Optional Kyrex schedules on HomeClaw
+
+This requires the existing private switch connector and a recent Home Assistant
+with plural automation YAML keys and service responses. Leave the cloud flag
+unset until local setup succeeds. Back up /config first. Use a dedicated HA
+user whose token is held only by Kyrex. Anyone with that token can invoke
+the local service directly and approve changes. Only allow individual lights
+and low-risk outlets. Exclude groups, heaters, motors, door relays and any
+device linked to sensitive actions through other automations.
+
+From this repository on the Docker host, adjust the container name if needed.
+
+```sh
+docker exec homeassistant mkdir -p /config/custom_components
+docker cp homeclaw/custom_components/kyrex_rules homeassistant:/config/custom_components/
+docker exec homeassistant sh -c 'cd /config && test ! -e kyrex_rules.yaml && echo "[]" > kyrex_rules.yaml'
+```
+
+Add these top-level entries to /config/configuration.yaml. Keep existing
+automation includes. Replace the example values with the dedicated token
+owner's HA user ID and your own approved entity IDs.
+
+```yaml
+automation kyrex: !include kyrex_rules.yaml
+kyrex_rules:
+  user_id: "REPLACE_WITH_HA_USER_ID"
+  entities:
+    - light.porch
+```
+
+Check configuration in Developer Tools, then restart Home Assistant.
+Verify kyrex_rules.manage appears in Actions. Set
+`KYREX_HOME_ASSISTANT_AUTOMATIONS=1` on both Chat and the worker in
+control mode and redeploy. Existing owner and Bot checks apply, including
+policy restrictions on home:read, home:switch and home:automation.
+
+In the connected Overwatcher Chat, try these messages in order.
+
+1. List home automations
+2. Create home automation turn on the porch at sunset and off at midnight
+3. Review the complete proposed daily schedule in Home Assistant local time.
+   Reply with the exact approval phrase in the same conversation within five
+   minutes. **Reload stops all currently running HA automations.** Choose a quiet time.
+4. Check home automations
+
+Only Kyrex-managed schedules appear. Verify actual behavior in HA traces.
+Use "Undo last automation" to preview the previous file or "Repair home
+automations" to preview a reload of the current file. Both require approval.
+Repair cannot fix malformed files or resolve conflicts with outside rules.
+The integration owns kyrex_rules.yaml (JSON formatted YAML) and one
+kyrex_rules.backup.json. Avoid concurrent manual edits. After timeouts or
+failed verification inspect both files and active automations before retrying.
+Removing the cloud flag stops authoring. Saved schedules continue locally
+until disabled in HA or removed from configuration and reloaded.
