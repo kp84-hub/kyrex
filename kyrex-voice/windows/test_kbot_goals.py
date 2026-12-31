@@ -433,7 +433,11 @@ def test_unknown_layout_reobserves_before_dispatch(env, monkeypatch, moving):
     win.process.return_value = 'sample.exe'
     point = {'action':'point','x':400,'y':600}
     smart_task(env, monkeypatch, point, point, point)
-    frames = iter(['red','blue','green','red' if moving else 'green','blue','red'])
+    # Two stable observations per proposal, then a separate hit check.
+    # Movement during model latency must invalidate even a settled preview.
+    frames = iter(['red','red','blue',
+                   'green','green','red' if moving else 'green',
+                   'blue','blue','red'])
     monkeypatch.setattr(ui, 'snapshot', lambda *_: frame(next(frames)))
     gesture = Mock()
     monkeypatch.setattr(controls, 'gesture', gesture)
@@ -622,3 +626,4 @@ def test_open_created_folder_once(env, monkeypatch, tmp_path):
     assert 'Explorer' in say('Now open it')
     assert env[0].created_folder is None
     start.assert_called_once_with(str(tmp_path/'Plans'))
+
