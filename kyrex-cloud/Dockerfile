@@ -23,7 +23,7 @@ RUN npm run build
 FROM python:3.11-slim AS developer-runtime
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    git ca-certificates tzdata bubblewrap tini chromium fonts-liberation build-essential pkg-config \
+    git ca-certificates ffmpeg tzdata bubblewrap tini chromium fonts-liberation build-essential pkg-config \
     && rm -rf /var/lib/apt/lists/*
 
 # Developer Bot runs in this final image, not in the frontend build stage.
