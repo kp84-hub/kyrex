@@ -309,3 +309,49 @@ lamp transitions and inspect the trace. Preview undo and confirm the test
 rule disappears after approval. Check unrelated automations before enabling
 additional devices. For local simulated tests run
 `cd homeclaw && python3 -m unittest test_kyrex_rules`.
+
+### Engineering tools
+
+**Audit home automations** checks managed rules and the UI automations
+listed in monitor. It maps runtime IDs to /config/automations.yaml locally.
+It reports missing literal entity references and possible simultaneous clock
+actions. **Why did light.porch change?** also lists static candidate callers.
+Conditions, templates, scripts, device targets and complex branches can cause
+false positives or omissions. Confirm using traces. Files over 1 MiB, YAML
+aliases, custom tags and symlinks are skipped. External rules stay read-only.
+
+For a replaced device, keep its old ID in entities, add the approved
+replacement, restart and list rules. **Repair home automation 12ab34cd
+using light.new_porch** previews a managed rule with its original triggers,
+conditions and timer. Use a real short ID. Review, approve and verify the
+replacement before removing the old ID. All remaining targets must be
+available. Keep the old configuration if you need to undo.
+
+For optional dashboard publishing, create a new /config/kyrex_cameras.yaml
+with exactly this initial content. Never point it at an existing dashboard.
+
+```json
+{"views":[{"title":"Cameras","path":"cameras","cards":[]}]}
+```
+
+Set dashboard to true inside kyrex_rules alongside the approved cameras.
+Merge the following under the existing lovelace mapping in configuration.yaml,
+preserving other dashboards. Check configuration and restart.
+
+```yaml
+lovelace:
+  dashboards:
+    kyrex-cameras:
+      mode: yaml
+      title: Kyrex Cameras
+      show_in_sidebar: true
+      require_admin: true
+      filename: kyrex_cameras.yaml
+```
+
+**Publish camera dashboard** previews the entire dedicated dashboard.
+Review the cameras and approve using the exact code. Refresh and check the
+cards. **Undo camera dashboard** previews the previous file. The current
+file and restore target must only list cameras still approved in configuration.
+The backup is kyrex_cameras.backup.json. Publishing checks saved content,
+not stream availability. Build camera dashboard remains preview-only.
