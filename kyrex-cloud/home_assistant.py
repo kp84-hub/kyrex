@@ -47,11 +47,13 @@ class Connection:
     read_only: bool = False
     discovery: bool = False
     tv_entity: str = ""
+    light_rooms: str = ""
 
     @property
     def revision(self):
         data = json.dumps([self.owner, self.bot_id, self.label, self.entity, self.base, self.proxy,
-                           hashlib.sha256(self.token.encode()).hexdigest(), self.read_only, self.discovery, self.tv_entity])
+                           hashlib.sha256(self.token.encode()).hexdigest(), self.read_only, self.discovery, self.tv_entity] +
+                          ([self.light_rooms] if self.light_rooms else []))
         return hashlib.sha256(data.encode()).hexdigest()
 
 
@@ -94,7 +96,8 @@ def _connection(owner):
     if tv and not re.fullmatch(r'media_player\.[a-z0-9_]{1,160}', tv):
         raise HomeAssistantError('Check the Home Assistant TV entity ID in Railway.')
     return Connection(owner, bot_id, label, entity, base.rstrip('/'), proxy.rstrip('/'), token, mode == 'read_only',
-                      os.environ.get(ENV_PREFIX + 'DISCOVERY') == '1', tv)
+                      os.environ.get(ENV_PREFIX + 'DISCOVERY') == '1', tv,
+                      os.environ.get(ENV_PREFIX + 'LIGHT_ROOMS', '').strip())
 
 
 def requested(text, label):
@@ -235,7 +238,39 @@ def _inventory(session, connection, include_areas=True):
         raise HomeAssistantError('Home Assistant returned an invalid inventory response. Check the server address.') from None
 
 
+def _mapped_lights(session, connection, request):
+    """Only explicitly mapped plural light requests use states-only routing."""
+    raw = getattr(connection, 'light_rooms', '')
+    group = hd._group(request[2])
+    if not raw or not group or group[0] != 'light' or not group[1]:
+        return None
+    try:
+        rooms = json.loads(raw)
+        if not isinstance(rooms, dict):
+            raise ValueError
+        ids = rooms.get(group[1])
+        if group[1] not in rooms:
+            return None
+        if (not isinstance(ids, list) or not 1 <= len(ids) <= hd.MAX_GROUP
+                or not all(isinstance(k, str) and k.startswith('light.') and hd.ID.fullmatch(k) for k in ids)
+                or len(set(ids)) != len(ids)):
+            raise ValueError
+    except ValueError:
+        raise HomeAssistantError('Check KYREX_HOME_ASSISTANT_LIGHT_ROOMS. Use unique light IDs.') from None
+    devices = hd.devices(_inventory(session, connection, False), connection)
+    indexed = {d.entity: d for d in devices}
+    if not all(k in indexed for k in ids):
+        raise hd.DeviceError('A configured room light is missing or unsupported. Check the room mapping.')
+    return [indexed[k] for k in ids]
+
+
 def _targets(session, connection, request):
+    mapped = _mapped_lights(session, connection, request)
+    if mapped is not None:
+        if request[0] != 'read':
+            hd.validate_write(mapped)
+            specialist.plan(request, mapped)
+        return mapped
     series = hd.series_prefix(request[2])
     rows = _inventory(session, connection, hd.needs_areas(request) and not series)
     try:
@@ -318,7 +353,9 @@ def _execute_devices(connection, request, binding, before_write):
             try:
                 areas = any(d.area or d.device for d in selected) or (
                     hd.needs_areas(request) and not hd.series_prefix(request[2]))
-                fresh = hd.devices(_inventory(session, connection, areas), connection)
+                fresh = _mapped_lights(session, connection, request)
+                if fresh is None:
+                    fresh = hd.devices(_inventory(session, connection, areas), connection)
             except (HomeAssistantError, hd.DeviceError):
                 sent_only = None
                 break
