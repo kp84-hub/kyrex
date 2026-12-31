@@ -105,10 +105,14 @@ def navigation(turn, desktop, identity, item):
         return True
     name = pointer.accessible_label(item)
     if not name or re.search(r'\b(?:delete|remove|send|submit|post|share|pay|purchase|buy|order|checkout|'
-                             r'confirm|subscribe|join|download|install|allow|accept|sign|logout|transfer|save)\b', name):
+                             r'confirm|subscribe|join|download|install|allow|accept|sign|logout|transfer|save|authorize|approve|cancel|unsubscribe|disconnect|publish|discard|reset|revoke|unlock|arm|disarm)\b', name):
         return False
     return item.CurrentControlType in (50005, 50019) or (
         item.CurrentControlType in (50000, 50011) and name in {
             'search', 'play', 'pause', 'next', 'previous', 'back', 'forward',
             'home', 'menu', 'settings', 'more options', 'show more', 'show less',
-            'full screen', 'fullscreen', 'mute', 'unmute', 'library', 'videos', 'dot'})
+            'full screen', 'fullscreen', 'mute', 'unmute', 'library', 'videos', 'dot',
+            'new tab', 'open new tab', 'previous page', 'next page', 'go back', 'go forward',
+            'expand', 'collapse', 'show all', 'more', 'browse',
+            'zoom in', 'zoom out', 'minimize', 'maximize', 'restore down', 'restore window',
+            'show sidebar', 'hide sidebar', 'captions', 'subtitles', 'theater mode'})
