@@ -362,6 +362,21 @@ def rule_request(owner, text):
             or not isinstance(text, str) or len(text) > 300):
         return None
     command = text.lower().strip().rstrip('.')
+    if re.fullmatch(r'(?:check|diagnose|troubleshoot) (?:my )?home automations[?]?', command):
+        return 'check home automations'
+    if re.fullmatch(r'make (?:the|that) timer [1-9][0-9]{0,2} minutes?', command):
+        return command
+    draft = re.fullmatch(r'(?:kyrex,? )?(?:(?:can|could) you |please )?'
+                         r'(?:(?:create|set up|add) (?:an? )?(?:home )?(?:automation|rule) (?:to )?'
+                         r'|automatically |(?=whenever ))([a-z0-9_. :,\-]+)[?]?', command)
+    if draft:
+        body = draft[1].replace(',', '').replace('whenever ', 'when ', 1)
+        prefix = re.fullmatch(r'when (.+?) (turn .+)', body)
+        if prefix:
+            body = prefix[2] + ' when ' + prefix[1]
+        body = re.sub(r'^turn (?!on |off )(?:the )?(.+?) (on|off) (?=when |at |for )', r'turn \2 \1 ', body)
+        normalized = 'create home automation ' + body
+        return normalized if len(normalized) <= 300 else None
     if re.fullmatch(r'(?:create home automation [a-z0-9_. :\-]+|(?:check|list|repair) home automations'
                     r'|undo last automation|approve automation [0-9a-f]{12})', command):
         return command
