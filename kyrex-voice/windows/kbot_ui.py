@@ -243,7 +243,8 @@ def settled_view(desktop, identity, turn, *, point=None):
     import kbot_task
     import kbot_input
     frame = snapshot(desktop, identity, turn)
-    if getattr(turn, 'session_control', False) is not True and not (getattr(turn, 'smart_task', False) is True and getattr(turn, 'watch', None)):
+    watch = getattr(turn, 'watch', None)
+    if getattr(turn, 'session_control', False) is not True and not (watch and watch.mode in ('auto', 'groq', 'opencode')):
         return frame
     for delay in (.12, .18, .25, .35):
         if turn.stopped.wait(delay) or not turn.live():
