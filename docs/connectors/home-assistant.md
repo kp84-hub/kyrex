@@ -224,4 +224,25 @@ After dark means sun.sun is below the horizon. A camera needs a separate
 binary motion sensor. No video is accessed. Motion uses on, clears uses off.
 Presence uses home or not_home (away excludes named zones). Weather uses
 current rainy, sunny, snowy, cloudy, pouring, lightning or fog states.
-Rules have no automatic off timer. Review the resolved IDs before approval.
+Rules stay on unless you specify a shutoff or add an off rule. Review the resolved IDs before approval.
+
+### Conversational drafts, timers and diagnostics
+
+Try “Whenever back porch motion detects motion and after dark, turn the
+porch on for 10 minutes” or “Could you set up an automation to turn on
+the porch at sunset for 10 minutes?” Use your actual device names.
+Before approving a single turn-on draft, say “Make the timer 15 minutes”.
+Only the latest approval code works in that conversation.
+
+Timers accept 1–180 whole minutes. A fresh qualifying trigger restarts
+the countdown. The shutoff runs even if someone manually turned the device
+on again. A restart or automation reload can cancel the pending shutoff.
+Use only for low-risk lighting and outlets.
+
+“Troubleshoot my home automations” checks current states, missing rules,
+disabled rules, recorded trigger times, unavailable devices and unmet
+conditions. To also report basic status for selected existing HA automations,
+add `monitor: [automation.porch_lights]` under `kyrex_rules:` using your own
+entity IDs and restart. These rules remain outside the managed file. Kyrex
+does not edit them or read their traces. Current conditions cannot establish
+what happened in the past.
