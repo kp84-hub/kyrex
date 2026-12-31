@@ -103,6 +103,18 @@ def parse_signal(part, names):
     return signal(key, value, names)
 
 
+def timed(row, minutes):
+    first = row['actions'][0]
+    if type(minutes) is not int or not 1 <= minutes <= 180 or not first['action'].endswith('.turn_on'):
+        raise ValueError
+    alias = row['alias'] + f', then off after {minutes} min'
+    if len(alias) > 240:
+        raise ValueError
+    off = {'action': first['action'].removesuffix('on') + 'off', 'target': first['target'].copy()}
+    return {**row, 'alias': alias, 'id': 'kyrex_' + digest(alias)[:16], 'mode': 'restart',
+            'actions': [first, {'delay': {'minutes': minutes}}, off]}
+
+
 def validate(rows, allowed):
     if not isinstance(rows, list) or len(rows) > 64:
         raise ValueError
@@ -117,6 +129,8 @@ def validate(rows, allowed):
         else:
             when = trigger.get('event') or trigger['at'].removesuffix(':00')
             expected = rule(entity, action, when)
+        if len(row['actions']) > 1:
+            expected = timed(expected, row['actions'][1].get('delay', {}).get('minutes'))
         if entity not in allowed or row != expected or (entity, when) in seen:
             raise ValueError
         seen.add((entity, when))
@@ -124,6 +138,14 @@ def validate(rows, allowed):
 
 
 def propose(text, rows, names):
+    duration = re.search(r' (?:for |(?:and |then |and then )?turn (?:it |them )?off after )'
+                         r'([1-9][0-9]{0,2}) minutes?(?=$| when | at )', text)
+    if duration:
+        base = text[:duration.start()] + text[duration.end():]
+        proposed = propose(base, rows, names)
+        if len(proposed) != len(rows) + 1 or len(proposed[-1]['actions']) != 1:
+            raise ValueError
+        return validate(rows + [timed(proposed[-1], int(duration[1]))], names)
     event = re.fullmatch(r'turn (on|off) (?:the )?(.+?) when (.+)', text)
     if event:
         entity = resolve(event[2], names, ENTITY)
