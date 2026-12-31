@@ -13,6 +13,7 @@ from homeassistant.core import SupportsResponse
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 
+from .engineering import audit, load_ui, retarget
 from .insights import edit, inventory, observe, review, suggestions
 from .rules import ENTITY, SOURCE, VACATION, digest, event_rule, propose, rule, timed, validate
 
@@ -20,6 +21,7 @@ DOMAIN = 'kyrex_rules'
 CONFIG_SCHEMA = vol.Schema({vol.Required(DOMAIN): {
     vol.Required('user_id'): cv.string,
     vol.Optional('vacation', default=False): cv.boolean,
+    vol.Optional('dashboard', default=False): cv.boolean,
     vol.Optional('inventory', default=False): cv.boolean,
     vol.Optional('learn', default=False): cv.boolean,
     vol.Optional('cameras', default=list): [vol.Match(r'^camera\.[a-z0-9_]{1,120}$')],
@@ -124,6 +126,52 @@ async def async_setup(hass, config):
                     notes.append(f"condition currently unmet: {check['entity_id']} needs {check['state']}")
         return label + ' — ' + ', '.join(notes)
 
+    board = path.with_name('kyrex_cameras.yaml')
+    board_backup = board.with_suffix('.backup.json')
+
+    def dashboard(file):
+        if file.is_symlink():
+            raise ValueError
+        data = json.loads(file.read_text())
+        view, = data['views']
+        keys = [card['entity'] for card in view['cards']]
+        if not set(keys).issubset(cfg.get('cameras', [])) or data != layout(keys):
+            raise ValueError
+        return data
+
+    def layout(keys):
+        cards = [{'type': 'picture-entity', 'entity': key, 'show_state': False} for key in keys]
+        return {'views': [{'title': 'Cameras', 'path': 'cameras', 'cards': cards}]}
+
+    def publish(expected, new):
+        if dashboard(board) != expected:
+            raise ValueError
+        save(board_backup, expected)
+        save(board, new)
+        if dashboard(board) != new:
+            raise ValueError
+
+    async def inspect_rules(old, focus=None):
+        entries = [(r['id'][-8:], r) for r in old]
+        selected = {}
+        notes = []
+        for key in cfg.get('monitor', []):
+            state = hass.states.get(key)
+            if state and state.attributes.get('id'):
+                selected[str(state.attributes['id'])] = key
+            else:
+                notes.append(key + ' missing or lacks a configuration ID.')
+        if selected:
+            try:
+                ui = await jobs(load_ui, path.with_name('automations.yaml'), selected)
+                entries.extend(ui)
+                for key in set(selected.values()) - {name for name, _ in ui}:
+                    notes.append(key + ' not found in automations.yaml.')
+            except (OSError, ValueError):
+                notes.append('UI rules skipped. Check file size, tags and YAML syntax.')
+        known = {s.entity_id for s in hass.states.async_all()}
+        return notes + audit(entries, known, focus)
+
     async def manage(cmd, scope):
         names = {}
         for key in allowed:
@@ -135,15 +183,38 @@ async def async_setup(hass, config):
         if cmd.startswith('discover my home'):
             page = int(cmd.split()[3]) if len(cmd.split()) == 4 else 1
             return inventory(hass.states.async_all(), True, page)
-        if cmd == 'build camera dashboard':
+        if cmd in ('build camera dashboard', 'publish camera dashboard', 'undo camera dashboard'):
             cameras = cfg.get('cameras', [])
             if not cameras:
                 return 'Configure cameras in kyrex_rules first.'
-            cards = [{'type': 'picture-entity', 'entity': key, 'show_state': False} for key in cameras]
-            view = {'title': 'Cameras', 'path': 'cameras', 'cards': cards}
-            return 'Dashboard draft for a new manual dashboard. Review access before using.\n' + json.dumps({'views': [view]}, indent=2)
+            new = layout(cameras)
+            if cmd == 'build camera dashboard':
+                return 'Dashboard draft for review.\n' + json.dumps(new, indent=2)
+            if not cfg.get('dashboard'):
+                return 'Enable the dedicated Kyrex dashboard in Home Assistant first.'
+            current = await jobs(dashboard, board)
+            if cmd == 'undo camera dashboard':
+                new = await jobs(dashboard, board_backup)
+            if current == new:
+                pending.pop(scope, None)
+                return 'Dashboard already matches.'
+            approval = 'approve automation ' + secrets.token_hex(6)
+            pending[scope] = (approval, time.monotonic() + 300, 'dashboard', current, None, new)
+            return ('Replace the dedicated camera dashboard. Check viewer permissions. Current: ' +
+                    json.dumps(current) + '\nProposed: ' + json.dumps(new) +
+                    '\nTo apply within five minutes reply exactly: ' + approval)
+        draft = pending.get(scope)
+        if cmd.startswith('approve automation ') and draft and draft[2] == 'dashboard':
+            if cmd != draft[0] or draft[1] < time.monotonic() or not cfg.get('dashboard'):
+                return 'Request a fresh dashboard preview.'
+            pending.pop(scope)
+            await jobs(publish, draft[3], draft[5])
+            return 'Verified the saved dashboard file. Refresh the dashboard to check the cards.'
         old = await jobs(read, path, allowed)
         active = states()
+        if cmd == 'audit home automations':
+            findings = await inspect_rules(old)
+            return '\n'.join(findings[:40]) or 'No missing static references or direct clock overlaps found. Check traces for dynamic actions.'
         if cmd == 'suggest home automations':
             if not cfg.get('learn'):
                 return 'Routine learning is off. Enable learn in kyrex_rules to collect local patterns.'
@@ -164,6 +235,7 @@ async def async_setup(hass, config):
                     lines.append('Matching Home Assistant context: ' + automation.entity_id + '. Check its trace.')
             if len(lines) == 1:
                 lines.append('No current automation context matched. Check the device activity log for earlier changes.')
+            lines.extend((await inspect_rules(old, key))[:20])
             return '\n'.join(lines)
         if cmd == 'review my home':
             issues = review(old, [hass.states.get(k) for k in allowed], datetime.now(timezone.utc))
@@ -213,7 +285,9 @@ async def async_setup(hass, config):
             original = previous[4]
         else:
             original = None
-        if cmd.startswith(('edit home automation ', 'delete home automation ')):
+        if cmd.startswith('repair home automation '):
+            rows = retarget(old, cmd.split()[3], cmd.split()[5], names)
+        elif cmd.startswith(('edit home automation ', 'delete home automation ')):
             rows = edit(cmd, old, names)
         elif cmd == 'undo last automation':
             rows = await jobs(read, backup, names)
