@@ -122,3 +122,40 @@ class TestRules(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.rows())
         self.assertIn('Verified', await self.send(preview.split('exactly: ')[1]))
         self.assertEqual(self.rows()[0]['conditions'][0]['entity_id'], 'sun.sun')
+
+    async def test_revision(self):
+        draft = await self.send('create home automation turn on porch for 5 minutes when binary_sensor.motion turns on')
+        self.assertIn('off after 5 min', draft)
+        revised = await self.send('make the timer 12 minutes')
+        self.assertIn('off after 12 min', revised)
+        self.assertFalse(self.rows())
+        self.assertIn('Verified', await self.send(revised.split('exactly: ')[1]))
+        row = self.rows()[0]
+        self.assertEqual(row['mode'], 'restart')
+        self.assertEqual(row['actions'][1], {'delay': {'minutes': 12}})
+        self.assertEqual(row['actions'][2]['action'], 'light.turn_off')
+        row['actions'][2]['target']['entity_id'] = 'lock.front'
+        with self.assertRaises(ValueError):
+            validate([row], ['light.porch', 'binary_sensor.motion'])
+
+    async def test_old_code(self):
+        draft = await self.send('create home automation turn on porch at sunset for 5 minutes')
+        await self.send('make that timer 10 minutes')
+        self.assertIn('expired', await self.send(draft.split('exactly: ')[1]))
+        self.assertFalse(self.rows())
+
+    async def test_diagnostics(self):
+        code = await self.draft()
+        await self.send(code)
+        self.live.pop()
+        self.live[0].state = 'off'
+        report = await self.send('check home automations')
+        self.assertIn('disabled', report)
+        self.assertIn('missing', report)
+        self.assertEqual(len(self.rows()), 2)
+
+    def test_invalid_durations(self):
+        for text in ('turn on porch at noon for 181 minutes', 'turn off porch at noon for 5 minutes',
+                     'turn on porch at noon for 5 minutes for 6 minutes'):
+            with self.assertRaises(ValueError):
+                propose(text, [], {'light.porch': 'Porch'})
