@@ -1,0 +1,9 @@
+{
+  "domain": "kyrex_rules",
+  "name": "Kyrex automation manager",
+  "version": "1.0.0",
+  "documentation": "https://github.com/kp84-hub/kyrex/blob/main/docs/connectors/home-assistant.md",
+  "dependencies": ["automation", "sun"],
+  "codeowners": [],
+  "iot_class": "local_push"
+}
