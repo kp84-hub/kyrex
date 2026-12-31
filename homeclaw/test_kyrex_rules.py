@@ -13,6 +13,7 @@ with patch.dict(sys.modules, {k: MagicMock() for k in (
     sys.modules['homeassistant.exceptions'].HomeAssistantError = PermissionError
     from custom_components.kyrex_rules import async_setup
     from custom_components.kyrex_rules.rules import propose, validate, VACATION
+    from custom_components.kyrex_rules.engineering import audit, load_ui, retarget
     from custom_components.kyrex_rules.insights import inventory, observe, review, suggestions
 
 
@@ -23,20 +24,20 @@ class TestRules(unittest.IsolatedAsyncioTestCase):
         self.path = Path(tmp.name, 'kyrex_rules.yaml')
         self.path.write_text('[]')
         self.live = []
-        self.fail = False
+        self.reload_failure = False
 
         async def job(fn, *args):
             return fn(*args)
 
         async def reload(*args, **kwargs):
-            self.live = [] if self.fail else [
+            self.live = [] if self.reload_failure else [
                 NS(attributes={'id': r['id']}, state='on') for r in self.rows()]
 
         hass = self.hass = MagicMock()
         hass.config.path.return_value = self.path
         hass.config.time_zone = 'America/New_York'
         hass.states.get.return_value = NS(name='Porch', state='off')
-        hass.states.async_all.side_effect = lambda domain: self.live
+        hass.states.async_all.side_effect = lambda domain=None: self.live
         hass.services.async_call = reload
         hass.async_add_executor_job = job
         await async_setup(hass, {'kyrex_rules': {'entities': ['light.porch'], 'sources': ['binary_sensor.motion'], 'user_id': 'owner'}})
@@ -66,7 +67,7 @@ class TestRules(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.rows())
 
     async def test_failure(self):
-        self.fail = True
+        self.reload_failure = True
         self.assertIn('failed', await self.send(await self.draft()))
         self.assertFalse(self.rows())
 
@@ -245,3 +246,43 @@ class TestRules(unittest.IsolatedAsyncioTestCase):
         self.assertIn('automation.porch', report)
         self.assertNotIn('private', report)
         self.assertNotIn('event', await self.send('why did light.private change'))
+
+    def test_ui_audit(self):
+        ui = self.path.with_name('automations.yaml')
+        row = propose('turn on porch at noon', [], {'light.porch': 'Porch'})[0]
+        ui.write_text(json.dumps([dict(row, id='1'), dict(row, id='2')]))
+        entries = load_ui(ui, {'1': 'automation.selected'})
+        self.assertEqual(len(entries), 1)
+        report = audit(entries + [('managed', row)], set())
+        self.assertIn('Possible overlap', str(report))
+        self.assertIn('removed entities', str(report))
+        self.assertIn('can call', str(audit(entries, set(), 'light.porch')))
+        ui.write_text('!include secrets.yaml')
+        with self.assertRaises(ValueError):
+            load_ui(ui, {})
+
+    def test_repair(self):
+        old = propose('turn on porch at noon for 5 minutes', [], {'light.porch': 'Porch'})
+        key = old[0]['id'][-8:]
+        new = retarget(old, key, 'switch.new', {'switch.new': 'New'})
+        self.assertEqual(new[0]['actions'][2]['action'], 'switch.turn_off')
+        self.assertEqual(new[0]['triggers'], old[0]['triggers'])
+        with self.assertRaises(ValueError):
+            retarget(old, key, 'lock.front', {'lock.front': 'Door'})
+
+    async def test_dashboard(self):
+        self.hass.config.path.return_value = self.path
+        await async_setup(self.hass, {'kyrex_rules': {'user_id': 'owner', 'entities': [],
+                          'dashboard': True, 'cameras': ['camera.porch']}})
+        self.handle = self.hass.services.async_register.call_args.args[2]
+        path = self.path.with_name('kyrex_cameras.yaml')
+        empty = {'views': [{'title': 'Cameras', 'path': 'cameras', 'cards': []}]}
+        path.write_text(json.dumps(empty))
+        preview = await self.send('publish camera dashboard')
+        code = preview.split('exactly: ')[1]
+        self.assertEqual(json.loads(path.read_text()), empty)
+        self.assertIn('Verified', await self.send(code))
+        self.assertIn('camera.porch', path.read_text())
+        undo = await self.send('undo camera dashboard')
+        await self.send(undo.split('exactly: ')[1])
+        self.assertEqual(json.loads(path.read_text()), empty)
