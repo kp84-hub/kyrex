@@ -197,3 +197,31 @@ kyrex_rules.backup.json. Avoid concurrent manual edits. After timeouts or
 failed verification inspect both files and active automations before retrying.
 Removing the cloud flag stops authoring. Saved schedules continue locally
 until disabled in HA or removed from configuration and reloaded.
+
+### Motion, presence and weather
+
+Optionally add a separate list of read-only inputs under the existing
+`kyrex_rules:` key, at the same indentation as `entities:`. Use real entity
+IDs from Developer Tools → States. Restart after updating the component and
+configuration. Keep referenced sources configured while rules use them.
+
+```yaml
+  sources:
+    - binary_sensor.back_porch_motion
+    - person.keith
+    - weather.home
+```
+
+Try one of these with your actual entity IDs or unique friendly names.
+
+- Create home automation turn on the porch when back porch motion detects motion and after dark and Keith is home
+- Create home automation turn on the porch when Keith arrives home and after sunset
+- Create home automation turn off the porch when weather.home is sunny
+
+The first state change triggers the rule. Up to three additional conditions
+must all hold at that moment. A condition changing later does not trigger it.
+After dark means sun.sun is below the horizon. A camera needs a separate
+binary motion sensor. No video is accessed. Motion uses on, clears uses off.
+Presence uses home or not_home (away excludes named zones). Weather uses
+current rainy, sunny, snowy, cloudy, pouring, lightning or fog states.
+Rules have no automatic off timer. Review the resolved IDs before approval.
