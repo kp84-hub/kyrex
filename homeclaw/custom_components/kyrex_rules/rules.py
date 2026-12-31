@@ -37,6 +37,72 @@ def rule(entity, action, when):
                                                 'target': {'entity_id': entity}}], 'mode': 'single'}
 
 
+SOURCE = re.compile(r'(binary_sensor|person|weather)\.[a-z0-9_]{1,120}')
+STATES = {
+    'binary_sensor': {'on', 'off'},
+    'person': {'home', 'not_home'},
+    'weather': {'rainy', 'sunny', 'snowy', 'cloudy', 'pouring', 'lightning', 'fog'},
+    'sun': {'below_horizon', 'above_horizon'},
+}
+
+
+def signal(key, value, allowed):
+    if key != 'sun.sun' and (key not in allowed or not SOURCE.fullmatch(key)):
+        raise ValueError
+    if value not in STATES[key.split('.')[0]]:
+        raise ValueError
+    return {'entity_id': key, 'state': value}
+
+
+def event_rule(entity, action, trigger, conditions, allowed):
+    if not ENTITY.fullmatch(entity) or action not in ('on', 'off') or len(conditions) > 3:
+        raise ValueError
+    key = trigger['entity_id']
+    if key == 'sun.sun':
+        raise ValueError
+    first = signal(key, trigger['to'], allowed)
+    seen = {key}
+    checks = []
+    labels = [key + ' changes to ' + first['state']]
+    for item in conditions:
+        source = item['entity_id']
+        if source in seen:
+            raise ValueError
+        seen.add(source)
+        checks.append({'condition': 'state', **signal(source, item['state'], allowed)})
+        labels.append(source + ' is ' + item['state'])
+    alias = f'Kyrex {entity} {action} when ' + ' and '.join(labels)
+    if len(alias) > 240:
+        raise ValueError
+    return {'id': 'kyrex_' + digest(alias)[:16], 'alias': alias,
+            'triggers': [{'trigger': 'state', 'entity_id': key, 'to': first['state'],
+                          'not_from': ['unknown', 'unavailable']}],
+            'conditions': checks, 'mode': 'single',
+            'actions': [{'action': entity.split('.')[0] + '.turn_' + action,
+                         'target': {'entity_id': entity}}]}
+
+
+def resolve(label, names, pattern):
+    matches = [k for k, v in names.items() if pattern.fullmatch(k)
+               and label in (k, v.casefold(), k.split('.')[1].replace('_', ' '))]
+    if len(matches) != 1:
+        raise ValueError
+    return matches[0]
+
+
+def parse_signal(part, names):
+    if part in ('after sunset', 'after dark', 'during daylight'):
+        return {'entity_id': 'sun.sun', 'state': 'above_horizon' if part == 'during daylight' else 'below_horizon'}
+    m = re.fullmatch(r'(?:the )?(.+?) (detects motion|clears|turns on|turns off|arrives home|leaves home|is .+)', part)
+    if not m:
+        raise ValueError
+    key = resolve(m[1], names, SOURCE)
+    value = {'detects motion': 'on', 'clears': 'off', 'turns on': 'on', 'turns off': 'off',
+             'arrives home': 'home', 'leaves home': 'not_home', 'is away': 'not_home',
+             'is raining': 'rainy'}.get(m[2], m[2].removeprefix('is '))
+    return signal(key, value, names)
+
+
 def validate(rows, allowed):
     if not isinstance(rows, list) or len(rows) > 64:
         raise ValueError
@@ -45,22 +111,30 @@ def validate(rows, allowed):
         entity = row['actions'][0]['target']['entity_id']
         action = row['actions'][0]['action'].split('_')[-1]
         trigger = row['triggers'][0]
-        when = trigger.get('event') or trigger['at'].removesuffix(':00')
-        if entity not in allowed or row != rule(entity, action, when) or (entity, when) in seen:
+        if trigger['trigger'] == 'state':
+            expected = event_rule(entity, action, trigger, row['conditions'], allowed)
+            when = (trigger['entity_id'], trigger['to'])
+        else:
+            when = trigger.get('event') or trigger['at'].removesuffix(':00')
+            expected = rule(entity, action, when)
+        if entity not in allowed or row != expected or (entity, when) in seen:
             raise ValueError
         seen.add((entity, when))
     return rows
 
 
 def propose(text, rows, names):
+    event = re.fullmatch(r'turn (on|off) (?:the )?(.+?) when (.+)', text)
+    if event:
+        entity = resolve(event[2], names, ENTITY)
+        first, *checks = [parse_signal(part, names) for part in event[3].split(' and ')]
+        trigger = {'entity_id': first['entity_id'], 'to': first['state']}
+        return validate(rows + [event_rule(entity, event[1], trigger, checks, names)], names)
     m = re.fullmatch(r'(?:every (?:day|evening|night) )?turn (on|off) (?:the )?([a-z0-9_. -]+?) at (' + WHEN +
                      r')(?: and (?:turn )?(?:(?:it|them) )?(on|off) at (' + WHEN + r'))?(?: every day)?', text)
     if not m:
         raise ValueError
-    matches = [k for k, v in names.items() if m[2] in (k, v.casefold(), k.split('.')[1].replace('_',' '))]
-    if len(matches) != 1:
-        raise ValueError
-    entity, = matches
+    entity = resolve(m[2], names, ENTITY)
     extra = [rule(entity, m[1], m[3])]
     if m[4]:
         extra.append(rule(entity, m[4], m[5]))
