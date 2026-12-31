@@ -50,7 +50,8 @@ def intent(phrase):
 def open_domain(name, turn):
     if destination(name) != Action('domain', name):
         raise TargetError('Please name a website.')
-    turn.confirm(f'Open https://{name}/ in your browser?', 'Open website')
+    if getattr(turn, 'session_control', False) is not True or not turn.direct:
+        turn.confirm(f'Open https://{name}/ in your browser?', 'Open website')
     if not turn.live():
         raise TargetError('PC control stopped.')
     os.startfile('https://' + name + '/')
@@ -117,7 +118,7 @@ def advance(goal, turn):
             if scope() != observed or time.monotonic() >= task.expires:
                 raise TargetError('The page changed or this task expired.')
         turn.check_scope = check_scope
-        frame = ui.snapshot(desktop, identity, turn)
+        frame = ui.settled_view(desktop, identity, turn)
         check_scope()
         if task.pending_view:
             cursor = controls.cursor(desktop) if hasattr(desktop.ui, 'GetPhysicalCursorPos') else None
@@ -186,7 +187,8 @@ def advance(goal, turn):
         move = action + (' ' + result['direction'] if action == 'scroll' else '')
         turn.hit_api = None
         target = None
-        if smart and action in ('click', 'point'):
+        guided = smart or kbot_cloud.session_access(turn, desktop, identity)
+        if guided and action in ('click', 'point'):
             point, target = kbot_task.resolve(point, desktop, identity, turn, module, api)
             if kbot_task.stale(frame, point, desktop, identity, turn):
                 return task.correct('view moved before input, locate again', turn)
@@ -216,12 +218,20 @@ def advance(goal, turn):
             if action == 'scroll':
                 controls.wheel(result['direction'], point, frame, desktop, identity, turn)
             else:
-                if smart and target and re.search(r'\b(?:click|open|visit|play|navigate|go to|take me to|select|search|choose|put|watch|expand)\b', goal):
+                if guided and target and re.search(r'\b(?:click|open|visit|play|navigate|go to|take me to|select|search|choose|put|watch|expand)\b', goal):
                     turn.hit_api = module, api
                 kwargs = {'target': target} if target and turn.hit_api else {}
                 controls.gesture('move' if action == 'point' else 'click', [point], frame,
                                  desktop, identity, root, turn, **kwargs)
                 if action == 'point':
+                    if target:
+                        hovered = controls.navigation_hit(point, desktop, identity, turn, module, api)
+                        if not hovered or hovered[1] != target[1]:
+                            if controls.cursor(desktop) != point:
+                                raise TargetError('You have the pointer.')
+                            if hasattr(turn, 'point'):
+                                del turn.point
+                            return task.correct('Hover changed the target. Re-read and point only.', turn)
                     return 'I moved the pointer to the proposed target. Say “click that” to select it.'
         except controls.Unverified:
             if not smart:
