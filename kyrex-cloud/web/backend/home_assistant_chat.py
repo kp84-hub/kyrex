@@ -40,7 +40,8 @@ def setup_reply(owner, bot):
 
 
 def requested(owner, text):
-    return (home_assistant.rule_request(owner, text) is not None
+    return (home_assistant.announcement_request(owner, text)
+            or home_assistant.rule_request(owner, text) is not None
             or home_assistant.requested(text, home_assistant.owner_label(owner)) is not None
             or home_assistant.discovery_request(owner, text) is not None)
 
@@ -55,7 +56,9 @@ async def stream(chat, owner, conv, text, request_id, cancel, workspace_id):
     identity = f'turn-{request_id or uuid.uuid4().hex}-user'
     store = chat._task_store()
     prepared = blocked = None
-    request = None if home_assistant.rule_request(owner, text) else home_assistant.discovery_request(owner, text)
+    request = None
+    if not home_assistant.announcement_request(owner, text) and not home_assistant.rule_request(owner, text):
+        request = home_assistant.discovery_request(owner, text)
     if request and request[0] != 'read':
         try:
             bot = chat.resolve_bot_for_user(owner, conv['bot_id'])

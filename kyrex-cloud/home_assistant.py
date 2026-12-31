@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 import requests
 
 import home_devices as hd
+import home_announcements as announcements
 import home_specialist as specialist
 import bots
 import policy
@@ -48,12 +49,14 @@ class Connection:
     discovery: bool = False
     tv_entity: str = ""
     light_rooms: str = ""
+    speakers: str = ""
 
     @property
     def revision(self):
         data = json.dumps([self.owner, self.bot_id, self.label, self.entity, self.base, self.proxy,
                            hashlib.sha256(self.token.encode()).hexdigest(), self.read_only, self.discovery, self.tv_entity] +
-                          ([self.light_rooms] if self.light_rooms else []))
+                          ([self.light_rooms] if self.light_rooms else []) +
+                          ([{"speakers": self.speakers}] if self.speakers else []))
         return hashlib.sha256(data.encode()).hexdigest()
 
 
@@ -97,7 +100,8 @@ def _connection(owner):
         raise HomeAssistantError('Check the Home Assistant TV entity ID in Railway.')
     return Connection(owner, bot_id, label, entity, base.rstrip('/'), proxy.rstrip('/'), token, mode == 'read_only',
                       os.environ.get(ENV_PREFIX + 'DISCOVERY') == '1', tv,
-                      os.environ.get(ENV_PREFIX + 'LIGHT_ROOMS', '').strip())
+                      os.environ.get(ENV_PREFIX + 'LIGHT_ROOMS', '').strip(),
+                      os.environ.get(ENV_PREFIX + 'SPEAKERS', '').strip())
 
 
 def requested(text, label):
@@ -130,6 +134,8 @@ def _authorize(connection, bot, operation):
     operations = ('home:read',) if operation == 'read' else ('home:read', 'home:switch')
     if operation == 'automation':
         operations += ('home:automation',)
+    if operation == 'announce':
+        operations += ('home:announce',)
     for name in operations:
         decision = policy.evaluate(bot['policy'], name, 0)
         if decision['matched_rule'] is not None and decision['effective_tier'] != 0:
@@ -394,6 +400,11 @@ def _execute_devices(connection, request, binding, before_write):
 RULE_PATH = '/api/services/kyrex_rules/manage?return_response'
 
 
+def announcement_request(owner, text):
+    return bool(owner_label(owner) and os.environ.get(ENV_PREFIX + 'SPEAKERS', '').strip()
+                and announcements.intent(text))
+
+
 def rule_request(owner, text):
     if (os.environ.get(ENV_PREFIX + 'AUTOMATIONS') != '1' or not owner_label(owner)
             or not isinstance(text, str) or len(text) > 300):
@@ -447,8 +458,9 @@ def _manage_rules(connection, command, conversation):
 
 def submit(owner, bot, conversation, text, turn, store, prepared=None):
     label = owner_label(owner)
-    command = rule_request(owner, text)
-    operation = 'automation' if command else requested(text, label)
+    speaking = announcement_request(owner, text)
+    command = text if speaking else rule_request(owner, text)
+    operation = 'announce' if speaking else 'automation' if command else requested(text, label)
     request = None if command else discovery_request(owner, text)
     if request:
         operation = request[0]
@@ -567,7 +579,7 @@ def run_task(ctx, owner, task_text, task_id, conversation, on_result):
                 {'operation', 'revision'}, {'operation', 'revision', 'command', 'binding'}):
             raise HomeAssistantError('This Home Assistant request is invalid.')
         operation = payload['operation']
-        if operation not in ('read', 'on', 'off') and not (operation in ('adjust', 'automation') and 'command' in payload):
+        if operation not in ('read', 'on', 'off') and not (operation in ('adjust', 'automation', 'announce') and 'command' in payload):
             raise HomeAssistantError('This Home Assistant request is invalid.')
 
         def live_connection():
@@ -584,7 +596,11 @@ def run_task(ctx, owner, task_text, task_id, conversation, on_result):
         connection = live_connection()
         if store.is_cancel_requested(task_id):
             return
-        if operation == 'automation':
+        if operation == 'announce':
+            if payload['binding'] is not None or not announcement_request(owner, payload['command']):
+                raise HomeAssistantError('Invalid announcement.')
+            answer = announcements.announce(connection, payload['command'], before_write)
+        elif operation == 'automation':
             command = rule_request(owner, payload['command'])
             if not command or command != payload['command'] or payload['binding'] is not None:
                 raise HomeAssistantError('Invalid automation request.')
@@ -600,7 +616,7 @@ def run_task(ctx, owner, task_text, task_id, conversation, on_result):
             answer = _execute(connection, operation, before_write)
         if answer is not None and on_result:
             on_result({'status': 'no_changes', 'mode': EXECUTOR, 'final_response': answer})
-    except (HomeAssistantError, hd.DeviceError) as exc:
+    except (HomeAssistantError, hd.DeviceError, announcements.AnnouncementError) as exc:
         if on_result:
             on_result({'status': 'error', 'mode': EXECUTOR, 'errors': [str(exc)]})
     except (ValueError, TypeError):
