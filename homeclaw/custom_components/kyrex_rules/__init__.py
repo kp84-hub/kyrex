@@ -12,11 +12,12 @@ from homeassistant.core import SupportsResponse
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 
-from .rules import ENTITY, SOURCE, digest, propose, validate
+from .rules import ENTITY, SOURCE, digest, event_rule, propose, rule, timed, validate
 
 DOMAIN = 'kyrex_rules'
 CONFIG_SCHEMA = vol.Schema({vol.Required(DOMAIN): {
     vol.Required('user_id'): cv.string,
+    vol.Optional('monitor', default=list): [vol.Match(r'^automation\.[a-z0-9_]{1,120}$')],
     vol.Optional('sources', default=list): [vol.Match(SOURCE.pattern + '$')],
     vol.Required('entities'): [vol.Match(ENTITY.pattern + '$')],
 }}, extra=vol.ALLOW_EXTRA)
@@ -61,6 +62,35 @@ async def async_setup(hass, config):
         if any(r['id'] not in current or current[r['id']].state != 'on' for r in rows) or removed & current.keys():
             raise ValueError
 
+    def diagnose(label, state, row=None):
+        if state is None:
+            return label + ' — missing. Check the entity ID and configuration logs.'
+        notes = []
+        if state.state == 'off':
+            notes.append('disabled. Enable it in Home Assistant if intended')
+        elif state.state != 'on':
+            notes.append('unavailable. Check Home Assistant logs')
+        else:
+            notes.append('enabled')
+        last = state.attributes.get('last_triggered')
+        notes.append(f'last triggered {last}' if last else 'no recorded trigger')
+        if state.attributes.get('current'):
+            notes.append('currently running')
+        if row:
+            trigger = row['triggers'][0]
+            keys = [row['actions'][0]['target']['entity_id']]
+            if trigger.get('entity_id'):
+                keys.append(trigger['entity_id'])
+            for key in keys:
+                device = hass.states.get(key)
+                if not device or device.state in ('unknown', 'unavailable'):
+                    notes.append(f'check connection for {key}')
+            for check in row.get('conditions', []):
+                current = hass.states.get(check['entity_id'])
+                if not current or current.state != check['state']:
+                    notes.append(f"condition currently unmet: {check['entity_id']} needs {check['state']}")
+        return label + ' — ' + ', '.join(notes)
+
     async def manage(cmd, scope):
         names = {}
         for key in allowed:
@@ -71,17 +101,19 @@ async def async_setup(hass, config):
         active = states()
         if cmd in ('list home automations', 'check home automations'):
             lines = ['Available devices: ' + (', '.join(names) or 'none')]
-            for row in old:
-                s = active.get(row['id'])
-                lines.append(row['alias'] + (' — missing' if not s else
-                             f" — {s.state}, last triggered {s.attributes.get('last_triggered')}"))
-            return '\n'.join(lines + ([] if old else ['No Kyrex schedules.']))
+            lines.extend(diagnose(row['alias'], active.get(row['id']), row) for row in old)
+            lines.extend(diagnose(key, hass.states.get(key)) for key in cfg.get('monitor', []))
+            if len(lines) == 1:
+                lines.append('No monitored automations.')
+            lines.append('For past failures, open the automation in Home Assistant and inspect Traces.')
+            return '\n'.join(lines)
 
         version = digest([old, names, hass.config.time_zone])
         if cmd.startswith('approve automation '):
-            draft = pending.pop(scope, None)
+            draft = pending.get(scope)
             if not draft or draft[0] != cmd or draft[1] < time.monotonic() or draft[2] != version:
                 return 'Approval expired or changed. Request a fresh preview.'
+            pending.pop(scope)
             rows = draft[3]
             changed = rows != old
             if changed:
@@ -95,22 +127,40 @@ async def async_setup(hass, config):
                 return 'Reload verification failed. Previous file retained. Check Home Assistant before retrying.'
             return 'Verified Kyrex schedules in Home Assistant. Run check home automations for details.'
 
-        pending.pop(scope, None)
+        previous = pending.pop(scope, None)
         validate(old, names)
+        if cmd.startswith(('make the timer ', 'make that timer ')):
+            if (not previous or previous[1] < time.monotonic() or previous[2] != version
+                    or not previous[4]):
+                return 'Request a fresh single turn-on preview before changing its timer.'
+            rows = validate(old + [timed(previous[4], int(cmd.split()[3]))], names)
+            original = previous[4]
+        else:
+            original = None
         if cmd == 'undo last automation':
             rows = await jobs(read, backup, names)
         elif cmd == 'repair home automations':
             rows = old
         elif cmd.startswith('create home automation '):
             rows = propose(cmd.removeprefix('create home automation '), old, names)
-        else:
+            if len(rows) == len(old) + 1 and rows[-1]['actions'][0]['action'].endswith('.turn_on'):
+                original = rows[-1]
+                if len(original['actions']) > 1:
+                    # Rebuild the untimed rule from its validated fields.
+                    trigger = original['triggers'][0]
+                    target = original['actions'][0]['target']['entity_id']
+                    if trigger['trigger'] == 'state':
+                        original = event_rule(target, 'on', trigger, original['conditions'], names)
+                    else:
+                        original = rule(target, 'on', trigger.get('event') or trigger['at'][:-3])
+        elif original is None:
             raise ValueError
         approval = 'approve automation ' + secrets.token_hex(6)
-        pending[scope] = (approval, time.monotonic() + 300, version, rows)
+        pending[scope] = (approval, time.monotonic() + 300, version, rows, original)
         return '\n'.join([f'Proposed automations ({hass.config.time_zone})'] +
                          [r['alias'] for r in rows] +
                          ['Remove ' + r['alias'] for r in old if r not in rows] +
-                         ['Reloading stops running automations across Home Assistant.',
+                         ['Reload stops running automations. Reload or restart can cancel pending shutoffs and leave devices on.',
                           'To apply within five minutes reply exactly: ' + approval])
 
     async def handle(call):
