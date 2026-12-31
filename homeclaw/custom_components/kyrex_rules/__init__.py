@@ -12,11 +12,12 @@ from homeassistant.core import SupportsResponse
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 
-from .rules import ENTITY, digest, propose, validate
+from .rules import ENTITY, SOURCE, digest, propose, validate
 
 DOMAIN = 'kyrex_rules'
 CONFIG_SCHEMA = vol.Schema({vol.Required(DOMAIN): {
     vol.Required('user_id'): cv.string,
+    vol.Optional('sources', default=list): [vol.Match(SOURCE.pattern + '$')],
     vol.Required('entities'): [vol.Match(ENTITY.pattern + '$')],
 }}, extra=vol.ALLOW_EXTRA)
 
@@ -44,6 +45,7 @@ def replace(path, backup, expected, rows, allowed):
 
 async def async_setup(hass, config):
     cfg = config[DOMAIN]
+    allowed = cfg['entities'] + cfg.get('sources', [])
     path = Path(hass.config.path('kyrex_rules.yaml'))
     backup = path.with_suffix('.backup.json')
     jobs = hass.async_add_executor_job
@@ -61,11 +63,11 @@ async def async_setup(hass, config):
 
     async def manage(cmd, scope):
         names = {}
-        for key in cfg['entities']:
+        for key in allowed:
             state = hass.states.get(key)
-            if state and state.state in ('on', 'off'):
+            if state and state.state not in ('unknown', 'unavailable'):
                 names[key] = state.name
-        old = await jobs(read, path, cfg['entities'])
+        old = await jobs(read, path, allowed)
         active = states()
         if cmd in ('list home automations', 'check home automations'):
             lines = ['Available devices: ' + (', '.join(names) or 'none')]
@@ -105,7 +107,7 @@ async def async_setup(hass, config):
             raise ValueError
         approval = 'approve automation ' + secrets.token_hex(6)
         pending[scope] = (approval, time.monotonic() + 300, version, rows)
-        return '\n'.join([f'Proposed daily schedules ({hass.config.time_zone})'] +
+        return '\n'.join([f'Proposed automations ({hass.config.time_zone})'] +
                          [r['alias'] for r in rows] +
                          ['Remove ' + r['alias'] for r in old if r not in rows] +
                          ['Reloading stops running automations across Home Assistant.',
